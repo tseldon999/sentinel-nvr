@@ -1,0 +1,24 @@
+import { useMemo, useState } from "react";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { Stack, useLocalSearchParams } from "expo-router";
+import { WebView } from "react-native-webview";
+import { webUrl } from "../../lib/api";
+import { C } from "../../lib/theme";
+
+/** Live view, vertical timeline, PTZ and two-way talk come from Sentinel's web UI (same code, always in sync).
+ *  It runs embedded without its own navigation; the session token signs the web view in via a cookie. */
+export default function CameraScreen() {
+  const { id, name, t, hash } = useLocalSearchParams<{ id: string; name?: string; t?: string; hash?: string }>();
+  const [loading, setLoading] = useState(true);
+  const src = useMemo(() => webUrl(hash ?? `#/camera/${id}${t ? `?t=${t}` : ""}`), [id, t, hash]);
+  return (
+    <View style={{ flex: 1, backgroundColor: C.bg }}>
+      <Stack.Screen options={{ title: name ?? "" }} />
+      <WebView source={{ uri: src }} style={{ flex: 1, backgroundColor: C.bg }}
+        allowsInlineMediaPlayback mediaPlaybackRequiresUserAction={false} mediaCapturePermissionGrantType="grant"
+        sharedCookiesEnabled thirdPartyCookiesEnabled javaScriptEnabled domStorageEnabled allowsFullscreenVideo
+        onLoadEnd={() => setLoading(false)} originWhitelist={["*"]} />
+      {loading && <View style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }]}><ActivityIndicator color={C.accent} size="large" /></View>}
+    </View>
+  );
+}

@@ -1,0 +1,98 @@
+# Sentinel NVR configuration  (/etc/sentinel/config.yml)
+# Everything here can also be edited in the web UI (Settings). The UI keeps the previous file as config.yml.bak.
+# Secrets: write {PLACEHOLDER} and define PLACEHOLDER=... in /etc/sentinel/sentinel.env
+
+server:
+  host: 0.0.0.0
+  port: 5080
+
+auth:                       # sign-in for the web UI, API and mobile app. Leave blank to disable (LAN only!)
+  username: admin
+  password: "{SENTINEL_PASSWORD}"
+
+storage:
+  path: /var/lib/sentinel   # bind-mount your big disk here in Proxmox
+  retain_days: 14
+  event_retain_days: 30     # favourites are kept forever
+  min_free_gb: 50
+  segment_seconds: 10
+  pre_capture: 5
+  post_capture: 5
+
+ffmpeg:
+  rtsp_transport: tcp
+  hwaccel_args: []          # Intel iGPU: [-hwaccel, vaapi, -hwaccel_device, /dev/dri/renderD128]
+
+go2rtc:                     # bundled live server: WebRTC/MSE live view, H.265, two-way talk
+  enabled: true
+  restream: true            # recorder + detector read from go2rtc: one connection per camera stream
+  webrtc_port: 8555         # open TCP+UDP 8555 on the LXC
+  candidates: []            # e.g. ["192.168.1.20:8555"] - add your public IP/hostname for talk away from home
+
+detector:
+  model: /opt/sentinel/models/yolo11n.onnx   # a custom model with a 'package' class enables package detection
+  providers: [CPUExecutionProvider]          # Intel iGPU: [OpenVINOExecutionProvider]
+  min_score: 0.45
+  threshold: 0.62
+
+tracking:
+  stationary_after: 15
+  lost_after: 3
+
+ai:                         # describe events + natural-language search. Mix providers per task.
+  enabled: false
+  describe: {provider: ollama, model: "qwen2.5vl:7b", labels: [person, car, truck, package, dog, cat]}
+  embed:    {provider: ollama, model: nomic-embed-text}        # anthropic has no embeddings; use ollama/openai/gemini
+  query:    {provider: ollama, model: "qwen2.5:7b"}
+  providers:
+    ollama:    {url: "http://192.168.1.30:11434"}
+    openai:    {url: "https://api.openai.com/v1", api_key: "{OPENAI_API_KEY}"}   # or LM Studio / vLLM / OpenRouter
+    anthropic: {api_key: "{ANTHROPIC_API_KEY}"}
+    gemini:    {api_key: "{GEMINI_API_KEY}"}
+
+push:                       # companion app notifications (Expo -> APNs / FCM)
+  enabled: true
+  cooldown: 30              # seconds between notifications per camera + object
+  public_url: ""            # https://nvr.example.com so the app can load thumbnails away from home
+
+faces:
+  enabled: false
+  threshold: 0.40
+
+plates:
+  enabled: false            # needs: /opt/sentinel/venv/bin/pip install fast-plate-ocr  + a plate detector ONNX
+  known: {}                 # ABC1234: Tim's truck
+
+mqtt:                       # Home Assistant discovery
+  enabled: true
+  host: 192.168.1.10
+  port: 1883
+  username: sentinel
+  password: "{SENTINEL_MQTT_PASSWORD}"
+
+cameras:
+  # Reolink: enable RTSP + HTTP in the camera (Settings > Network > Advanced > Server settings).
+  front_door:
+    name: Front Door
+    group: Outside
+    record_url: rtsp://admin:{CAM_PASSWORD}@192.168.1.50:554/Preview_01_main
+    detect_url: rtsp://admin:{CAM_PASSWORD}@192.168.1.50:554/Preview_01_sub
+    snapshot_url: http://192.168.1.50/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=sentinel&user=admin&password={CAM_PASSWORD}
+    talk: rtsp              # Reolink doorbells support RTSP talk-back; most other Reolinks don't (see README)
+    objects:
+      track: [person, package, dog, cat]
+    zones:
+      porch:
+        points: [[0.20, 0.55], [0.80, 0.55], [0.85, 1.0], [0.15, 1.0]]
+        objects: [person, package]
+        loiter_seconds: 30
+
+  driveway_ptz:
+    name: Driveway
+    group: Outside
+    record_url: rtsp://admin:{CAM_PASSWORD}@192.168.1.51:554/Preview_01_main
+    detect_url: rtsp://admin:{CAM_PASSWORD}@192.168.1.51:554/Preview_01_sub
+    ptz: {type: reolink}    # or {type: onvif, port: 8000}; host/user/password default to the stream URL's
+    objects:
+      track: [person, car, truck, motorcycle, bicycle, dog, cat]
+    required_zones: [driveway]

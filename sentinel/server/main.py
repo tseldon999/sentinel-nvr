@@ -1,0 +1,1174 @@
+"""Sentinel NVR - application entry point and HTTP API."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+import io
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from urllib.parse import urlsplit, urlunsplit
+
+import cv2
+import numpy as np
+from fastapi import FastAPI, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
+
+from .camera import Camera
+from .config import DEFAULTS, Config, ZoneConfig, _expand_env, slugify
+from .db import DB
+
+log = logging.getLogger("sentinel")
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+
+
+class App:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.storage = cfg.storage["path"]
+        for sub in ("recordings", "previews", "events", "faces"):
+            os.makedirs(os.path.join(self.storage, sub), exist_ok=True)
+        self.db = DB(os.path.join(self.storage, "sentinel.db"))
+        self.active_events: dict[str, dict] = {}
+        self.recog_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="recog")
+        self.subscribers: set[asyncio.Queue] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.storage_stats: dict = {}
+        self.started = time.time()
+
+        self.detector = None
+        try:
+            from .detector import YoloDetector
+            d = cfg.detector
+            self.detector = YoloDetector(d["model"], d["input_size"], d["providers"], d["threads"],
+                                         d.get("labels"), d["nms"])
+        except Exception as e:  # noqa: BLE001
+            log.error("Object detector unavailable (%s). Recording continues without detection.", e)
+            self.detector_error = str(e)
+
+        self.faces = self.plates = None
+        if cfg.faces.get("enabled"):
+            try:
+                from .recognition import FaceRecognizer
+                self.faces = FaceRecognizer(cfg.faces, os.path.join(self.storage, "faces"))
+            except Exception as e:  # noqa: BLE001
+                log.error("Face recognition disabled: %s", e)
+        if cfg.plates.get("enabled"):
+            try:
+                from .recognition import PlateReader
+                self.plates = PlateReader(cfg.plates)
+            except Exception as e:  # noqa: BLE001
+                log.error("Plate recognition disabled: %s", e)
+
+        self.mqtt = None
+        if cfg.mqtt.get("enabled"):
+            try:
+                from .mqtt import MqttBridge
+                self.mqtt = MqttBridge(cfg.mqtt, cfg.cameras, self._mqtt_command)
+            except Exception as e:  # noqa: BLE001
+                log.error("MQTT disabled: %s", e)
+
+        from .auth import Auth
+        from .go2rtc import Go2RTC
+        from .ai import AI
+        from .push import Push
+        self.auth = Auth(self.db, cfg)
+        self.go2rtc = Go2RTC(cfg, self.storage) if cfg.go2rtc.get("enabled", True) else None
+        self.ai = AI(self)
+        self.push = Push(self)
+        self.ptz_cache: dict = {}
+
+        self.cameras = {cid: Camera(self, c) for cid, c in cfg.cameras.items() if c.enabled}
+        # close out events left open by a previous crash
+        self.db.execute("UPDATE events SET end=start+1 WHERE end IS NULL")
+
+    def start(self):
+        if self.go2rtc:
+            self.go2rtc.start()
+        for cam in self.cameras.values():
+            cam.start()
+        threading.Thread(target=self._maintenance, name="maintenance", daemon=True).start()
+
+    def stop(self):
+        for cam in self.cameras.values():
+            cam.stop()
+        if self.go2rtc:
+            self.go2rtc.stop()
+        for eid in list(self.active_events):
+            self.end_event(eid, time.time())
+        if self.mqtt:
+            self.mqtt.stop()
+
+    # ------------------------------------------------------------------ live reconfiguration
+    def apply_camera(self, cam_id: str):
+        """Restart one camera's workers after its config changed (others keep running)."""
+        old = self.cameras.pop(cam_id, None)
+        if old:
+            old.stop()
+        self.ptz_cache.pop(cam_id, None)
+        if self.go2rtc:
+            self.go2rtc.reload()
+            time.sleep(1.5)
+        c = self.cfg.cameras.get(cam_id)
+        if c and c.enabled:
+            cam = Camera(self, c)
+            self.cameras[cam_id] = cam
+            cam.start()
+        if self.mqtt:
+            self.mqtt.cameras = self.cfg.cameras
+            self.mqtt.publish_discovery()
+
+    def restart(self, delay: float = 0.8):
+        """Re-exec the whole process (used after global settings change)."""
+        def go():
+            time.sleep(delay)
+            try:
+                self.stop()
+            finally:
+                os.execv(sys.executable, [sys.executable, "-m", "server.main"])
+        threading.Thread(target=go, daemon=True).start()
+
+    def system_stats(self) -> dict:
+        out = {"cpus": os.cpu_count()}
+        try:
+            out["load"] = [float(x) for x in open("/proc/loadavg").read().split()[:3]]
+            mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
+            out["mem_total"] = mem["MemTotal"] * 1024
+            out["mem_used"] = (mem["MemTotal"] - mem.get("MemAvailable", mem["MemFree"])) * 1024
+        except (OSError, KeyError, ValueError):
+            pass
+        return out
+
+    def _mqtt_command(self, cam_id: str, what: str, on: bool):
+        cam = self.cameras.get(cam_id)
+        if not cam:
+            return
+        if what == "detect":
+            cam.set_detect(on)
+        elif what == "record":
+            cam.set_record(on)
+
+    # ------------------------------------------------------------------ events
+    def event_dir(self, cam_id: str) -> str:
+        d = os.path.join(self.storage, "events", cam_id)
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def start_event(self, ev: dict):
+        self.active_events[ev["id"]] = ev
+        self.db.upsert_event(ev)
+        self.notify_event("new", ev)
+
+    def update_event(self, ev: dict):
+        self.db.upsert_event(ev)
+        self.notify_event("update", ev)
+
+    def end_event(self, event_id: str, end: float):
+        ev = self.active_events.pop(event_id, None)
+        if ev is None:
+            return
+        ev["end"] = max(end, ev["start"] + 1)
+        self.db.upsert_event(ev)
+        self.notify_event("end", ev)
+        self.ai.enqueue(ev)
+
+    def notify_event(self, kind: str, ev: dict):
+        if self.mqtt:
+            self.mqtt.event(kind, ev)
+        self.push.on_event(kind, ev)
+        self.broadcast({"type": f"event_{kind}", "event": ev})
+
+    def broadcast(self, msg: dict):
+        if not self.loop:
+            return
+        data = json.dumps(msg)
+        for q in list(self.subscribers):
+            self.loop.call_soon_threadsafe(_put_nowait, q, data)
+
+    # ------------------------------------------------------------------ snapshots
+    def fetch_snapshot(self, cam) -> np.ndarray | None:
+        import httpx
+        try:
+            p = urlsplit(cam.snapshot_url)
+            url = urlunsplit(p._replace(netloc=p.hostname + (f":{p.port}" if p.port else "")))
+            auths = [None]
+            if p.username:
+                auths = [httpx.DigestAuth(p.username, p.password or ""), httpx.BasicAuth(p.username, p.password or "")]
+            for auth in auths:
+                r = httpx.get(url, auth=auth, timeout=5, verify=False)
+                if r.status_code == 200:
+                    img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        return img
+        except Exception as e:  # noqa: BLE001
+            log.debug("[%s] snapshot fetch failed: %s", cam.id, e)
+        return None
+
+    # ------------------------------------------------------------------ retention
+    def _maintenance(self):
+        while True:
+            try:
+                self._retention()
+            except Exception:  # noqa: BLE001
+                log.exception("maintenance failed")
+            time.sleep(60)
+
+    def _delete_recordings(self, rows: list[dict]):
+        for r in rows:
+            try:
+                os.remove(r["path"])
+            except FileNotFoundError:
+                pass
+        ids = [r["id"] for r in rows]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            self.db.execute(f"DELETE FROM recordings WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+
+    def _retention(self):
+        st = self.cfg.storage
+        now = time.time()
+        for cid, cam in self.cfg.cameras.items():
+            days = cam.retain_days if cam.retain_days is not None else st["retain_days"]
+            rows = self.db.query("SELECT id,path FROM recordings WHERE camera=? AND end<?", (cid, now - days * 86400))
+            if rows:
+                self._delete_recordings(rows)
+                log.info("[%s] retention removed %d segments", cid, len(rows))
+        # disk pressure: drop oldest hour across all cameras until there is room again
+        for _ in range(48):
+            free_gb = shutil.disk_usage(self.storage).free / 1e9
+            if free_gb >= st["min_free_gb"]:
+                break
+            oldest = self.db.query("SELECT MIN(start) AS s FROM recordings")[0]["s"]
+            if oldest is None:
+                break
+            rows = self.db.query("SELECT id,path FROM recordings WHERE start<?", (oldest + 3600,))
+            log.warning("Low disk (%.1f GB free): removing %d oldest segments", free_gb, len(rows))
+            self._delete_recordings(rows)
+        # events
+        cutoff = now - st["event_retain_days"] * 86400
+        old = self.db.query("SELECT id,camera FROM events WHERE start<? AND favorite=0", (cutoff,))
+        for ev in old:
+            self.delete_event_files(ev["camera"], ev["id"])
+        self.db.execute("DELETE FROM events WHERE start<? AND favorite=0", (cutoff,))
+        # empty dirs + old previews
+        keep_from = datetime.fromtimestamp(now - st["retain_days"] * 86400, timezone.utc).strftime("%Y-%m-%d")
+        for kind in ("recordings", "previews"):
+            base = os.path.join(self.storage, kind)
+            for cam in os.listdir(base):
+                cdir = os.path.join(base, cam)
+                for day in os.listdir(cdir):
+                    ddir = os.path.join(cdir, day)
+                    if day.startswith("_") or not os.path.isdir(ddir):
+                        continue
+                    if kind == "previews" and day < keep_from:
+                        shutil.rmtree(ddir, ignore_errors=True)
+                        continue
+                    for hour in os.listdir(ddir):
+                        hdir = os.path.join(ddir, hour)
+                        if os.path.isdir(hdir) and not os.listdir(hdir):
+                            os.rmdir(hdir)
+                    if not os.listdir(ddir):
+                        os.rmdir(ddir)
+        usage = shutil.disk_usage(self.storage)
+        per_cam = {r["camera"]: {"bytes": r["b"], "oldest": r["o"]} for r in self.db.query(
+            "SELECT camera, SUM(size) b, MIN(start) o FROM recordings GROUP BY camera")}
+        self.storage_stats = {"total": usage.total, "used": usage.used, "free": usage.free, "cameras": per_cam}
+
+    def delete_event_files(self, cam_id: str, event_id: str):
+        for suffix in ("thumb", "snap"):
+            try:
+                os.remove(os.path.join(self.storage, "events", cam_id, f"{event_id}-{suffix}.jpg"))
+            except FileNotFoundError:
+                pass
+
+
+def _put_nowait(q: asyncio.Queue, data: str):
+    try:
+        q.put_nowait(data)
+    except asyncio.QueueFull:
+        pass
+
+
+# ============================================================================ HTTP
+cfg = Config()
+app_state: App | None = None
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global app_state
+    app_state = App(cfg)
+    app_state.loop = asyncio.get_running_loop()
+    app_state.start()
+    yield
+    app_state.stop()
+
+
+api = FastAPI(title="Sentinel NVR", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+
+PUBLIC = ("/api/auth/login", "/api/auth/status")
+
+
+@api.middleware("http")
+async def auth_mw(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in PUBLIC and app_state is not None:
+        if not app_state.auth.request_ok(request.headers, request.cookies, request.query_params):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+def A() -> App:
+    assert app_state is not None
+    return app_state
+
+
+def cam_or_404(cam_id: str):
+    cam = A().cameras.get(cam_id)
+    if not cam:
+        raise HTTPException(404, "camera not found")
+    return cam
+
+
+# ------------------------------------------------------------------ config / status
+@api.get("/api/config")
+def get_config():
+    a = A()
+    labels = set()
+    cams = []
+    for cid, c in a.cfg.cameras.items():
+        labels.update(c.objects)
+        cams.append({"id": cid, "name": c.name, "group": c.group, "objects": c.objects,
+                     "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "width": c.detect_width,
+                     "height": c.detect_height, "enabled": c.enabled,
+                     "zones": [{"name": z.name, "points": z.points, "objects": z.objects,
+                                "loiter_seconds": z.loiter_seconds} for z in c.zones.values()]})
+    return {"cameras": cams, "labels": sorted(labels), "pre_capture": a.cfg.storage["pre_capture"],
+            "post_capture": a.cfg.storage["post_capture"], "faces": a.faces is not None,
+            "plates": a.plates is not None, "mqtt": a.mqtt is not None,
+            "detector": a.detector is not None, "go2rtc": bool(a.go2rtc and a.go2rtc.healthy),
+            "ai": {"enabled": a.ai.enabled, "describe": bool(a.ai.task("describe")), "embed": bool(a.ai.task("embed")),
+                   "query": bool(a.ai.task("query"))}}
+
+
+@api.get("/api/status")
+def get_status():
+    a = A()
+    det = a.detector.stats if a.detector else {"error": getattr(a, "detector_error", "not loaded")}
+    return {"uptime": time.time() - a.started, "cameras": [c.info() for c in a.cameras.values()],
+            "detector": det, "storage": a.storage_stats,
+            "mqtt": {"enabled": a.mqtt is not None, "connected": bool(a.mqtt and a.mqtt.connected)},
+            "faces": a.faces is not None, "plates": a.plates is not None,
+            "active_events": len(a.active_events), "system": a.system_stats(),
+            "go2rtc": {"available": bool(a.go2rtc and a.go2rtc.available), "healthy": bool(a.go2rtc and a.go2rtc.healthy)},
+            "ai": a.ai.stats, "push": a.push.stats}
+
+
+@api.post("/api/cameras/{cam_id}/detect")
+async def set_detect(cam_id: str, request: Request):
+    body = await request.json()
+    cam_or_404(cam_id).set_detect(bool(body.get("enabled")))
+    return {"ok": True}
+
+
+@api.post("/api/cameras/{cam_id}/record")
+async def set_record(cam_id: str, request: Request):
+    body = await request.json()
+    cam_or_404(cam_id).set_record(bool(body.get("enabled")))
+    return {"ok": True}
+
+
+@api.put("/api/cameras/{cam_id}/zones")
+async def put_zones(cam_id: str, request: Request):
+    cam = cam_or_404(cam_id)
+    body = await request.json()
+    zones = {}
+    for z in body.get("zones", []):
+        name = slugify(z.get("name", ""))
+        pts = z.get("points", [])
+        if not name or len(pts) < 3:
+            raise HTTPException(400, f"zone '{name}' needs a name and at least 3 points")
+        zones[name] = ZoneConfig(name=name, points=[[float(x), float(y)] for x, y in pts],
+                                 objects=list(z.get("objects", [])), loiter_seconds=float(z.get("loiter_seconds", 0)))
+    A().cfg.save_zones(cam_id, zones)
+    cam.cfg.zones = zones
+    if A().mqtt:
+        A().mqtt.publish_discovery()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ live
+@api.get("/api/cameras/{cam_id}/latest.jpg")
+def latest_jpg(cam_id: str, boxes: int = 0, h: int | None = None):
+    jpg = cam_or_404(cam_id).render(bool(boxes), h)
+    if jpg is None:
+        raise HTTPException(503, "no frame yet")
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@api.get("/api/cameras/{cam_id}/live.mjpeg")
+async def live_mjpeg(cam_id: str, request: Request, boxes: int = 0, h: int | None = None):
+    cam = cam_or_404(cam_id)
+    interval = 1 / max(1, cam.cfg.detect_fps)
+
+    async def gen():
+        last = -1
+        while not await request.is_disconnected():
+            if cam.frame_id != last:
+                last = cam.frame_id
+                jpg = await asyncio.to_thread(cam.render, bool(boxes), h)
+                if jpg:
+                    yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode() + \
+                          b"\r\n\r\n" + jpg + b"\r\n"
+            await asyncio.sleep(interval)
+
+    return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store"})
+
+
+@api.get("/api/cameras/{cam_id}/live.mp4")
+async def live_mp4(cam_id: str, request: Request):
+    """Full-quality live view: main stream remuxed (no transcode) to fragmented MP4."""
+    cam = cam_or_404(cam_id)
+    from .camera import _input_args
+    cmd = [A().cfg.ffmpeg.get("path", "ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin",
+           "-fflags", "nobuffer", "-flags", "low_delay"]
+    cmd += _input_args(cam.cfg, A().cfg.ffmpeg, cam.cfg.record_url, hw=False)
+    cmd += ["-map", "0:v:0", "-c:v", "copy", "-an", "-f", "mp4",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.DEVNULL)
+
+    async def gen():
+        try:
+            while not await request.is_disconnected():
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    return StreamingResponse(gen(), media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ recordings / timeline
+@api.get("/api/cameras/{cam_id}/recordings")
+def recordings(cam_id: str, start: float, end: float):
+    cam_or_404(cam_id)
+    return A().db.recordings(cam_id, start, end)
+
+
+@api.get("/api/cameras/{cam_id}/timeline")
+def timeline(cam_id: str, start: float, end: float):
+    cam_or_404(cam_id)
+    db = A().db
+    segs = db.recordings(cam_id, start, end)
+    ranges: list[list[float]] = []
+    for s in segs:
+        if ranges and s["start"] - ranges[-1][1] < 2.5:
+            ranges[-1][1] = max(ranges[-1][1], s["end"])
+        else:
+            ranges.append([s["start"], s["end"]])
+    events = db.query("SELECT id,label,sub_label,start,end,score,zones,loitering FROM events "
+                      "WHERE camera=? AND start<? AND COALESCE(end, ?)>? ORDER BY start",
+                      (cam_id, end, time.time(), start))
+    for e in events:
+        e["zones"] = json.loads(e["zones"])
+        e["loitering"] = bool(e["loitering"])
+    return {"ranges": ranges, "events": events}
+
+
+@api.get("/api/recordings/{rec_id}.mp4")
+def recording_file(rec_id: int):
+    rows = A().db.query("SELECT path FROM recordings WHERE id=?", (rec_id,))
+    if not rows or not os.path.exists(rows[0]["path"]):
+        raise HTTPException(404)
+    return FileResponse(rows[0]["path"], media_type="video/mp4",
+                        headers={"Cache-Control": "private, max-age=86400"})
+
+
+@api.get("/api/cameras/{cam_id}/preview")
+def preview(cam_id: str, ts: float):
+    cam_or_404(cam_id)
+    for delta in (0, -10, 10, -20, 20, -30, 30, -60, 60):
+        t = ts + delta
+        dt = datetime.fromtimestamp(t, timezone.utc)
+        d = os.path.join(A().storage, "previews", cam_id, dt.strftime("%Y-%m-%d"), dt.strftime("%H"))
+        if not os.path.isdir(d):
+            continue
+        base = int(t) - int(t) % 10
+        for cand in range(base - 9, base + 10):
+            p = os.path.join(d, f"{cand}.jpg")
+            if os.path.exists(p):
+                return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+    raise HTTPException(404)
+
+
+def _export(cam_id: str, start: float, end: float) -> str:
+    segs = A().db.query("SELECT path,start,end FROM recordings WHERE camera=? AND end>? AND start<? ORDER BY start",
+                        (cam_id, start, end))
+    segs = [s for s in segs if os.path.exists(s["path"])]
+    if not segs:
+        raise HTTPException(404, "no recordings in range")
+    fd, listfile = tempfile.mkstemp(suffix=".txt")
+    with os.fdopen(fd, "w") as f:
+        for s in segs:
+            f.write(f"file '{s['path']}'\n")
+    out = tempfile.mktemp(suffix=".mp4")
+    offset = max(0.0, start - segs[0]["start"])
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{offset:.2f}", "-f", "concat", "-safe", "0",
+           "-i", listfile, "-t", f"{end - start:.2f}", "-c", "copy", "-movflags", "+faststart", out]
+    subprocess.run(cmd, timeout=300)
+    os.remove(listfile)
+    if not os.path.exists(out):
+        raise HTTPException(500, "export failed")
+    return out
+
+
+def _download(path: str, name: str) -> FileResponse:
+    return FileResponse(path, media_type="video/mp4", filename=name, background=BackgroundTask(os.remove, path))
+
+
+@api.get("/api/cameras/{cam_id}/export.mp4")
+async def export_range(cam_id: str, start: float, end: float):
+    cam_or_404(cam_id)
+    if end - start > 4 * 3600:
+        raise HTTPException(400, "max 4 hours per export")
+    path = await asyncio.to_thread(_export, cam_id, start, end)
+    stamp = datetime.fromtimestamp(start).strftime("%Y%m%d-%H%M%S")
+    return _download(path, f"{cam_id}-{stamp}.mp4")
+
+
+# ------------------------------------------------------------------ events
+@api.get("/api/events")
+def list_events(camera: str | None = None, label: str | None = None, zone: str | None = None,
+                sub_label: str | None = None, after: float | None = None, before: float | None = None,
+                favorite: bool | None = None, limit: int = 100):
+    evs = A().db.events(camera, label, zone, sub_label, after, before, favorite, min(limit, 500))
+    for e in evs:
+        e["active"] = e["id"] in A().active_events
+    return evs
+
+
+@api.get("/api/events/{event_id}")
+def get_event(event_id: str):
+    ev = A().db.event(event_id)
+    if not ev:
+        raise HTTPException(404)
+    return ev
+
+
+@api.get("/api/events/{event_id}/{kind}.jpg")
+def event_image(event_id: str, kind: str):
+    ev = A().db.event(event_id)
+    if not ev or kind not in ("thumb", "snap"):
+        raise HTTPException(404)
+    p = os.path.join(A().storage, "events", ev["camera"], f"{event_id}-{kind}.jpg")
+    if not os.path.exists(p):
+        raise HTTPException(404)
+    cache = "no-store" if event_id in A().active_events else "private, max-age=86400"
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": cache})
+
+
+@api.get("/api/events/{event_id}/clip.mp4")
+async def event_clip(event_id: str):
+    ev = A().db.event(event_id)
+    if not ev:
+        raise HTTPException(404)
+    st = A().cfg.storage
+    end = ev["end"] or time.time()
+    path = await asyncio.to_thread(_export, ev["camera"], ev["start"] - st["pre_capture"], end + st["post_capture"])
+    stamp = datetime.fromtimestamp(ev["start"]).strftime("%Y%m%d-%H%M%S")
+    return _download(path, f"{ev['camera']}-{ev['label']}-{stamp}.mp4")
+
+
+@api.post("/api/events/{event_id}/favorite")
+async def favorite_event(event_id: str, request: Request):
+    body = await request.json()
+    A().db.execute("UPDATE events SET favorite=? WHERE id=?", (int(bool(body.get("favorite"))), event_id))
+    return {"ok": True}
+
+
+@api.delete("/api/events/{event_id}")
+def delete_event(event_id: str):
+    ev = A().db.event(event_id)
+    if not ev:
+        raise HTTPException(404)
+    A().delete_event_files(ev["camera"], event_id)
+    A().db.execute("DELETE FROM events WHERE id=?", (event_id,))
+    return {"ok": True}
+
+
+@api.get("/api/stream")
+async def event_stream(request: Request):
+    """Server-sent events: live event + status updates for the UI."""
+    q: asyncio.Queue = asyncio.Queue(maxsize=200)
+    A().subscribers.add(q)
+
+    async def gen():
+        try:
+            yield "retry: 3000\n\n"
+            while not await request.is_disconnected():
+                try:
+                    data = await asyncio.wait_for(q.get(), timeout=15)
+                    yield f"data: {data}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            A().subscribers.discard(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ faces
+def faces_or_404():
+    if not A().faces:
+        raise HTTPException(404, "face recognition is disabled")
+    return A().faces
+
+
+@api.get("/api/faces")
+def faces():
+    f = faces_or_404()
+    unknown = sorted(os.listdir(f.unknown_dir), reverse=True)[:100]
+    return {"people": f.people(), "unknown": unknown}
+
+
+@api.get("/api/faces/image/{name}/{file}")
+def face_image(name: str, file: str):
+    f = faces_or_404()
+    p = os.path.join(f.dir, os.path.basename(name), os.path.basename(file))
+    if not os.path.exists(p):
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/jpeg")
+
+
+@api.post("/api/faces/{name}")
+async def add_face(name: str, file: UploadFile):
+    f = faces_or_404()
+    name = slugify(name)
+    if not name:
+        raise HTTPException(400, "name required")
+    ok = await asyncio.to_thread(f.add_image, name, await file.read())
+    if not ok:
+        raise HTTPException(400, "no face found in that image")
+    return {"ok": True}
+
+
+@api.post("/api/faces/unknown/{file}/assign")
+async def assign_face(file: str, request: Request):
+    f = faces_or_404()
+    name = slugify((await request.json()).get("name", ""))
+    if not name or not await asyncio.to_thread(f.assign_unknown, file, name):
+        raise HTTPException(400)
+    return {"ok": True}
+
+
+@api.delete("/api/faces/{name}/{file}")
+def delete_face(name: str, file: str):
+    f = faces_or_404()
+    p = os.path.join(f.dir, os.path.basename(name), os.path.basename(file))
+    if os.path.exists(p):
+        os.remove(p)
+        f.reload()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ auth
+from .auth import SESSION_COOKIE, SESSION_DAYS  # noqa: E402
+
+
+@api.get("/api/auth/status")
+def auth_status(request: Request):
+    a = A()
+    ok = a.auth.request_ok(request.headers, request.cookies, request.query_params)
+    return {"auth_required": a.auth.enabled, "authenticated": ok,
+            "username": a.cfg.auth.get("username") if ok else None}
+
+
+@api.post("/api/auth/login")
+async def login(request: Request):
+    body = await request.json()
+    a = A()
+    if not a.auth.enabled:
+        return {"ok": True, "token": None}
+    if not a.auth.check_password(str(body.get("username", "")), str(body.get("password", ""))):
+        await asyncio.sleep(1)  # slow down guessing
+        raise HTTPException(401, "Wrong username or password")
+    name = str(body.get("device") or request.headers.get("user-agent", "browser"))[:80]
+    token = a.auth.create(name, "session", SESSION_DAYS)
+    resp = JSONResponse({"ok": True, "token": token})
+    resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https")
+    return resp
+
+
+@api.post("/api/auth/logout")
+def logout(request: Request):
+    tok = request.cookies.get(SESSION_COOKIE)
+    if tok:
+        A().auth.revoke_token(tok)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
+
+
+@api.get("/api/auth/session")
+def session_from_token(request: Request, next: str = "/"):
+    """Turns a ?token= into a cookie session (the mobile app opens the web UI this way)."""
+    tok = request.query_params.get("token")
+    resp = RedirectResponse(next if next.startswith("/") else "/")
+    if tok and A().auth.validate(tok):
+        resp.set_cookie(SESSION_COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax")
+    return resp
+
+
+@api.get("/api/auth/tokens")
+def list_tokens():
+    return {"api": A().auth.list("api"), "sessions": A().auth.list("session")}
+
+
+@api.post("/api/auth/tokens")
+async def create_token(request: Request):
+    name = str((await request.json()).get("name") or "API token")[:80]
+    return {"token": A().auth.create(name, "api")}
+
+
+@api.delete("/api/auth/tokens/{token_id}")
+def delete_token(token_id: int):
+    A().auth.revoke(token_id)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ live (go2rtc proxy: WebRTC / MSE signalling)
+@api.websocket("/api/live/ws")
+async def live_ws(ws: WebSocket, src: str):
+    a = A()
+    if not a.auth.request_ok(ws.headers, ws.cookies, ws.query_params):
+        await ws.close(code=4401)
+        return
+    if not a.go2rtc or not a.go2rtc.healthy or src.split("_sub")[0] not in a.cameras:
+        await ws.close(code=4404)
+        return
+    import websockets
+    await ws.accept()
+    url = f"ws://127.0.0.1:{a.cfg.go2rtc['api_port']}/api/ws?src={src}"
+    try:
+        async with websockets.connect(url, max_size=None, open_timeout=5) as up:
+            async def down():
+                async for msg in up:
+                    if isinstance(msg, bytes):
+                        await ws.send_bytes(msg)
+                    else:
+                        await ws.send_text(msg)
+
+            async def upward():
+                while True:
+                    m = await ws.receive()
+                    if m["type"] == "websocket.disconnect":
+                        break
+                    if m.get("bytes") is not None:
+                        await up.send(m["bytes"])
+                    elif m.get("text") is not None:
+                        await up.send(m["text"])
+
+            tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in tasks:
+                t.cancel()
+    except (WebSocketDisconnect, OSError) as e:
+        log.debug("live ws closed: %s", e)
+    except Exception as e:  # noqa: BLE001
+        log.debug("live ws error: %s", e)
+    finally:
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001 - already closed by the client
+            pass
+
+
+# ------------------------------------------------------------------ PTZ
+def ptz_for(cam_id: str):
+    a = A()
+    cam = cam_or_404(cam_id)
+    if cam_id not in a.ptz_cache:
+        from .ptz import make_ptz
+        a.ptz_cache[cam_id] = make_ptz(cam.cfg)
+    p = a.ptz_cache[cam_id]
+    if not p:
+        raise HTTPException(404, "PTZ is not configured for this camera")
+    return p
+
+
+@api.post("/api/cameras/{cam_id}/ptz")
+async def ptz_cmd(cam_id: str, request: Request):
+    """{"action": "move", "pan": -1..1, "tilt": -1..1, "zoom": -1..1, "speed": 0..1} | {"action": "stop"} |
+    {"action": "preset", "preset": "1"}"""
+    b = await request.json()
+    p = ptz_for(cam_id)
+    try:
+        act = b.get("action")
+        if act == "move":
+            await asyncio.to_thread(p.move, float(b.get("pan", 0)), float(b.get("tilt", 0)), float(b.get("zoom", 0)),
+                                    float(b.get("speed", 0.5)))
+        elif act == "stop":
+            await asyncio.to_thread(p.stop)
+        elif act == "preset":
+            await asyncio.to_thread(p.goto, str(b["preset"]))
+        else:
+            raise HTTPException(400, "unknown action")
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+    return {"ok": True}
+
+
+@api.get("/api/cameras/{cam_id}/ptz/presets")
+async def ptz_presets(cam_id: str):
+    try:
+        return await asyncio.to_thread(ptz_for(cam_id).presets)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+# ------------------------------------------------------------------ AI search
+@api.post("/api/search")
+async def ai_search(request: Request):
+    b = await request.json()
+    q = str(b.get("q", "")).strip()
+    if not q:
+        raise HTTPException(400, "query required")
+    res = await asyncio.to_thread(A().ai.search, q, str(b.get("tz") or "UTC"), int(b.get("limit", 60)))
+    for e in res["results"]:
+        e["active"] = e["id"] in A().active_events
+    return res
+
+
+@api.post("/api/events/{event_id}/describe")
+async def describe_event(event_id: str):
+    if not A().ai.task("describe"):
+        raise HTTPException(400, "AI descriptions are not configured")
+    try:
+        return {"description": await asyncio.to_thread(A().ai.describe, event_id)}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+@api.post("/api/ai/backfill")
+async def ai_backfill(request: Request):
+    hours = float((await request.json()).get("hours", 24))
+    return {"queued": A().ai.backfill(hours)}
+
+
+@api.post("/api/ai/test")
+async def ai_test(request: Request):
+    """Test a provider config without saving: {"provider": "ollama", "model": "...", "conf": {...}, "kind": "chat|embed"}"""
+    from .ai import Provider
+    b = await request.json()
+    try:
+        p = Provider(b["provider"], b.get("conf") or {})
+        if b.get("kind") == "embed":
+            v = await asyncio.to_thread(p.embed, b["model"], ["a person walking a dog"])
+            return {"ok": True, "result": f"{len(v[0])}-dimensional embedding"}
+        out = await asyncio.to_thread(p.chat, b["model"], "Reply with the single word: ready")
+        return {"ok": True, "result": out.strip()[:200]}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:400]}
+
+
+# ------------------------------------------------------------------ push devices (companion app)
+@api.post("/api/push/register")
+async def push_register(request: Request):
+    b = await request.json()
+    token = str(b.get("token", ""))
+    if not token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
+        raise HTTPException(400, "expected an Expo push token")
+    A().push.register(token, str(b.get("name") or "Phone")[:80], str(b.get("platform") or ""))
+    return {"ok": True}
+
+
+@api.get("/api/push/devices")
+def push_devices():
+    return {"devices": A().push.devices(), "stats": A().push.stats}
+
+
+@api.put("/api/push/devices")
+async def push_update(request: Request):
+    b = await request.json()
+    A().push.update(b["token"], b.get("filters"), b.get("enabled"), b.get("name"))
+    return {"ok": True}
+
+
+@api.post("/api/push/test")
+async def push_test(request: Request):
+    await asyncio.to_thread(A().push.test, (await request.json())["token"])
+    return {"ok": True}
+
+
+@api.delete("/api/push/devices")
+async def push_delete(request: Request):
+    A().push.remove((await request.json())["token"])
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ settings
+SECTIONS = [k for k in DEFAULTS]
+
+
+MASK = "••••••••"
+SECRET_KEYS = ("password", "api_key", "expo_access_token")
+
+
+def _mask(d):
+    if isinstance(d, dict):
+        return {k: (MASK if k in SECRET_KEYS and v and not (isinstance(v, str) and v.startswith("{")) else _mask(v))
+                for k, v in d.items()}
+    if isinstance(d, list):
+        return [_mask(x) for x in d]
+    return d
+
+
+def _unmask(new, old):
+    """Keep stored secrets when the UI sends the mask back unchanged."""
+    if isinstance(new, dict):
+        old = old if isinstance(old, dict) else {}
+        return {k: (old.get(k) if v == MASK else _unmask(v, old.get(k))) for k, v in new.items()}
+    return new
+
+
+@api.get("/api/settings")
+def get_settings():
+    c = A().cfg
+    raw = c.raw_unexpanded or {}
+    return {"sections": {s: _mask(c.effective_section(s)) for s in SECTIONS},
+            "cameras": _mask(raw.get("cameras") or {}),
+            "cameras": raw.get("cameras") or {}, "objects_available": _model_labels(),
+            "providers": _providers()}
+
+
+def _model_labels() -> list[str]:
+    return list(A().detector.labels) if A().detector else []
+
+
+def _providers() -> list[str]:
+    try:
+        import onnxruntime as ort
+        return ort.get_available_providers()
+    except Exception:  # noqa: BLE001
+        return ["CPUExecutionProvider"]
+
+
+@api.put("/api/settings/{section}")
+async def put_settings(section: str, request: Request):
+    if section not in SECTIONS:
+        raise HTTPException(404, "unknown section")
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected an object")
+    c = A().cfg
+    raw = dict(c.raw_unexpanded or {})
+    raw[section] = _unmask(body, c.effective_section(section))
+    c.save_raw(raw)
+    restart = section not in ("auth",)
+    if restart:
+        A().restart()
+    return {"ok": True, "restarting": restart}
+
+
+@api.put("/api/settings/cameras/{cam_id}")
+async def put_camera(cam_id: str, request: Request):
+    body = await request.json()
+    new_id = slugify(body.pop("id", None) or cam_id)
+    if not new_id:
+        raise HTTPException(400, "camera id required")
+    if not (body.get("record_url") or body.get("url")):
+        raise HTTPException(400, "a stream URL is required")
+    c = A().cfg
+    raw = dict(c.raw_unexpanded or {})
+    cams = dict(raw.get("cameras") or {})
+    old = cams.get(cam_id, {})
+    body = _unmask(body, old)
+    if "zones" in old and "zones" not in body:
+        body["zones"] = old["zones"]
+    if new_id != cam_id:
+        cams.pop(cam_id, None)
+        if cam_id in A().cameras:
+            A().cameras.pop(cam_id).stop()
+    cams[new_id] = {k: v for k, v in body.items() if v not in (None, "", [])}
+    raw["cameras"] = cams
+    c.save_raw(raw)
+    await asyncio.to_thread(A().apply_camera, new_id)
+    return {"ok": True, "id": new_id}
+
+
+@api.delete("/api/settings/cameras/{cam_id}")
+async def delete_camera(cam_id: str):
+    c = A().cfg
+    raw = dict(c.raw_unexpanded or {})
+    cams = dict(raw.get("cameras") or {})
+    if cam_id not in cams:
+        raise HTTPException(404)
+    cams.pop(cam_id)
+    raw["cameras"] = cams
+    c.save_raw(raw)
+    await asyncio.to_thread(A().apply_camera, cam_id)
+    return {"ok": True}
+
+
+@api.post("/api/test-stream")
+async def test_stream(request: Request):
+    """Probe a stream URL: codec, resolution, fps and a snapshot (base64 JPEG)."""
+    url = _expand_env((await request.json()).get("url", ""))
+    if not url:
+        raise HTTPException(400, "url required")
+    pre = ["-rtsp_transport", "tcp"] if url.lower().startswith("rtsp") else []
+
+    def run():
+        try:
+            pr = subprocess.run(["ffprobe", "-v", "error", *pre, "-select_streams", "v:0", "-show_entries",
+                                 "stream=codec_name,width,height,avg_frame_rate", "-of", "json", url],
+                                capture_output=True, text=True, timeout=15)
+            info = (json.loads(pr.stdout or "{}").get("streams") or [{}])[0]
+            if not info:
+                return {"ok": False, "error": (pr.stderr or "no video stream").strip()[-300:]}
+            img = subprocess.run(["ffmpeg", "-v", "error", *pre, "-i", url, "-frames:v", "1", "-vf", "scale=480:-2",
+                                  "-f", "image2", "-c:v", "mjpeg", "pipe:1"], capture_output=True, timeout=15).stdout
+            num, _, den = (info.get("avg_frame_rate") or "0/1").partition("/")
+            fps = round(float(num) / float(den or 1), 1) if float(den or 1) else 0
+            return {"ok": True, "codec": info.get("codec_name"), "width": info.get("width"),
+                    "height": info.get("height"), "fps": fps,
+                    "snapshot": base64.b64encode(img).decode() if img else None,
+                    "browser_playable": info.get("codec_name") == "h264"}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "timed out connecting to the stream"}
+    return await asyncio.to_thread(run)
+
+
+@api.post("/api/system/restart")
+def system_restart():
+    A().restart()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ UI state (dashboards, theme, layouts)
+def _ui_path() -> str:
+    return os.path.join(A().storage, "ui.json")
+
+
+@api.get("/api/ui")
+def get_ui():
+    try:
+        with open(_ui_path()) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+@api.put("/api/ui")
+async def put_ui(request: Request):
+    body = await request.json()
+    tmp = _ui_path() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(body, f)
+    os.replace(tmp, _ui_path())
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ backup / restore
+@api.get("/api/backup")
+def backup():
+    a = A()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p, name in ((a.cfg.path, "config.yml"), (a.cfg.zones_path, "zones.yml"), (_ui_path(), "ui.json")):
+            if os.path.exists(p):
+                z.write(p, name)
+        fdir = os.path.join(a.storage, "faces")
+        for root, _, files in os.walk(fdir):
+            for fn in files:
+                if "_unknown" not in root:
+                    full = os.path.join(root, fn)
+                    z.write(full, os.path.join("faces", os.path.relpath(full, fdir)))
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="sentinel-backup-{stamp}.zip"'})
+
+
+@api.post("/api/backup")
+async def restore(file: UploadFile):
+    a = A()
+    data = await file.read()
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise HTTPException(400, "not a Sentinel backup zip")
+    names = z.namelist()
+    if "config.yml" not in names:
+        raise HTTPException(400, "backup has no config.yml")
+    for name in names:
+        if ".." in name or name.startswith("/"):
+            continue
+        if name == "config.yml":
+            dest = a.cfg.path
+            if os.path.exists(dest):
+                shutil.copy2(dest, dest + ".bak")
+        elif name == "zones.yml":
+            dest = a.cfg.zones_path
+        elif name == "ui.json":
+            dest = _ui_path()
+        elif name.startswith("faces/"):
+            dest = os.path.join(a.storage, name)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+        else:
+            continue
+        with open(dest, "wb") as f:
+            f.write(z.read(name))
+    a.restart()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ static web UI
+@api.get("/")
+def index():
+    return FileResponse(os.path.join(WEB_DIR, "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+api.mount("/", StaticFiles(directory=WEB_DIR), name="web")
+
+
+@api.exception_handler(HTTPException)
+async def http_error(_: Request, exc: HTTPException):
+    return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
+
+def run():
+    import uvicorn
+    logging.basicConfig(level=os.environ.get("SENTINEL_LOG", "INFO"),
+                        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    uvicorn.run(api, host=cfg.server["host"], port=int(cfg.server["port"]), log_level="warning",
+                timeout_graceful_shutdown=5)
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,9 @@
+{
+  "name": "Sentinel NVR",
+  "short_name": "Sentinel",
+  "start_url": "./#/home",
+  "display": "standalone",
+  "background_color": "#0e0e0f",
+  "theme_color": "#151516",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

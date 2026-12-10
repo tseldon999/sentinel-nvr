@@ -1,0 +1,874 @@
+/* Views: dashboards + widgets, camview, detections, AI search, camera (vertical timeline, PTZ, talk), faces, system. */
+"use strict";
+
+// ============================================================================ camera tiles
+function camTile(c, { live = false, sub = true, onclick, editing, onRemove, showObjects = true } = {}) {
+  const st = S.status?.cameras?.find((x) => x.id === c.id);
+  const off = h("div", { class: "off", hidden: true }, "Camera offline");
+  const chips = h("div", { class: "bl" });
+  const el = h("div", { class: "cam-tile", onclick: () => !editing && (onclick ? onclick() : go(`#/camera/${c.id}`)) },
+    off, h("div", { class: "ov" }, h("div", { class: "nm" }, c.name), h("div", { class: "grp" }, c.group || "Default")), chips,
+    h("div", { class: "act" }, h("button", { title: "Camera settings", html: icon("sliders", "ic sm"), onclick: (e) => { e.stopPropagation(); go(`#/settings/cameras/${c.id}`); } })),
+    editing && onRemove && h("button", { class: "rm", html: icon("minus", "ic sm"), onclick: (e) => { e.stopPropagation(); onRemove(); } }));
+  let stop;
+  if (live && S.config.go2rtc) {
+    const lp = new LivePlayer(el, c.id, { sub, onState: (s) => (off.hidden = s !== "offline") });
+    el.prepend(lp.video, lp.img); stop = () => lp.destroy();
+  } else {
+    const img = h("img", { alt: "" }); el.prepend(img);
+    stop = poller(img, () => `api/cameras/${c.id}/latest.jpg?h=360`, () => 1.5, (ok) => (off.hidden = ok));
+  }
+  el._update = (s) => {
+    if (!showObjects || !s) return;
+    el.classList.toggle("motion", s.objects.some((o) => !o.stationary));
+    const counts = {};
+    s.objects.forEach((o) => { const k = o.sub_label || o.label; (counts[k] ||= { n: 0, l: o.label }).n++; });
+    chips.replaceChildren(...Object.entries(counts).map(([k, v]) => h("span", { class: `tag l-${kindOf(v.l)}` }, `${title(k)}${v.n > 1 ? " ×" + v.n : ""}`)));
+  };
+  el._update(st);
+  el._stop = stop;
+  return el;
+}
+function statusLoop(fn, ms = 2500) {
+  let alive = true;
+  const tick = async () => { if (!alive) return; try { S.status = await api("api/status"); fn(S.status); } catch {} setTimeout(tick, ms); };
+  tick();
+  return () => (alive = false);
+}
+
+// ============================================================================ widgets
+const optCams = () => S.config.cameras.map((c) => [c.id, c.name]);
+const optLabels = () => S.config.labels.map((l) => [l, title(l)]);
+const optGroups = () => [["", "All groups"], ...[...new Set(S.config.cameras.map((c) => c.group || "Default"))].map((g) => [g, g])];
+const WIDGETS = {
+  detections: { name: "Recent detections", desc: "Latest event thumbnails", icon: "gallery", w: 12, h: 4,
+    opts: [{ k: "cameras", l: "Cameras", t: "multi", o: optCams }, { k: "labels", l: "Objects", t: "multi", o: optLabels }, { k: "title", l: "Title", t: "text" }],
+    render(el, o) {
+      const strip = h("div", { class: "det-strip" });
+      el.append(...(o.title ? [h("div", { class: "wtitle" }, o.title)] : []), strip);
+      const ok = (ev) => (!o.cameras?.length || o.cameras.includes(ev.camera)) && (!o.labels?.length || o.labels.includes(ev.label));
+      const item = (ev, fresh) => h("div", { class: "det", onclick: () => openEvent(ev.id) }, h("div", { class: "th" },
+        h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }), (fresh || !ev.end) && h("span", { class: "new" })), h("div", { class: "tm" }, fmtTime(ev.start)));
+      const p = new URLSearchParams({ limit: 30 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
+      api(`api/events?${p}`).then((evs) => strip.replaceChildren(...(evs.length ? evs.map((e) => item(e)) : [h("div", { class: "empty" }, "No detections yet")])));
+      return on((m) => { if (m.type === "event_new" && ok(m.event)) { $(".empty", strip)?.remove(); strip.prepend(item(m.event, true)); } });
+    } },
+  cameras: { name: "Cameras", desc: "Live grid of your cameras", icon: "grid", w: 12, h: 9,
+    opts: [{ k: "title", l: "Title", t: "text" }, { k: "group", l: "Group", t: "select", o: optGroups }, { k: "cameras", l: "Only these cameras", t: "multi", o: optCams },
+      { k: "stream", l: "Tiles show", t: "select", o: () => [["auto", "Auto (video when ≤ 6 cameras)"], ["video", "Live video"], ["snap", "Snapshots (lightest)"]] },
+      { k: "min", l: "Minimum tile width (px)", t: "number" }],
+    render(el, o, ctx) {
+      const cams = S.config.cameras.filter((c) => (!o.group || (c.group || "Default") === o.group) && (!o.cameras?.length || o.cameras.includes(c.id)));
+      const order = S.ui.camOrder || [];
+      cams.sort((a, b) => (order.indexOf(a.id) + 1 || 999) - (order.indexOf(b.id) + 1 || 999));
+      const live = o.stream === "video" || (o.stream !== "snap" && cams.length <= 6);
+      const grid = h("div", { class: "cam-tiles", style: { "--tile-min": `${o.min || 300}px` } });
+      const tiles = cams.map((c) => camTile(c, { live, editing: ctx.editing }));
+      grid.append(...tiles);
+      el.append(h("div", { class: "wtitle" }, o.title ?? "Cameras"), h("div", { class: "wscroll" }, cams.length ? grid : h("div", { class: "empty" }, "No cameras yet — add one in Settings → Cameras")));
+      const stop = statusLoop((s) => tiles.forEach((t, i) => t._update(s.cameras.find((x) => x.id === cams[i].id))));
+      return () => { stop(); tiles.forEach((t) => t._stop()); };
+    } },
+  camera: { name: "Single camera", desc: "One camera, live", icon: "cctv", w: 6, h: 6,
+    opts: [{ k: "camera", l: "Camera", t: "select", o: optCams }, { k: "main", l: "Full-quality stream", t: "bool" }],
+    render(el, o) {
+      const c = cam(o.camera) || S.config.cameras[0];
+      if (!c) return el.append(h("div", { class: "empty" }, "No camera"));
+      const t = camTile(c, { live: true, sub: !o.main });
+      t.style.aspectRatio = "auto"; t.style.height = "100%";
+      el.append(t);
+      const stop = statusLoop((s) => t._update(s.cameras.find((x) => x.id === c.id)));
+      return () => { stop(); t._stop(); };
+    } },
+  events: { name: "Event list", desc: "Scrolling list of recent events", icon: "list", w: 4, h: 7, boxed: true,
+    opts: [{ k: "title", l: "Title", t: "text" }, { k: "cameras", l: "Cameras", t: "multi", o: optCams }, { k: "labels", l: "Objects", t: "multi", o: optLabels }],
+    render(el, o) {
+      const list = h("div", { class: "ev-list wscroll" });
+      el.append(h("div", { class: "wtitle" }, o.title || "Events"), list);
+      const row = (ev) => h("div", { class: "er", onclick: () => openEvent(ev.id) }, h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }),
+        h("div", {}, h("b", {}, `${title(ev.sub_label || ev.label)} · ${camName(ev.camera)}`), h("div", {}, `${fmtTime(ev.start)} · ${fmtDay(ev.start)}`)));
+      const p = new URLSearchParams({ limit: 40 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
+      api(`api/events?${p}`).then((evs) => list.replaceChildren(...evs.map(row)));
+      return on((m) => { if (m.type === "event_new" && (!o.cameras?.length || o.cameras.includes(m.event.camera))) list.prepend(row(m.event)); });
+    } },
+  clock: { name: "Clock", desc: "Time and date", icon: "clock", w: 4, h: 3, boxed: true, opts: [],
+    render(el) {
+      const tm = h("div", { class: "tm" }), dt = h("div", { class: "dt" });
+      el.append(h("div", { class: "clock-w" }, tm, dt));
+      const tick = () => { tm.textContent = fmtTime(now()); dt.textContent = fmtDay(now(), true); };
+      tick(); const iv = setInterval(tick, 1000); return () => clearInterval(iv);
+    } },
+  system: { name: "System", desc: "CPU, memory, storage, detector", icon: "cpu", w: 4, h: 5, boxed: true, opts: [],
+    render(el) {
+      const body = h("div", { class: "wscroll" });
+      el.append(h("div", { class: "wtitle" }, "System"), body);
+      const m = (l, v, pct) => h("div", { class: "metric" }, h("div", { class: "lb" }, h("span", {}, l), h("span", {}, v)), h("div", { class: "bar" }, h("i", { style: { width: `${Math.min(100, pct)}%` } })));
+      return statusLoop((s) => {
+        const sy = s.system || {}, st = s.storage || {};
+        body.replaceChildren(
+          m("CPU load", `${(sy.load?.[0] || 0).toFixed(2)} / ${sy.cpus}`, (sy.load?.[0] || 0) / (sy.cpus || 1) * 100),
+          m("Memory", `${fmtBytes(sy.mem_used || 0)} / ${fmtBytes(sy.mem_total || 1)}`, (sy.mem_used || 0) / (sy.mem_total || 1) * 100),
+          m("Storage", `${fmtBytes(st.free || 0)} free`, (st.used || 0) / (st.total || 1) * 100),
+          m("Detector", s.detector?.error ? "error" : `${(s.detector?.inference_ms || 0).toFixed(0)} ms`, (s.detector?.inference_ms || 0) / 2));
+      }, 4000);
+    } },
+  counts: { name: "Today's activity", desc: "Event counts by object", icon: "chart", w: 4, h: 4, boxed: true, opts: [{ k: "cameras", l: "Cameras", t: "multi", o: optCams }],
+    render(el, o) {
+      const body = h("div", { class: "counts" });
+      el.append(h("div", { class: "wtitle" }, "Today"), h("div", { class: "wscroll" }, body));
+      const load = async () => {
+        const d = new Date(); d.setHours(0, 0, 0, 0);
+        const p = new URLSearchParams({ after: d / 1000, limit: 500 }); if (o.cameras?.length) p.set("camera", o.cameras.join(","));
+        const evs = await api(`api/events?${p}`).catch(() => []);
+        const c = {}; evs.forEach((e) => (c[e.label] = (c[e.label] || 0) + 1));
+        body.replaceChildren(...(Object.keys(c).length ? Object.entries(c).sort((a, b) => b[1] - a[1]).map(([l, n]) =>
+          h("div", { class: "count", style: { cursor: "pointer" }, onclick: () => go(`#/detections?label=${l}`) }, h("b", { style: { color: colorOf(l) } }, n), h("span", {}, title(l)))) : [h("div", { class: "muted" }, "Quiet so far")]));
+      };
+      load(); const iv = setInterval(load, 30000);
+      const off = on((m) => m.type === "event_new" && load());
+      return () => { clearInterval(iv); off(); };
+    } },
+  shortcuts: { name: "Shortcuts", desc: "Buttons to pages or links", icon: "link", w: 4, h: 4, boxed: true,
+    opts: [{ k: "links", l: "One per line: Label | #/page or https://url", t: "textarea" }],
+    render(el, o) {
+      const links = (o.links || "Detections | #/detections\nAI search | #/search\nHome Assistant | http://homeassistant.local:8123").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((l) => l[0] && l[1]);
+      el.append(h("div", { class: "wtitle" }, "Shortcuts"), h("div", { class: "wscroll" }, h("div", { class: "shortcuts" }, ...links.map(([l, u]) =>
+        h("a", { class: "shortcut", href: u, target: u.startsWith("#") ? null : "_blank", rel: "noopener" }, iconEl(u.startsWith("#") ? "right" : "globe"), l)))));
+    } },
+  web: { name: "Web page", desc: "Embed any URL (HA dashboard, weather…)", icon: "globe", w: 6, h: 6, opts: [{ k: "url", l: "URL", t: "text" }],
+    render(el, o) {
+      el.append(o.url ? h("iframe", { src: o.url, style: { width: "100%", height: "100%", border: 0, borderRadius: "var(--radius)", background: "var(--panel)" } }) :
+        h("div", { class: "card empty", style: { height: "100%" } }, "Set a URL in this widget's settings"));
+    } },
+};
+
+// ============================================================================ dashboard grid engine
+const COLS = 12, ROWH = 56, GAP = 18;
+const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+function resolveLayout(items, moved) {
+  let changed = true, guard = 0;
+  while (changed && guard++ < 200) {
+    changed = false;
+    for (const it of items) {
+      if (it === moved) continue;
+      const hit = items.find((o) => o !== it && overlap(o, it) && (o === moved || o.y <= it.y));
+      if (hit) { it.y = hit.y + hit.h; changed = true; }
+    }
+  }
+  [...items].sort((a, b) => a.y - b.y || a.x - b.x).forEach((it) => {  // gravity: float everything up
+    if (it === moved) return;
+    while (it.y > 0 && !items.some((o) => o !== it && overlap(o, { ...it, y: it.y - 1 }))) it.y--;
+  });
+}
+function defaultDashboards() {
+  const n = S.config.cameras.length;
+  return [
+    { id: "cameras", name: "Cameras", widgets: [
+      { id: uid(), type: "detections", x: 0, y: 0, w: 12, h: 4, opts: {} },
+      { id: uid(), type: "cameras", x: 0, y: 4, w: 12, h: Math.max(6, Math.ceil(n / 4) * 4 + 1), opts: {} }] },
+    { id: "home", name: "Home", widgets: [
+      { id: uid(), type: "clock", x: 0, y: 0, w: 4, h: 3, opts: {} }, { id: uid(), type: "counts", x: 4, y: 0, w: 4, h: 3, opts: {} },
+      { id: uid(), type: "system", x: 8, y: 0, w: 4, h: 5, opts: {} }, { id: uid(), type: "events", x: 0, y: 3, w: 4, h: 7, opts: {} },
+      { id: uid(), type: "shortcuts", x: 4, y: 3, w: 4, h: 4, opts: {} }] },
+  ];
+}
+
+function HomeView(root, parts, q) {
+  if (!S.ui.dashboards?.length) { S.ui.dashboards = defaultDashboards(); saveUI(); }
+  let dash = S.ui.dashboards.find((d) => d.id === (q.d || S.ui.lastDash)) || S.ui.dashboards[0];
+  S.ui.lastDash = dash.id;
+  let editing = false, snapshot = null;
+  const grid = h("div", { class: "dgrid" });
+  const head = h("div", { class: "dash-head" });
+  const page = h("div", { class: "page" }, head, grid);
+  root.append(page);
+  let cleanups = [];
+  const els = new Map();
+  const mobile = () => innerWidth <= 760;
+
+  const renderHead = () => {
+    const tabs = h("div", { class: "tabs" }, ...S.ui.dashboards.map((d) => h("button", { class: d === dash ? "on" : "",
+      onclick: () => { if (editing) return; dash = d; S.ui.lastDash = d.id; saveUI(); renderAll(); },
+      oncontextmenu: (e) => { e.preventDefault(); dashMenu(e.currentTarget, d); } }, d.name)));
+    const add = h("button", { class: "round", style: { background: "var(--panel)" }, title: "New dashboard", html: icon("plus"), onclick: async () => {
+      const name = await prompt2("New dashboard", "", "e.g. Outside"); if (!name) return;
+      const d = { id: uid(), name, widgets: [] }; S.ui.dashboards.push(d); dash = d; saveUI(); renderAll(); startEdit();
+    } });
+    head.replaceChildren(tabs, add, h("div", { class: "spacer" }), ...(editing ? [
+      h("button", { class: "pill", icon: "plus", onclick: openPicker }, "Widgets"),
+      h("button", { class: "pill", onclick: () => { dash.widgets = snapshot; editing = false; renderAll(); } }, "Cancel"),
+      h("button", { class: "pill primary", onclick: () => { editing = false; saveUI(); renderAll(); } }, "Done")] : [
+      h("button", { class: "pill", icon: "edit", onclick: startEdit }, "Edit"),
+      h("button", { class: "icon-btn", html: icon("more"), onclick: (e) => dashMenu(e.currentTarget, dash) })]));
+  };
+  const dashMenu = (anchor, d) => menu(anchor, [
+    ["edit", "Rename", async () => { const n = await prompt2("Rename dashboard", d.name); if (n) { d.name = n; saveUI(); renderHead(); } }],
+    ["grid", "Reset to default", async () => { if (await confirmBox("Reset this dashboard's widgets?", "Reset")) { d.widgets = (defaultDashboards().find((x) => x.id === d.id) || defaultDashboards()[0]).widgets; saveUI(); renderAll(); } }],
+    S.ui.dashboards.length > 1 && ["trash", "Delete dashboard", async () => { if (await confirmBox(`Delete "${d.name}"?`)) { S.ui.dashboards = S.ui.dashboards.filter((x) => x !== d); dash = S.ui.dashboards[0]; saveUI(); renderAll(); } }],
+  ]);
+  const startEdit = () => { snapshot = JSON.parse(JSON.stringify(dash.widgets)); editing = true; renderAll(); };
+
+  const geo = () => { const W = grid.clientWidth; const cw = (W - GAP * (COLS - 1)) / COLS; return { cw, W }; };
+  const place = (el, it) => {
+    const { cw } = geo();
+    Object.assign(el.style, { left: `${it.x * (cw + GAP)}px`, top: `${it.y * (ROWH + GAP)}px`, width: `${it.w * cw + (it.w - 1) * GAP}px`, height: `${it.h * ROWH + (it.h - 1) * GAP}px` });
+  };
+  const layout = () => {
+    if (mobile()) { grid.style.height = "auto"; return; }
+    dash.widgets.forEach((it) => els.get(it.id) && place(els.get(it.id), it));
+    grid.style.height = `${Math.max(1, ...dash.widgets.map((w) => w.y + w.h)) * (ROWH + GAP)}px`;
+  };
+
+  const renderAll = () => {
+    cleanups.forEach((f) => f && f()); cleanups = []; els.clear();
+    renderHead();
+    page.classList.toggle("editing", editing);
+    grid.replaceChildren();
+    const items = mobile() ? [...dash.widgets].sort((a, b) => a.y - b.y || a.x - b.x) : dash.widgets;
+    if (!items.length) grid.append(h("div", { class: "empty", style: { position: "relative" } }, editing ? "Add widgets with the + Widgets button" : "This dashboard is empty — tap Edit to add widgets"));
+    for (const it of items) {
+      const W = WIDGETS[it.type]; if (!W) continue;
+      const body = h("div", { class: "wbody" });
+      const el = h("div", { class: "widget" + (W.boxed ? " boxed" : "") + (["events", "web", "camera", "system"].includes(it.type) ? " tall" : "") }, body);
+      if (editing) {
+        el.append(h("div", { class: "wctl" },
+          h("button", { class: "rm", title: "Remove", html: icon("minus", "ic sm"), onclick: () => { dash.widgets = dash.widgets.filter((w) => w !== it); renderAll(); } }),
+          W.opts.length ? h("button", { title: "Widget settings", html: icon("sliders", "ic sm"), onclick: () => editWidget(it) }) : null),
+          h("div", { class: "resize" }));
+        bindDrag(el, it);
+      }
+      grid.append(el); els.set(it.id, el);
+      try { cleanups.push(W.render(body, it.opts || {}, { editing })); } catch (e) { console.error(e); body.append(h("div", { class: "empty" }, "Widget failed to load")); }
+    }
+    layout();
+  };
+
+  const bindDrag = (el, it) => {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".wctl")) return;
+      const resizing = !!e.target.closest(".resize");
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      const { cw } = geo();
+      const sx = e.clientX, sy = e.clientY, ox = it.x, oy = it.y, ow = it.w, oh = it.h;
+      const left0 = el.offsetLeft, top0 = el.offsetTop, w0 = el.offsetWidth, h0 = el.offsetHeight;
+      const ghost = h("div", { class: "ghost" }); grid.append(ghost); place(ghost, it);
+      el.classList.add("dragging");
+      const move = (ev) => {
+        const dx = ev.clientX - sx, dy = ev.clientY - sy;
+        if (resizing) {
+          el.style.width = `${Math.max(cw, w0 + dx)}px`; el.style.height = `${Math.max(ROWH, h0 + dy)}px`;
+          it.w = Math.max(1, Math.min(COLS - it.x, Math.round((w0 + dx + GAP) / (cw + GAP))));
+          it.h = Math.max(2, Math.round((h0 + dy + GAP) / (ROWH + GAP)));
+        } else {
+          el.style.left = `${left0 + dx}px`; el.style.top = `${top0 + dy}px`;
+          it.x = Math.max(0, Math.min(COLS - it.w, Math.round((left0 + dx) / (cw + GAP))));
+          it.y = Math.max(0, Math.round((top0 + dy) / (ROWH + GAP)));
+        }
+        resolveLayout(dash.widgets, it);
+        place(ghost, it);
+        dash.widgets.forEach((o) => o !== it && els.get(o.id) && place(els.get(o.id), o));
+        grid.style.height = `${Math.max(...dash.widgets.map((w) => w.y + w.h)) * (ROWH + GAP) + 200}px`;
+      };
+      const up = () => {
+        el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up);
+        el.classList.remove("dragging"); ghost.remove();
+        resolveLayout(dash.widgets, it); layout();
+        if (resizing && (ow !== it.w || oh !== it.h)) renderAll();
+      };
+      el.addEventListener("pointermove", move); el.addEventListener("pointerup", up);
+    });
+  };
+
+  const openPicker = () => {
+    const m = modal("Add widget", h("div", { class: "picker" }, ...Object.entries(WIDGETS).map(([type, W]) =>
+      h("div", { class: "opt", onclick: () => {
+        const y = Math.max(0, ...dash.widgets.map((w) => w.y + w.h));
+        dash.widgets.push({ id: uid(), type, x: 0, y, w: W.w, h: W.h, opts: {} }); m.close(); renderAll();
+        setTimeout(() => root.scrollTo({ top: root.scrollHeight, behavior: "smooth" }), 50);
+      } }, iconEl(W.icon), h("b", {}, W.name), h("span", {}, W.desc)))), { width: "900px" });
+  };
+  const editWidget = (it) => {
+    const W = WIDGETS[it.type], draft = JSON.parse(JSON.stringify(it.opts || {}));
+    const m = modal(`${W.name} settings`, h("div", {}, ...W.opts.map((f) => formField(f, draft)),
+      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => m.close() }, "Cancel"),
+        h("button", { class: "pill primary", onclick: () => { it.opts = draft; m.close(); renderAll(); } }, "Apply"))), { width: "560px" });
+  };
+  renderAll();
+  const ro = new ResizeObserver(debounce(() => layout(), 60)); ro.observe(grid);
+  let wasMobile = mobile();
+  const onResize = () => { if (mobile() !== wasMobile) { wasMobile = mobile(); renderAll(); } };
+  addEventListener("resize", onResize);
+  onCleanup(() => { cleanups.forEach((f) => f && f()); ro.disconnect(); removeEventListener("resize", onResize); });
+}
+
+// generic option field (used by widget settings + settings pages)
+function formField(f, obj, onchange) {
+  const get = () => f.k.split(".").reduce((o, k) => o?.[k], obj);
+  const set = (v) => { const ks = f.k.split("."); let o = obj; ks.slice(0, -1).forEach((k) => (o = o[k] ??= {})); o[ks.at(-1)] = v; onchange?.(v); };
+  const v = get();
+  let ctl;
+  if (f.t === "bool") {
+    const inp = h("input", { type: "checkbox", onchange: (e) => set(e.target.checked) }); inp.checked = !!v;
+    return h("div", { class: "field inline" }, h("div", {}, h("label", {}, f.l), f.h && h("div", { class: "help" }, f.h)), h("label", { class: "switch" }, inp, h("span")));
+  }
+  if (f.t === "select") ctl = h("select", { class: "in", onchange: (e) => set(e.target.value) }, ...(typeof f.o === "function" ? f.o() : f.o).map(([val, l]) => h("option", { value: val, selected: String(v ?? "") === String(val) }, l)));
+  else if (f.t === "multi") {
+    const cur = new Set(v || []);
+    ctl = h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, ...(typeof f.o === "function" ? f.o() : f.o).map(([val, l]) => {
+      const c = h("span", { class: "chip" + (cur.has(val) ? " on" : ""), onclick: () => { cur.has(val) ? cur.delete(val) : cur.add(val); c.classList.toggle("on", cur.has(val)); set([...cur]); } }, l);
+      return c;
+    }));
+  } else if (f.t === "textarea") ctl = h("textarea", { class: "in", oninput: (e) => set(e.target.value), placeholder: f.p || "" }, Array.isArray(v) ? v.join("\n") : (v ?? ""));
+  else if (f.t === "list") ctl = h("input", { class: "in", value: (v || []).join(", "), placeholder: f.p || "", oninput: (e) => set(e.target.value.split(",").map((x) => x.trim()).filter(Boolean)) });
+  else if (f.t === "number") ctl = h("input", { class: "in", type: "number", step: f.step || "any", value: v ?? "", placeholder: f.p || "", oninput: (e) => set(e.target.value === "" ? null : Number(e.target.value)) });
+  else ctl = h("input", { class: "in", type: f.t === "password" ? "password" : "text", value: v ?? "", placeholder: f.p || "", autocomplete: "off", oninput: (e) => set(e.target.value) });
+  return h("div", { class: "field" }, h("label", {}, f.l), ctl, f.h && h("div", { class: "help" }, f.h));
+}
+
+// ============================================================================ CAMVIEW (all cameras)
+function CamviewView(root, parts, q) {
+  const groups = [...new Set(S.config.cameras.map((c) => c.group || "Default"))];
+  let group = q.group || "";
+  let cols = S.ui.camviewCols || "auto";
+  let reorder = false;
+  const grid = h("div", { class: "cam-tiles" });
+  let tiles = [], stop;
+  const render = () => {
+    tiles.forEach((t) => t._stop()); stop?.();
+    const order = S.ui.camOrder || [];
+    const cams = S.config.cameras.filter((c) => !group || (c.group || "Default") === group)
+      .sort((a, b) => (order.indexOf(a.id) + 1 || 999) - (order.indexOf(b.id) + 1 || 999));
+    grid.style.setProperty("--cols", cols === "auto" ? "auto-fill" : cols);
+    const live = S.ui.camviewLive ?? cams.length <= 9;
+    tiles = cams.map((c) => {
+      const t = camTile(c, { live, editing: reorder });
+      if (reorder) {
+        t.draggable = true;
+        t.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", c.id));
+        t.addEventListener("dragover", (e) => e.preventDefault());
+        t.addEventListener("drop", (e) => {
+          e.preventDefault(); const from = e.dataTransfer.getData("text/plain");
+          const ids = (S.ui.camOrder?.length ? S.ui.camOrder : S.config.cameras.map((x) => x.id)).filter((x) => x !== from);
+          ids.splice(ids.indexOf(c.id), 0, from); S.ui.camOrder = ids; saveUI(); render();
+        });
+      }
+      return t;
+    });
+    grid.replaceChildren(...(tiles.length ? tiles : [h("div", { class: "empty" }, "No cameras in this group")]));
+    stop = statusLoop((s) => tiles.forEach((t, i) => t._update(s.cameras.find((x) => x.id === cams[i]?.id))));
+  };
+  const groupTabs = h("div", { class: "tabs" }, ...["", ...groups].map((g) => h("button", { class: g === group ? "on" : "", onclick: (e) => {
+    group = g; $$("button", groupTabs).forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); render(); } }, g || "All")));
+  const colSel = h("select", { class: "in", style: { width: "130px", minHeight: "44px", borderRadius: "99px" }, onchange: (e) => { cols = e.target.value; S.ui.camviewCols = cols; saveUI(); render(); } },
+    ...["auto", "1", "2", "3", "4", "5", "6"].map((c) => h("option", { value: c, selected: c === cols }, c === "auto" ? "Auto" : `${c} columns`)));
+  const reBtn = h("button", { class: "pill", icon: "grid", onclick: () => { reorder = !reorder; reBtn.classList.toggle("primary", reorder); reBtn.lastChild.textContent = reorder ? "Done" : "Reorder"; render(); } }, "Reorder");
+  root.append(h("div", { class: "page" }, h("div", { class: "dash-head" }, groupTabs, h("div", { class: "spacer" }), colSel, reBtn,
+    h("button", { class: "round", title: "Fullscreen", html: icon("expand"), onclick: () => grid.requestFullscreen?.() })), grid));
+  render();
+  onCleanup(() => { tiles.forEach((t) => t._stop()); stop?.(); });
+}
+
+// ============================================================================ DETECTIONS (gallery)
+function DetectionsView(root, parts, q) {
+  const F = { cameras: new Set(q.camera ? [q.camera] : []), labels: new Set(q.label ? [q.label] : []), day: "", favorite: false };
+  const list = h("div", {});
+  const more = h("div", { class: "row", style: { justifyContent: "center", marginTop: "24px" }, hidden: true }, h("button", { class: "pill", onclick: () => load(true) }, "Load more"));
+  let oldest = null, groups = new Map(), seq = 0;
+  const chips = (items, set, nameFn) => items.map(([v, l]) => { const c = h("span", { class: "chip" + (set.has(v) ? " on" : ""), onclick: () => { set.has(v) ? set.delete(v) : set.add(v); c.classList.toggle("on", set.has(v)); load(); } }, l); return c; });
+  const day = h("input", { class: "in", type: "date", style: { width: "180px", minHeight: "36px", borderRadius: "99px" }, onchange: (e) => { F.day = e.target.value; load(); } });
+  const fav = h("span", { class: "chip", onclick: () => { F.favorite = !F.favorite; fav.classList.toggle("on", F.favorite); load(); } }, iconEl("star", "ic xs"), "Favorites");
+  root.append(h("div", { class: "page" },
+    h("div", { class: "dash-head" }, h("h1", { class: "h1" }, "Detections"), h("div", { class: "spacer" }),
+      h("button", { class: "pill", icon: "sparkle", onclick: () => go("#/search") }, "AI search")),
+    h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", marginBottom: "22px" } }, ...chips(optCams(), F.cameras), h("span", { style: { width: "10px" } }),
+      ...chips(optLabels(), F.labels), day, fav),
+    list, more));
+  const group = (t, prepend) => {
+    const key = new Date(t * 1000).toDateString();
+    if (!groups.has(key)) {
+      const g = h("div", { class: "rec-cards" }); groups.set(key, g);
+      const blk = [h("div", { class: "h2", style: { marginTop: groups.size > 1 ? "30px" : "0" } }, fmtDay(t)), g];
+      prepend ? list.prepend(...blk) : list.append(...blk);
+    }
+    return groups.get(key);
+  };
+  async function load(append = false) {
+    const my = ++seq, p = new URLSearchParams({ limit: 60 });
+    if (F.cameras.size) p.set("camera", [...F.cameras].join(","));
+    if (F.labels.size) p.set("label", [...F.labels].join(","));
+    if (F.favorite) p.set("favorite", "true");
+    if (F.day) { const s = new Date(F.day + "T00:00") / 1000; p.set("after", s); p.set("before", s + 86400); }
+    if (append && oldest) p.set("before", Math.min(oldest, Number(p.get("before") || Infinity)));
+    const evs = await api(`api/events?${p}`).catch((e) => (errToast(e), []));
+    if (my !== seq) return;
+    if (!append) { list.replaceChildren(); groups = new Map(); }
+    evs.forEach((ev) => group(ev.start).append(recCard(ev)));
+    if (evs.length) oldest = evs.at(-1).start;
+    more.hidden = evs.length < 60;
+    if (!append && !evs.length) list.append(h("div", { class: "empty" }, "No detections match these filters"));
+  }
+  load();
+  onCleanup(on((m) => {
+    const ev = m.event; if (!ev) return;
+    const card = $$(".rec", list).find((c) => c._ev?.id === ev.id);
+    if (m.type === "event_new" && !card && !F.day && !F.favorite && (!F.cameras.size || F.cameras.has(ev.camera)) && (!F.labels.size || F.labels.has(ev.label))) {
+      $(".empty", list)?.remove(); group(ev.start, true).prepend(recCard(ev, { fresh: true }));
+    } else if (card && m.type === "event_deleted") card.remove();
+    else if (card && m.type !== "event_new") { Object.assign(card._ev, ev); card.replaceWith(recCard(card._ev)); }
+  }));
+}
+
+// ============================================================================ AI SEARCH
+function SearchView(root, parts, q) {
+  const inp = h("input", { class: "in", placeholder: "Describe what you're looking for…", value: q.q || "", style: { minHeight: "58px", fontSize: "17px", paddingLeft: "52px", borderRadius: "99px" } });
+  const info = h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", margin: "16px 0 22px", minHeight: "34px" } });
+  const results = h("div", { class: "rec-cards" });
+  const ai = S.config.ai || {};
+  const examples = ["person carrying a package at the front door", "white car in the driveway yesterday", "dog in the backyard this morning", "someone loitering last night"];
+  const run = async () => {
+    const query = inp.value.trim(); if (!query) return;
+    history.replaceState(null, "", `#/search?q=${encodeURIComponent(query)}`);
+    info.replaceChildren(h("span", { class: "muted" }, "Searching…")); results.replaceChildren();
+    try {
+      const r = await api("api/search", { json: { q: query, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+      const f = r.filters;
+      info.replaceChildren(h("span", { class: "tag" }, iconEl(r.method === "semantic" ? "sparkle" : "search", "ic xs"), r.method === "semantic" ? "AI semantic match" : r.method === "keyword" ? "Keyword match" : "Filters only"),
+        ...(f.cameras || []).map((c) => h("span", { class: "tag" }, camName(c))), ...(f.labels || []).map((l) => labelTag(l)),
+        f.after && h("span", { class: "tag" }, `after ${fmtDay(f.after)} ${fmtTime(f.after)}`), f.before && h("span", { class: "tag" }, `before ${fmtDay(f.before)} ${fmtTime(f.before)}`),
+        f.who && h("span", { class: "tag who" }, f.who), f.text && h("span", { class: "tag" }, `“${f.text}”`), h("span", { class: "muted", style: { marginLeft: "6px" } }, `${r.results.length} results`));
+      results.replaceChildren(...(r.results.length ? r.results.map((ev) => recCard(ev)) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "Nothing matched. Try different words or a wider time range.")]));
+    } catch (e) { info.replaceChildren(h("span", { class: "tag bad" }, e.message)); }
+  };
+  inp.addEventListener("keydown", (e) => e.key === "Enter" && run());
+  root.append(h("div", { class: "page", style: { maxWidth: "1500px", margin: "0 auto" } },
+    h("h1", { class: "h1", style: { marginBottom: "16px" } }, "Search"),
+    h("div", { style: { position: "relative" } }, h("span", { style: { position: "absolute", left: "18px", top: "17px", color: "var(--accent)" } }, iconEl(ai.enabled ? "sparkle" : "search")), inp),
+    !ai.enabled && h("div", { class: "card", style: { marginTop: "14px" } }, h("b", {}, "Turn on AI search for natural-language results. "),
+      h("span", { class: "muted" }, "Pick Ollama, OpenAI, Claude or Gemini in Settings → AI. Without it, search matches camera names, objects and simple dates."), " ",
+      h("a", { href: "#/settings/ai", style: { color: "var(--accent)" } }, "Set up AI →")),
+    info, results,
+    !q.q && h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, h("span", { class: "muted" }, "Try:"), ...examples.map((x) => h("span", { class: "chip", onclick: () => { inp.value = x; run(); } }, x)))));
+  setTimeout(() => inp.focus(), 50);
+  if (q.q) run();
+}
+
+// ============================================================================ CAMERA VIEW
+class VTimeline {
+  constructor(host, { onScrub, onLive, onEvent }) {
+    this.host = host; this.onScrub = onScrub; this.onLive = onLive; this.onEvent = onEvent;
+    this.t = now(); this.spp = 1; this.live = true; this.ranges = []; this.events = []; this.thumbs = new Map(); this.icons = new Map();
+    this.canvas = h("canvas"); this.layer = h("div", { style: { position: "absolute", inset: 0 } });
+    this.pill = h("div", { class: "ph-pill" }); this.liveBtn = h("button", { class: "live-btn", title: "Back to live", html: icon("up"), onclick: (e) => { e.stopPropagation(); this.onLive(); } });
+    this.dayChip = h("div", { class: "day-chip" }); this.gapLabels = h("div");
+    this.el = h("div", { class: "vt" }, this.canvas, this.layer, this.gapLabels, this.pill, this.liveBtn, this.dayChip);
+    host.append(this.el);
+    this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(this.el);
+    let sy = null, st = 0, moved = false;
+    this.el.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".th,.live-btn")) return;
+      sy = e.clientY; st = this.t; moved = false; this.el.setPointerCapture(e.pointerId); this.dragging = true;
+    });
+    this.el.addEventListener("pointermove", (e) => {
+      if (sy == null) return;
+      const dy = e.clientY - sy; if (Math.abs(dy) > 3) moved = true;
+      if (!moved) return;
+      this.live = false; this.t = Math.min(now(), st + dy * this.spp); this.draw(); this.onScrub(this.t, false);
+    });
+    const up = () => { if (sy == null) return; sy = null; this.dragging = false; if (moved) this.onScrub(this.t, true); };
+    this.el.addEventListener("pointerup", up); this.el.addEventListener("pointercancel", up);
+    const settle = debounce(() => this.onScrub(this.t, true), 450);
+    this.el.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (e.ctrlKey) { this.setZoom(this.spp * (e.deltaY > 0 ? 1.15 : 1 / 1.15)); this.onZoom?.(); return; }
+      this.live = false; this.t = Math.min(now(), this.t - e.deltaY * this.spp); this.draw(); this.onScrub(this.t, false); settle();
+    }, { passive: false });
+  }
+  setZoom(spp) { this.spp = Math.max(0.1, Math.min(120, spp)); this.draw(); }
+  setData(ranges, events) { this.ranges = ranges; this.events = events; this.draw(); }
+  setTime(t, live = false) { if (this.dragging) return; this.t = t; this.live = live; this.draw(); }
+  draw() { if (!this._raf) this._raf = requestAnimationFrame(() => { this._raf = null; this._draw(); }); }
+  _draw() {
+    const W = this.el.clientWidth, H = this.el.clientHeight; if (!W) return;
+    const dpr = devicePixelRatio || 1, c = this.canvas.getContext("2d");
+    if (this.canvas.width !== W * dpr || this.canvas.height !== H * dpr) { this.canvas.width = W * dpr; this.canvas.height = H * dpr; }
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+    const phY = Math.round(H * 0.38), spp = this.spp, y = (t) => phY - (t - this.t) / spp, top = this.t + phY * spp, bottom = this.t - (H - phY) * spp;
+    const colX = W < 420 ? 112 : 172, thumbW = W < 420 ? 120 : W < 520 ? 150 : 190, thumbX = W - 24 - thumbW;
+    const muted = cssVar("--muted"), line = cssVar("--line"), accent = cssVar("--accent"), warn = cssVar("--warn"), live = cssVar("--live");
+    // future shade
+    const nowY = y(now());
+    if (nowY > 0) { c.fillStyle = "rgba(127,127,127,.06)"; c.fillRect(0, 0, W, Math.min(H, nowY)); }
+    // ticks
+    const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200];
+    const step = steps.find((s) => s / spp >= 90) || 86400, minor = step / 5;
+    c.font = "500 15px " + cssVar("--mono"); c.textBaseline = "middle";
+    for (let t = Math.ceil(bottom / minor) * minor; t <= top; t += minor) {
+      const yy = Math.round(y(t)) + .5, major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
+      c.strokeStyle = major ? muted : line; c.lineWidth = major ? 1.5 : 1;
+      c.beginPath(); c.moveTo(8, yy); c.lineTo(major ? 30 : 18, yy); c.stroke();
+      if (major) { c.fillStyle = muted; c.fillText(step >= 60 ? fmtClock(t).slice(0, step >= 3600 ? 5 : 8) : fmtClock(t), 36, yy); }
+    }
+    // recording track (dotted) + gaps
+    const vis = this.ranges.filter(([s, e]) => e > bottom && s < top);
+    c.fillStyle = muted;
+    for (const [s, e] of vis) {
+      for (let yy = Math.max(0, y(e)); yy < Math.min(H, y(s)); yy += 9) { c.globalAlpha = .35; c.beginPath(); c.roundRect(colX - 2, yy, 4, 4, 2); c.fill(); }
+    }
+    c.globalAlpha = 1;
+    const gaps = [];
+    for (let i = 1; i < this.ranges.length; i++) {
+      const gs = this.ranges[i - 1][1], ge = this.ranges[i][0];
+      if (ge - gs > 8 && ge > bottom && gs < top) gaps.push([gs, ge]);
+    }
+    for (const [gs, ge] of gaps) {
+      const y1 = Math.max(0, y(ge)), y2 = Math.min(H, y(gs));
+      c.fillStyle = warn + "22"; c.fillRect(0, y1, W, Math.max(2, y2 - y1));
+      c.fillStyle = warn; c.fillRect(0, y1, 3, Math.max(2, y2 - y1));
+      for (let yy = y1; yy < y2; yy += 9) { c.beginPath(); c.roundRect(colX - 3, yy, 6, 6, 3); c.fill(); }
+    }
+    this.gapLabels.replaceChildren(...gaps.filter(([gs, ge]) => (y(gs) - y(ge)) > 18).map(([gs, ge]) =>
+      h("div", { class: "gap-label", style: { top: `${(Math.max(0, y(ge)) + Math.min(H, y(gs))) / 2}px` } }, `Disrupted for ${fmtDur(ge - gs)}`)));
+    // events
+    const seen = new Set(); let lastThumbY = -1e9;
+    const evs = this.events.filter((e) => (e.end || now()) > bottom && e.start < top).sort((a, b) => b.start - a.start);
+    for (const ev of evs) {
+      const y1 = y(ev.end || now()), y2 = y(ev.start);
+      c.fillStyle = accent; c.beginPath(); c.roundRect(colX - 4, Math.min(y1, y2 - 8), 8, Math.max(8, y2 - y1), 4); c.fill();
+      c.beginPath(); c.arc(colX, y2, 5.5, 0, 7); c.fill();
+      const ty = y2;
+      if (ty - lastThumbY >= (thumbW * 9 / 16) + 14 || lastThumbY < -1e8) {
+        lastThumbY = ty; seen.add(ev.id);
+        c.strokeStyle = line; c.lineWidth = 1.5; c.beginPath(); c.moveTo(colX + 10, ty); c.lineTo(thumbX - 6, ty); c.stroke();
+        let th = this.thumbs.get(ev.id);
+        if (!th) { th = h("div", { class: "th", onclick: () => this.onEvent(ev) }, h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" })); this.thumbs.set(ev.id, th); }
+        th.style.left = `${thumbX}px`; th.style.top = `${ty}px`; th.style.width = `${thumbW}px`;
+        if (th.parentNode !== this.layer) this.layer.append(th);
+        let ic = this.icons.get(ev.id);
+        if (!ic) { ic = h("div", { class: "icons", html: icon(kindIcon(ev.label)) + (ev.sub_label ? icon("face") : "") }); this.icons.set(ev.id, ic); }
+        const midX = colX + (thumbX - colX) / 2 - 12;
+        ic.style.left = `${midX}px`; ic.style.top = `${ty}px`; ic.style.background = cssVar("--panel"); ic.style.padding = "0 8px";
+        if (ic.parentNode !== this.layer) this.layer.append(ic);
+      }
+    }
+    for (const [id, th] of this.thumbs) if (!seen.has(id)) { th.remove(); this.icons.get(id)?.remove(); }
+    if (this.thumbs.size > 300) { for (const [id, th] of this.thumbs) if (!seen.has(id)) { this.thumbs.delete(id); this.icons.delete(id); } }
+    // playhead
+    c.strokeStyle = live; c.lineWidth = 2.5; c.beginPath(); c.moveTo(0, phY); c.lineTo(W, phY); c.stroke();
+    this.pill.style.top = `${phY}px`; this.pill.textContent = this.live ? "LIVE" : fmtClock(this.t);
+    this.pill.style.background = this.live ? accent : live;
+    this.liveBtn.hidden = this.live; this.liveBtn.style.left = `${colX + 100}px`; this.liveBtn.style.top = "24px";
+    const d = new Date(this.t * 1000);
+    this.dayChip.textContent = d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "2-digit" });
+  }
+  destroy() { this.ro.disconnect(); }
+}
+
+function CameraView(root, parts, q) {
+  const cams = S.config.cameras;
+  if (!cams.length) { root.append(h("div", { class: "page" }, h("div", { class: "empty" }, "No cameras yet. ", h("a", { href: "#/settings/cameras", style: { color: "var(--accent)" } }, "Add one →")))); return; }
+  const camId = parts[1] && cam(parts[1]) ? parts[1] : (cam(S.ui.lastCam) ? S.ui.lastCam : cams[0].id);
+  if (S.ui.lastCam !== camId) { S.ui.lastCam = camId; saveUI(); }
+  const C = cam(camId), pre = S.config.pre_capture;
+  let mode = "live", follow = true, muted = true, overlays = !!S.ui.overlays, rate = 1;
+
+  // ---- stage
+  const stage = h("div", { class: "stage", style: { "--stage-h": localStorage.getItem("stageH") || "64vh" } });
+  const blurBg = h("img", { class: "blur-bg", hidden: true, alt: "" });
+  const scrubImg = h("img", { class: "scrub", hidden: true, alt: "" });
+  const msg = h("div", { class: "msg", hidden: true }, iconEl("noVideo"), h("b", {}, "No recording"), h("span", {}, "Nothing was recorded at this time"));
+  const badge = h("div", { class: "badge" });
+  stage.append(blurBg, scrubImg, msg, badge);
+  let live = null;
+  const player = new SegmentPlayer(stage, camId, {
+    onTime: (t) => { if (mode !== "playback") return; vt.setTime(t); highlight(t); },
+    onState: (s, t, next) => {
+      const gap = s === "nodata" || s === "gap";
+      msg.hidden = !gap; blurBg.hidden = !gap;
+      if (gap) { blurBg.src = `api/cameras/${camId}/preview?ts=${Math.floor(t)}`; msg.lastChild.textContent = s === "gap" ? `Next recording at ${fmtTime(next, true)}` : "Nothing was recorded at this time"; }
+    } });
+  const boxes = new BoxOverlay(stage, camId);
+  onCleanup(() => { player.destroy(); live?.destroy(); boxes.destroy(); vt.destroy(); });
+  const setBadge = () => badge.replaceChildren(mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
+
+  // ---- bar
+  const statusDot = h("span", { class: "dot live" });
+  const playBtn = h("button", { class: "icon-btn", hidden: true, title: "Play / pause (space)", onclick: () => togglePlay() });
+  const rateBtn = h("button", { class: "icon-btn mono", hidden: true, style: { fontWeight: 700, fontSize: "14px" }, onclick: () => {
+    rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
+  const muteBtn = h("button", { class: "icon-btn", title: "Sound", html: icon("mute"), onclick: () => { muted = !muted; live?.setMuted(muted); player.setMuted(muted); muteBtn.innerHTML = icon(muted ? "mute" : "speaker"); } });
+  const talkBtn = C.talk ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), onclick: () => toggleTalk() }) : null;
+  const ptzBtn = C.ptz ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
+  const layerBtn = h("button", { class: "icon-btn" + (overlays ? " on" : ""), title: "Detection overlays", html: icon("layers"), onclick: () => {
+    overlays = !overlays; S.ui.overlays = overlays; saveUI(); layerBtn.classList.toggle("on", overlays); boxes.set(overlays && mode === "live"); } });
+  const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
+    ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
+    ["hd", live?.sub ? "Switch to main stream" : "Switch to sub stream", () => { S.ui.subStream = !live?.sub; saveUI(); if (mode === "live") startLive(); }],
+    ["expand", "Fullscreen", () => stage.requestFullscreen?.()], ["zone", "Edit zones…", () => openZoneEditor(camId)]]) });
+  const bar = h("div", { class: "cv-bar" }, h("div", { class: "nm" }, statusDot, C.name), h("div", { class: "spacer" }), playBtn, rateBtn,
+    h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), layerBtn, muteBtn, talkBtn, ptzBtn, moreBtn,
+    h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
+
+  // ---- PTZ overlay
+  let ptzEl = null;
+  async function togglePtz() {
+    if (ptzEl) { ptzEl.remove(); ptzEl = null; ptzBtn.classList.remove("on"); return; }
+    ptzBtn.classList.add("on");
+    const send = (body) => api(`api/cameras/${camId}/ptz`, { json: body }).catch(errToast);
+    const hold = (dir) => {
+      const b = h("button", { class: dir[0], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") });
+      const start = (e) => { e.preventDefault(); b.classList.add("on"); send({ action: "move", pan: dir[1], tilt: dir[2], zoom: 0, speed: 0.5 }); };
+      const stop = () => { if (b.classList.contains("on")) { b.classList.remove("on"); send({ action: "stop" }); } };
+      b.addEventListener("pointerdown", start); b.addEventListener("pointerup", stop); b.addEventListener("pointerleave", stop);
+      return b;
+    };
+    const zoom = (dir) => { const b = h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") });
+      b.addEventListener("pointerdown", () => send({ action: "move", pan: 0, tilt: 0, zoom: dir, speed: 0.5 }));
+      b.addEventListener("pointerup", () => send({ action: "stop" })); return b; };
+    const presets = h("select", { title: "Presets", onchange: (e) => { if (e.target.value) send({ action: "preset", preset: e.target.value }); e.target.value = ""; } }, h("option", { value: "" }, "Presets"));
+    api(`api/cameras/${camId}/ptz/presets`).then((ps) => presets.append(...ps.map((p) => h("option", { value: p.id }, p.name)))).catch(() => (presets.hidden = true));
+    ptzEl = h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, zoom(1), zoom(-1), presets),
+      h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" })));
+    stage.append(ptzEl);
+  }
+  async function toggleTalk() {
+    if (live?.talking) { live.stopTalk(); talkBtn.classList.remove("on"); return; }
+    if (mode !== "live") enterLive();
+    try { talkBtn.classList.add("on"); await live.talk(true); note("Talking", "Tap the microphone again to stop"); }
+    catch (e) { talkBtn.classList.remove("on"); live?.stopTalk(); errToast(e); }
+  }
+  function saveSnapshot() {
+    const src = mode === "live" ? live?.frame() : player.frame();
+    if (!src) return (location.href = `api/cameras/${camId}/latest.jpg`);
+    const cv = h("canvas"); cv.width = src.videoWidth || src.naturalWidth; cv.height = src.videoHeight || src.naturalHeight;
+    cv.getContext("2d").drawImage(src, 0, 0);
+    const a = h("a", { href: cv.toDataURL("image/jpeg", .92), download: `${camId}-${new Date().toISOString().slice(0, 19).replace(/:/g, "")}.jpg` }); a.click();
+  }
+
+  // ---- modes
+  function startLive() { live?.destroy(); live = new LivePlayer(stage, camId, { sub: !!S.ui.subStream, muted, onState: (s) => {
+    statusDot.className = "dot " + (s === "offline" ? "bad" : "live"); msg.hidden = s !== "offline";
+    if (s === "offline") { msg.children[1].textContent = "Camera offline"; msg.lastChild.textContent = "Trying to reconnect…"; } } });
+    stage.prepend(blurBg); }
+  function enterLive() {
+    mode = "live"; follow = true; player.hide(); scrubImg.hidden = blurBg.hidden = msg.hidden = true;
+    startLive(); boxes.set(overlays); playBtn.hidden = rateBtn.hidden = true; setBadge();
+    vt.setTime(now(), true); history.replaceState(null, "", `#/camera/${camId}`);
+  }
+  async function enterPlayback(t) {
+    t = Math.min(t, now() - 3);
+    if (mode === "live") { live?.destroy(); live = null; boxes.set(false); if (talkBtn) talkBtn.classList.remove("on"); }
+    mode = "playback"; playBtn.hidden = rateBtn.hidden = false; setBadge();
+    vt.setTime(t);
+    await player.seek(t, true);
+    scrubImg.hidden = true; playBtn.innerHTML = icon("pause");
+    history.replaceState(null, "", `#/camera/${camId}?t=${Math.floor(t)}`);
+  }
+  function togglePlay() {
+    if (mode === "live") return enterPlayback(now() - 30);
+    player.playing ? player.pause() : player.play(); playBtn.innerHTML = icon(player.playing ? "pause" : "play");
+  }
+
+  // ---- scrub preview
+  let pvBusy = false, pvWant = null;
+  const preview = (t) => {
+    pvWant = Math.floor(t / 10) * 10; scrubImg.hidden = false;
+    if (pvBusy) return; pvBusy = true;
+    const want = pvWant, i = new Image();
+    const done = () => { pvBusy = false; if (pvWant !== want) preview(pvWant); };
+    i.onload = () => { scrubImg.src = i.src; done(); }; i.onerror = done;
+    i.src = `api/cameras/${camId}/preview?ts=${want}`;
+  };
+
+  // ---- right panel
+  const rbody = h("div", { class: "rbody" });
+  const vtHost = h("div", { style: { position: "absolute", inset: 0 } });
+  const vt = new VTimeline(vtHost, {
+    onScrub: (t, final) => { if (!final) { preview(t); return; } enterPlayback(t); },
+    onLive: () => enterLive(),
+    onEvent: (ev) => enterPlayback(ev.start - pre),
+  });
+  const zoomV = Number(localStorage.getItem("vtZoom") || 35);
+  const sppOf = (v) => 0.2 * Math.pow(300, v / 100);
+  vt.setZoom(sppOf(zoomV));
+  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); localStorage.setItem("vtZoom", e.target.value); } });
+  vt.onZoom = () => (zoom.value = Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
+  const dateIn = h("input", { type: "date", onchange: (e) => { if (!e.target.value) return; const t = new Date(e.target.value + "T12:00") / 1000; enterPlayback(Math.min(t, now() - 5)); } });
+  const dateLbl = h("span", {});
+  const detList = h("div", { class: "det-list", hidden: true });
+  const findBox = h("div", { class: "det-list", hidden: true });
+  const tabs = ["Timeline", "Detections", "Find"].map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: (e) => {
+    tabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on");
+    vtHost.hidden = i !== 0; detList.hidden = i !== 1; findBox.hidden = i !== 2;
+    if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2) $("input", findBox)?.focus();
+  } }, n));
+  rbody.append(vtHost, detList, findBox);
+  const right = h("div", { class: "cv-right" },
+    h("div", { class: "rhead" }, h("label", { class: "date" }, iconEl("calendar", "ic sm"), dateLbl, dateIn), h("div", { class: "spacer" }), zoom),
+    h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
+
+  // detections tab
+  let rowEls = [];
+  async function loadDetections() {
+    const d = new Date((vt.t) * 1000); d.setHours(0, 0, 0, 0);
+    const evs = await api(`api/events?camera=${camId}&after=${d / 1000}&before=${d / 1000 + 86400}&limit=300`).catch(() => []);
+    rowEls = evs.map((ev) => { const r = h("div", { class: "det-row", onclick: () => enterPlayback(ev.start - pre) }, h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }),
+      h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, fmtTime(ev.start, true)), h("div", { class: "d" }, ev.end ? fmtDur(ev.end - ev.start) : "In progress"),
+        h("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } }, labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)), ev.loitering && h("span", { class: "tag bad" }, "Loitering"), ...ev.zones.map((z) => h("span", { class: "tag" }, title(z)))),
+        ev.description && h("div", { class: "desc" }, ev.description))); r._ev = ev; return r; });
+    detList.replaceChildren(...(rowEls.length ? rowEls : [h("div", { class: "empty" }, `No detections on ${fmtDay(vt.t)}`)]));
+  }
+  function highlight(t) {
+    for (const r of rowEls) { const cur = t >= r._ev.start - pre && t <= (r._ev.end || now()) + 2; if (cur !== r.classList.contains("cur")) r.classList.toggle("cur", cur); }
+  }
+  // find tab (AI search scoped to this camera by default)
+  const findIn = h("input", { class: "in", placeholder: `Search ${C.name}…`, style: { borderRadius: "99px" } });
+  const findRes = h("div", {});
+  const allCams = h("input", { type: "checkbox" });
+  findBox.append(h("div", { style: { padding: "6px 4px 12px" } }, findIn,
+    h("label", { class: "row muted", style: { fontSize: "13px", marginTop: "8px", gap: "8px" } }, allCams, "Search all cameras")), findRes);
+  findIn.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter" || !findIn.value.trim()) return;
+    findRes.replaceChildren(h("div", { class: "muted", style: { padding: "10px" } }, "Searching…"));
+    try {
+      const qq = allCams.checked ? findIn.value : `${findIn.value} on ${C.name}`;
+      const r = await api("api/search", { json: { q: qq, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+      const res = allCams.checked ? r.results : r.results.filter((x) => x.camera === camId);
+      findRes.replaceChildren(...(res.length ? res.map((ev) => h("div", { class: "det-row", onclick: () => ev.camera === camId ? enterPlayback(ev.start - pre) : go(`#/camera/${ev.camera}?t=${Math.floor(ev.start - pre)}`) },
+        h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }), h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, `${fmtTime(ev.start)} · ${fmtDay(ev.start)}`),
+          h("div", { class: "d" }, `${camName(ev.camera)} · ${title(ev.sub_label || ev.label)}`), ev.description && h("div", { class: "desc" }, ev.description)))) : [h("div", { class: "empty" }, "No matches")]));
+    } catch (ex) { findRes.replaceChildren(h("div", { class: "empty" }, ex.message)); }
+  });
+
+  // ---- drawer
+  const dbody = h("div", { class: "dbody" });
+  const dtabs = ["Recordings", "Cameras"].map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); i ? showCams() : showRecs(); } }, n));
+  let stopCams = null;
+  async function showRecs() {
+    stopCams?.(); stopCams = null;
+    const grid = h("div", { class: "rec-cards" });
+    dbody.replaceChildren(grid);
+    const evs = await api(`api/events?camera=${camId}&limit=60`).catch(() => []);
+    grid.replaceChildren(...(evs.length ? evs.map((ev) => recCard(ev, { onclick: () => enterPlayback(ev.start - pre) })) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "No recordings with detections yet")]));
+  }
+  function showCams() {
+    const tiles = cams.filter((c) => c.id !== camId).map((c) => camTile(c, { live: false }));
+    dbody.replaceChildren(h("div", { class: "cam-tiles", style: { "--tile-min": "240px" } }, ...tiles));
+    stopCams = () => tiles.forEach((t) => t._stop());
+  }
+  onCleanup(() => stopCams?.());
+  const handle = h("div", { class: "drag-handle", title: "Drag to resize" });
+  handle.addEventListener("pointerdown", (e) => {
+    handle.setPointerCapture(e.pointerId); const sy = e.clientY, h0 = stage.offsetHeight;
+    const mv = (ev) => { const v = `${Math.max(200, Math.min(innerHeight - 200, h0 + ev.clientY - sy))}px`; stage.style.setProperty("--stage-h", v); localStorage.setItem("stageH", v); };
+    const up = () => { handle.removeEventListener("pointermove", mv); handle.removeEventListener("pointerup", up); };
+    handle.addEventListener("pointermove", mv); handle.addEventListener("pointerup", up);
+  });
+
+  root.append(h("div", { class: "cv" },
+    h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
+      h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs), dbody)),
+    right));
+
+  // ---- data + clocks
+  let loaded = [0, 0], loading = false;
+  async function loadTimeline(force) {
+    const span = vt.spp * (vt.el.clientHeight || 800);
+    if (!force && vt.t - span > loaded[0] && vt.t + span < loaded[1]) return;
+    if (loading) return; loading = true;
+    const s = vt.t - span * 4, e = Math.min(vt.t + span * 4, now() + 600);
+    try { const d = await api(`api/cameras/${camId}/timeline?start=${s}&end=${e}`); loaded = [s, e]; vt.setData(d.ranges, d.events); } catch {}
+    loading = false;
+  }
+  const tick = setInterval(() => {
+    if (mode === "live") vt.setTime(now(), true);
+    dateLbl.textContent = fmtDay(vt.t, true);
+    loadTimeline(false);
+  }, 1000);
+  const refresh = setInterval(() => loadTimeline(true), 15000);
+  onCleanup(() => { clearInterval(tick); clearInterval(refresh); });
+  onCleanup(on((m) => { if (m.event?.camera === camId) { loadTimeline(true); if (!detList.hidden) loadDetections(); } }));
+  const onKey = (e) => {
+    if (e.target.matches("input,select,textarea")) return;
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+    else if (e.code === "ArrowLeft") enterPlayback((mode === "live" ? now() : player.time() || now()) - (e.shiftKey ? 60 : 10));
+    else if (e.code === "ArrowRight" && mode === "playback") enterPlayback((player.time() || now()) + (e.shiftKey ? 60 : 10));
+    else if (e.key === "l") enterLive();
+  };
+  document.addEventListener("keydown", onKey); onCleanup(() => document.removeEventListener("keydown", onKey));
+
+  function openExport() {
+    const base = mode === "playback" ? player.time() || now() : now();
+    const loc = (t) => new Date(t * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    const from = h("input", { class: "in", type: "datetime-local", step: 1, value: loc(base - 60) });
+    const to = h("input", { class: "in", type: "datetime-local", step: 1, value: loc(Math.min(now(), base + 60)) });
+    const m = modal(`Export · ${C.name}`, h("div", {}, h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "From"), from), h("div", { class: "field" }, h("label", {}, "To"), to)),
+      h("p", { class: "muted" }, "Cut from the original recording without re-encoding. Up to 4 hours."),
+      h("div", { class: "actions" }, h("button", { class: "pill primary", icon: "download", onclick: () => {
+        const s = new Date(from.value) / 1000, e = new Date(to.value) / 1000;
+        if (!(e > s)) return errToast(new Error("End must be after start"));
+        location.href = `api/cameras/${camId}/export.mp4?start=${s}&end=${e}`; m.close(); } }, "Download MP4"))), { width: "560px" });
+  }
+
+  setBadge(); showRecs();
+  if (q.t) enterPlayback(Number(q.t)); else enterLive();
+  loadTimeline(true);
+  if (q.ptz && C.ptz) togglePtz();
+}
+
+// ============================================================================ FACES
+async function FacesView(root) {
+  const page = h("div", { class: "page" }, h("div", { class: "dash-head" }, h("h1", { class: "h1" }, "Faces")));
+  root.append(page);
+  if (!S.config.faces) { page.append(h("div", { class: "card" }, h("b", {}, "Face recognition is off. "), h("span", { class: "muted" }, "Turn it on in "), h("a", { href: "#/settings/faces", style: { color: "var(--accent)" } }, "Settings → Faces & plates"))); return; }
+  const body = h("div", {}); page.append(body);
+  const render = async () => {
+    const data = await api("api/faces").catch((e) => (errToast(e), null)); if (!data) return;
+    const nameIn = h("input", { class: "in", placeholder: "New person's name", style: { maxWidth: "320px" } });
+    const file = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: async (e) => {
+      const name = file.dataset.name || nameIn.value.trim(); if (!name) return errToast(new Error("Enter a name first"));
+      for (const f of e.target.files) { const fd = new FormData(); fd.append("file", f); await api(`api/faces/${encodeURIComponent(name)}`, { method: "POST", body: fd }).catch(errToast); }
+      render(); } });
+    const upload = (n) => { file.dataset.name = n || ""; file.value = ""; file.click(); };
+    body.replaceChildren(h("div", { class: "row", style: { marginBottom: "22px" } }, nameIn, h("button", { class: "pill primary", icon: "upload", onclick: () => upload() }, "Add photos"), file),
+      h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" } }, ...Object.entries(data.people).map(([n, files]) =>
+        h("div", { class: "card" }, h("div", { class: "row", style: { marginBottom: "12px" } }, h("b", { style: { fontSize: "17px" } }, title(n)), h("span", { class: "muted" }, `${files.length} photos`), h("div", { class: "spacer" }),
+          h("button", { class: "icon-btn", html: icon("plus"), onclick: () => upload(n) })),
+          h("div", { class: "row", style: { flexWrap: "wrap", gap: "6px" } }, ...files.map((f) => h("img", { src: `api/faces/image/${n}/${f}`, title: "Click to remove", style: { width: "64px", height: "64px", borderRadius: "10px", objectFit: "cover", cursor: "pointer" },
+            onclick: async () => { if (await confirmBox("Remove this photo?", "Remove")) { await api(`api/faces/${n}/${f}`, { method: "DELETE" }); render(); } } })))))),
+      h("div", { class: "h2", style: { marginTop: "34px" } }, `Unknown faces (${data.unknown.length})`),
+      h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))" } }, ...data.unknown.map((f) => {
+        const inp = h("input", { class: "in", placeholder: "Who is this?", list: "people", style: { minHeight: "38px" } });
+        return h("div", { class: "card", style: { padding: "8px" } }, h("img", { src: `api/faces/image/_unknown/${f}`, style: { width: "100%", aspectRatio: 1, objectFit: "cover", borderRadius: "12px" } }),
+          h("form", { style: { marginTop: "8px" }, onsubmit: async (e) => { e.preventDefault(); if (!inp.value.trim()) return; await api(`api/faces/unknown/${f}/assign`, { json: { name: inp.value.trim() } }).catch(errToast); render(); } }, inp));
+      })), h("datalist", { id: "people" }, ...Object.keys(data.people).map((n) => h("option", { value: n }))));
+  };
+  render();
+}
+
+// ============================================================================ SYSTEM
+function SystemView(root) {
+  const body = h("div", {});
+  root.append(h("div", { class: "page" }, h("div", { class: "dash-head" }, h("h1", { class: "h1" }, "System"), h("div", { class: "spacer" }),
+    h("button", { class: "pill", icon: "power", onclick: async () => { if (await confirmBox("Restart Sentinel? Recording pauses for a few seconds.", "Restart")) { await api("api/system/restart", { method: "POST" }); note("Restarting…"); setTimeout(() => location.reload(), 6000); } } }, "Restart")), body));
+  const stat = (l, v, sub) => h("div", { class: "card" }, h("div", { class: "muted", style: { fontSize: "13.5px" } }, l), h("div", { style: { fontSize: "26px", fontWeight: 700, margin: "4px 0" } }, v), sub && h("div", { class: "muted", style: { fontSize: "13px" } }, sub));
+  onCleanup(statusLoop((s) => {
+    const st = s.storage || {}, sy = s.system || {};
+    body.replaceChildren(
+      h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", marginBottom: "22px" } },
+        stat("Storage free", fmtBytes(st.free || 0), `${fmtBytes(st.used || 0)} of ${fmtBytes(st.total || 0)} used`),
+        stat("Detector", s.detector?.error ? "Error" : `${(s.detector?.inference_ms || 0).toFixed(0)} ms`, s.detector?.error || (s.detector?.providers || []).join(", ")),
+        stat("CPU load", `${(sy.load?.[0] || 0).toFixed(2)}`, `${sy.cpus} cores · ${fmtBytes(sy.mem_used || 0)} RAM used`),
+        stat("Live server", s.go2rtc?.healthy ? "Running" : s.go2rtc?.available ? "Starting" : "Not installed", "go2rtc: WebRTC, MSE, two-way audio"),
+        stat("AI", S.config.ai?.enabled ? `${s.ai?.described || 0} described` : "Off", s.ai?.last_error || "Since last restart"),
+        stat("Push", `${s.push?.sent || 0} sent`, s.push?.last_error || "Companion app notifications"),
+        stat("Home Assistant", s.mqtt.enabled ? (s.mqtt.connected ? "Connected" : "Disconnected") : "Off", "MQTT discovery")),
+      h("div", { class: "card", style: { overflowX: "auto" } }, h("table", { class: "tbl" },
+        h("thead", {}, h("tr", {}, ...["Camera", "Stream", "Recording", "FPS", "Detect FPS", "Storage", "Oldest", "Reconnects"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, ...s.cameras.map((c) => { const sc = st.cameras?.[c.id] || {};
+          return h("tr", {}, h("td", {}, h("b", {}, c.name)), h("td", {}, h("span", { class: "row", style: { gap: "8px" } }, h("span", { class: "dot " + (c.status === "online" ? "ok" : "bad") }), c.status)),
+            h("td", {}, c.record_error ? h("span", { style: { color: "var(--bad)" } }, `${c.recorder}: ${c.record_error}`) : h("span", { class: "row", style: { gap: "8px" } }, h("span", { class: "dot " + (c.recorder === "recording" ? "rec" : "") }), c.recorder)),
+            h("td", { class: "mono" }, c.camera_fps), h("td", { class: "mono" }, c.detect ? c.detect_fps : "off"), h("td", { class: "mono" }, sc.bytes ? fmtBytes(sc.bytes) : "—"),
+            h("td", {}, sc.oldest ? `${fmtDay(sc.oldest)} ${fmtTime(sc.oldest)}` : "—"), h("td", { class: "mono" }, c.reconnects + c.restarts)); })))));
+  }, 3000));
+}
