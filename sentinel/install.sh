@@ -86,5 +86,6 @@ systemctl restart sentinel
 IP=$(hostname -I | awk '{print $1}')
 echo
 echo "Sentinel is running:  http://$IP:5080"
+echo "Secure (for talking): https://$IP:5443  (self-signed certificate: accept the warning once)"
 echo "  Login: admin / $(grep ^SENTINEL_PASSWORD= "$ETC/sentinel.env" | cut -d= -f2)"
 echo "  Config: $ETC/config.yml   Secrets: $ETC/sentinel.env   Logs: journalctl -u sentinel -f"

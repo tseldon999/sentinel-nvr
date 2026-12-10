@@ -4,7 +4,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { AppLayout, CATALOG, Dashboard, defaultLayout, loadCached, loadLayout, newWidget, saveLayout, uid, Widget } from "../../lib/dashboard";
-import { Ctx, SHORTCUTS, useDashData, WidgetView } from "../../lib/widgets";
+import { CONTROL_ITEMS, Ctx, SHORTCUTS, useDashData, WidgetView } from "../../lib/widgets";
 import { C, title } from "../../lib/theme";
 
 /** Home: one or more dashboards of widgets. Tap Edit to add, remove, resize, reorder and configure them. */
@@ -111,6 +111,7 @@ export default function Home() {
       <AddSheet open={adding} onClose={() => setAdding(false)} onPick={(type) => {
         const w = newWidget(type);
         if (type === "camera") w.o.camera = ctx.cfg?.cameras[0]?.id ?? "";
+        if (type === "controls") w.o.camera = ctx.cfg?.cameras.find((c) => c.reolink)?.id ?? "";
         editDash((x) => { x.widgets.push(w); }); setAdding(false); setConfig(w);
       }} />
       {config && <ConfigSheet w={config} ctx={ctx} onClose={() => setConfig(null)} onSave={(w) => { editDash((x) => { x.widgets = x.widgets.map((v) => v.id === w.id ? w : v); }); setConfig(null); }} />}
@@ -220,6 +221,10 @@ function ConfigSheet({ w: initial, ctx, onClose, onSave }: { w: Widget; ctx: Ctx
       </>}
       {w.type === "counts" && (
         <Field l="Period"><Chips value={w.o.period ?? "today"} options={[["today", "Today"], ["24h", "24 hours"], ["7d", "7 days"]]} onChange={(v) => o("period", v)} /></Field>)}
+      {w.type === "controls" && <>
+        <Field l="Camera"><Chips value={w.o.camera ?? ""} options={cams.filter((c) => c.reolink).map((c) => [c.id, c.name])} onChange={(v) => o("camera", v)} /></Field>
+        <Field l="Show" h="Only what the camera has is shown."><Multi value={w.o.show ?? []} options={CONTROL_ITEMS} onChange={(v) => o("show", v)} /></Field>
+      </>}
       {w.type === "detection" && (
         <Field l="Cameras" h="None picked = all cameras."><Multi value={w.o.cameras ?? []} options={camOpts} onChange={(v) => o("cameras", v)} /></Field>)}
       {w.type === "shortcuts" && <>

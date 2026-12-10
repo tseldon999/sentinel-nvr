@@ -7,7 +7,7 @@ export type Event = {
   id: string; camera: string; label: string; sub_label: string | null; score: number; start: number; end: number | null;
   zones: string[]; loitering: boolean; favorite: boolean; description?: string | null;
 };
-export type Camera = { id: string; name: string; group: string; objects: string[]; ptz: boolean; talk: boolean };
+export type Camera = { id: string; name: string; group: string; objects: string[]; ptz: boolean; talk: boolean; reolink?: boolean };
 export type Config = { cameras: Camera[]; labels: string[]; ai: { enabled: boolean } };
 
 const KEY = "sentinel.session";

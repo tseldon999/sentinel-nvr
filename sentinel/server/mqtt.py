@@ -5,6 +5,8 @@ Per camera it creates (all grouped under one HA device per camera):
   sensor         live count per object
   image          last event thumbnail (MQTT image entity)
   switch         detection on/off, recording on/off
+  Reolink extras (only what each camera has): floodlight / auto-tracking / privacy mask / status light switches,
+                 siren button, IR and day/night selects
 Events are also published as JSON to <prefix>/events for automations.
 """
 from __future__ import annotations
@@ -18,6 +20,8 @@ log = logging.getLogger("sentinel.mqtt")
 
 
 class MqttBridge:
+    on_reolink: Callable[[str, str, str], None] | None = None  # (camera, feature, payload)
+
     def __init__(self, cfg: dict, cameras: dict, on_command: Callable[[str, str, bool], None]):
         import paho.mqtt.client as mqtt
 
@@ -64,6 +68,10 @@ class MqttBridge:
         parts = msg.topic.split("/")
         if len(parts) == 4 and parts[3] == "set":
             cam, what = parts[1], parts[2]
+            if what.startswith("rl_"):
+                if self.on_reolink:
+                    self.on_reolink(cam, what[3:], msg.payload.decode())
+                return
             self.on_command(cam, what, msg.payload.decode().upper() == "ON")
 
     def stop(self):
@@ -112,6 +120,37 @@ class MqttBridge:
             for what, icon in (("detect", "mdi:motion-sensor"), ("record", "mdi:record-rec")):
                 self._disc("switch", cam, what, f"{what.title()}ion" if what == "detect" else "Recording",
                            {"state_topic": f"{t}/{what}/state", "command_topic": f"{t}/{what}/set", "icon": icon})
+
+    # ------------------------------------------------------------------ Reolink extras
+    REOLINK_SWITCHES = {"floodlight": ("Floodlight", "mdi:light-flood-down"), "auto_track": ("Auto-tracking", "mdi:radar"),
+                        "privacy_mask": ("Privacy mask", "mdi:eye-off"), "siren_on_alarm": ("Siren on alarm", "mdi:alarm-light-outline"),
+                        "push": ("Reolink app notifications", "mdi:bell"), "recording": ("Record to SD card", "mdi:sd")}
+    REOLINK_SELECTS = {"ir": ("Infrared", "mdi:led-variant-on"), "daynight": ("Day / night", "mdi:theme-light-dark"),
+                       "status_led": ("Status light", "mdi:led-on")}
+
+    def reolink_discovery(self, cam, features: dict) -> None:
+        t = f"{self.prefix}/{cam.id}"
+        for key, (name, icon) in self.REOLINK_SWITCHES.items():
+            if key in features:
+                self._disc("switch", cam, f"rl_{key}", name, {"state_topic": f"{t}/rl_{key}/state",
+                                                              "command_topic": f"{t}/rl_{key}/set", "icon": icon})
+        for key, (name, icon) in self.REOLINK_SELECTS.items():
+            if key in features:
+                self._disc("select", cam, f"rl_{key}", name, {"state_topic": f"{t}/rl_{key}/state", "command_topic": f"{t}/rl_{key}/set",
+                                                              "options": list(features[key]["options"]), "icon": icon})
+        if "siren" in features:
+            self._disc("button", cam, "rl_siren", "Sound siren", {"command_topic": f"{t}/rl_siren/set", "icon": "mdi:alarm-light",
+                                                                  "payload_press": "PRESS"})
+            self._disc("switch", cam, "rl_siren_hold", "Siren", {"command_topic": f"{t}/rl_siren_hold/set",
+                                                                 "optimistic": True, "icon": "mdi:alarm-light"})
+
+    def reolink_state(self, cam_id: str, features: dict) -> None:
+        for key in self.REOLINK_SWITCHES:
+            if key in features:
+                self.state(f"{cam_id}/rl_{key}/state", "ON" if features[key].get("on") else "OFF")
+        for key in self.REOLINK_SELECTS:
+            if key in features and features[key].get("value") is not None:
+                self.state(f"{cam_id}/rl_{key}/state", features[key]["value"])
 
     # ------------------------------------------------------------------ state
     def state(self, topic: str, payload, retain: bool = True) -> None:

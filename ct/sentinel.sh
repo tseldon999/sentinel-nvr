@@ -279,7 +279,8 @@ update_container() {
   run pct exec "$id" -- bash -c "cd /root && rm -rf sentinel && tar xzf sentinel-nvr.tar.gz && cd sentinel && ./install.sh && systemctl restart sentinel"
   msg_ok "Updated ${APP} to ${VERSION} (config, recordings and models kept)"
   IP=$(pct exec "$id" -- hostname -I | awk '{print $1}')
-  echo -e "\n${TAB}${GN}Open:${CL} ${BL}http://${IP}:5080${CL}\n"
+  echo -e "\n${TAB}${GN}Open:${CL} ${BL}http://${IP}:5080${CL}"
+  echo -e "${TAB}${GN}Talk in the browser:${CL} ${BL}https://${IP}:5443${CL} (self-signed: accept the warning once)\n"
 }
 
 # ------------------------------------------------------------------ main
@@ -313,6 +314,7 @@ main() {
   local pw; pw=$(pct exec "$CT_ID" -- bash -c "grep ^SENTINEL_PASSWORD= /etc/sentinel/sentinel.env | cut -d= -f2" 2>/dev/null || echo "see /etc/sentinel/sentinel.env")
   echo -e "\n${CM}${GN}${APP} setup has been successfully initialized!${CL}"
   echo -e "${TAB}${YW}Open it in your browser:${CL}  ${BL}http://${IP}:5080${CL}"
+  echo -e "${TAB}${YW}For two-way talk:${CL}         ${BL}https://${IP}:5443${CL} (self-signed: accept the warning once)"
   echo -e "${TAB}${YW}Sign in:${CL}                  ${BL}admin${CL} / ${BL}${pw}${CL}"
   echo -e "${TAB}${YW}Config:${CL}                   pct enter ${CT_ID} → /etc/sentinel/config.yml (or Settings in the UI)"
   echo -e "${TAB}${YW}Logs:${CL}                     pct exec ${CT_ID} -- journalctl -u sentinel -f"

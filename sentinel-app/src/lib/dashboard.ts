@@ -4,7 +4,7 @@ import { api } from "./api";
 /** Dashboards live on the Sentinel server (under "app" in /api/ui, next to the web UI's layout),
  *  so they survive reinstalls and are the same on every phone. A local copy makes the app start instantly. */
 
-export type WidgetType = "camera" | "cameras" | "events" | "counts" | "status" | "detection" | "shortcuts" | "heading";
+export type WidgetType = "camera" | "cameras" | "events" | "counts" | "status" | "detection" | "controls" | "shortcuts" | "heading";
 export type Size = "half" | "full";
 export type Widget = { id: string; type: WidgetType; size: Size; title?: string; o: Record<string, any> };
 export type Dashboard = { id: string; name: string; widgets: Widget[] };
@@ -20,6 +20,7 @@ export const CATALOG: { type: WidgetType; name: string; icon: string; desc: stri
   { type: "counts", name: "Detection counts", icon: "stats-chart", desc: "People, vehicles, animals and packages detected.", size: "full", o: { period: "today" } },
   { type: "status", name: "System status", icon: "pulse", desc: "Cameras online, storage, live events, detector speed.", size: "full", o: {} },
   { type: "detection", name: "Detection switches", icon: "toggle", desc: "Turn detection on or off per camera.", size: "full", o: { cameras: [] } },
+  { type: "controls", name: "Camera controls", icon: "bulb", desc: "Floodlight, siren, night vision and more for a Reolink camera.", size: "full", o: { camera: "", show: ["floodlight", "siren", "ir", "daynight"] } },
   { type: "shortcuts", name: "Shortcuts", icon: "flash", desc: "Buttons for the pages you open most.", size: "full", o: { items: ["events", "search", "favorites"] } },
   { type: "heading", name: "Heading", icon: "text", desc: "A title to split the dashboard into sections.", size: "full", o: { text: "Outside" } },
 ];

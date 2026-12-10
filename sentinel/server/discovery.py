@@ -374,14 +374,14 @@ def suggest(cam: dict, user: str, pw: str) -> dict | None:
         ptz = {"type": "reolink", "host": ip, "port": port, "channel": ch} if cam.get("ptz") else {"type": "none"}
         if cam.get("ptz") and cam.get("https"):
             ptz["https"] = True
-        # Only Reolink doorbells expose RTSP talk-back, and never through an NVR.
-        talk = "rtsp" if cam.get("doorbell") and not cam.get("nvr") else "off"
+        # Talk-back only when the camera itself said it accepts audio (RTSP backchannel); never through an NVR.
+        talk = "rtsp" if cam.get("backchannel") and not cam.get("nvr") else "off"
     elif s.get("main", {}).get("uri"):
         rec = _with_creds(s["main"]["uri"], user, pw)
         det = _with_creds(s["sub"]["uri"], user, pw)
         snap = None
         ptz = {"type": "onvif", "host": ip, "port": 8000 if 8000 in cam.get("ports", []) else 80} if cam.get("ptz") else {"type": "none"}
-        talk = "rtsp" if cam.get("speaker") else "off"
+        talk = "rtsp" if cam.get("backchannel", cam.get("speaker")) else "off"
     else:
         return None
     sub = s.get("sub") or {}
@@ -393,6 +393,8 @@ def suggest(cam: dict, user: str, pw: str) -> dict | None:
         cfg["detect"]["width"], cfg["detect"]["height"] = int(round(sub["width"] * h / sub["height"] / 2) * 2), h
     if snap:
         cfg["snapshot_url"] = snap
+    if "reolink" in (cam.get("brand") or "").lower() and (cam.get("http_port", 80) != 80 or cam.get("https")):
+        cfg["reolink"] = {"port": cam.get("http_port", 80), "https": bool(cam.get("https"))}  # for siren/lights/etc.
     if cam.get("nvr") and cam.get("nvr_name"):
         cfg["group"] = cam["nvr_name"]
     fallback = f"cam_{ip.replace('.', '_')}" + (f"_ch{cam['channel'] + 1}" if cam.get("nvr") else "")
@@ -408,15 +410,32 @@ def _is_added(r: dict, known: set[str]) -> bool:
     return r["ip"] in known
 
 
+def _check_talk(rows: list[dict], username: str, password: str) -> None:
+    """Ask each camera with a speaker whether it really accepts audio back (only those get talk turned on)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from .talk import probe_backchannel
+    todo = [r for r in rows if r.get("speaker") and not r.get("nvr") and r.get("online", True) and not r.get("error")]
+
+    def one(r):
+        sug = suggest(r, _expand_env(username or ""), _expand_env(password or ""))
+        if not sug or not sug.get("record_url", "").startswith("rtsp"):
+            return
+        res = probe_backchannel(sug["record_url"])
+        r["backchannel"] = res.get("supported", False)
+        if not r["backchannel"] and r.get("speaker"):
+            r["talk_note"] = res.get("detail")
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(one, todo))
+
+
 def finish(results: list[dict], username: str, password: str, known_hosts: set[str] | None) -> list[dict]:
     cams = []
-    for res in results:
-        if not res.get("is_camera", True):
-            continue
-        for r in expand_nvr(res):
-            r["already_added"] = _is_added(r, known_hosts or set())
-            r["suggested"] = suggest(r, username or "", password or "")  # keep {PLACEHOLDERS} in saved URLs
-            cams.append(r)
+    expanded = [r for res in results if res.get("is_camera", True) for r in expand_nvr(res)]
+    _check_talk(expanded, username, password)
+    for r in expanded:
+        r["already_added"] = _is_added(r, known_hosts or set())
+        r["suggested"] = suggest(r, username or "", password or "")  # keep {PLACEHOLDERS} in saved URLs
+        cams.append(r)
     cams.sort(key=lambda c: (tuple(int(x) for x in c["ip"].split(".")), c.get("channel") or 0))
     return cams
 

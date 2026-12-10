@@ -97,6 +97,7 @@ class App:
             try:
                 from .mqtt import MqttBridge
                 self.mqtt = MqttBridge(cfg.mqtt, cfg.cameras, self._mqtt_command)
+                self.mqtt.on_reolink = self._mqtt_reolink
             except Exception as e:  # noqa: BLE001
                 log.error("MQTT disabled: %s", e)
 
@@ -109,6 +110,10 @@ class App:
         self.ai = AI(self)
         self.push = Push(self)
         self.ptz_cache: dict = {}
+        self.talk_codec: dict = {}
+        from .reolink import Registry
+        self.reolink = Registry()
+        self.stopping = False
 
         self.cameras = {cid: Camera(self, c) for cid, c in cfg.cameras.items() if c.enabled}
         # close out events left open by a previous crash
@@ -120,8 +125,11 @@ class App:
         for cam in self.cameras.values():
             cam.start()
         threading.Thread(target=self._maintenance, name="maintenance", daemon=True).start()
+        if self.mqtt:
+            threading.Thread(target=self._reolink_mqtt_loop, name="reolink-mqtt", daemon=True).start()
 
     def stop(self):
+        self.stopping = True
         for cam in self.cameras.values():
             cam.stop()
         if self.go2rtc:
@@ -179,6 +187,61 @@ class App:
             cam.set_detect(on)
         elif what == "record":
             cam.set_record(on)
+
+    # ------------------------------------------------------------------ Reolink <-> Home Assistant
+    def _reolink_mqtt_loop(self):
+        """Keep Home Assistant's Reolink switches/selects in step with the cameras (they can change from the Reolink app)."""
+        announced: dict[str, tuple] = {}
+        time.sleep(15)
+        while not self.stopping:
+            for cam_id, cam in list(self.cfg.cameras.items()):
+                if not self.mqtt or not cam.enabled:
+                    continue
+                try:
+                    st = self.reolink.state(cam_id, cam, max_age=20)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("Reolink state for %s: %s", cam_id, e)
+                    continue
+                if not st:
+                    continue
+                f = st["features"]
+                sig = tuple(sorted(f))
+                if announced.get(cam_id) != sig:
+                    self.mqtt.reolink_discovery(cam, f)
+                    announced[cam_id] = sig
+                self.mqtt.reolink_state(cam_id, f)
+            for _ in range(30):
+                if self.stopping:
+                    return
+                time.sleep(1)
+
+    def _mqtt_reolink(self, cam_id: str, feature: str, payload: str):
+        cam = self.cfg.cameras.get(cam_id)
+        if not cam:
+            return
+        def go():
+            try:
+                rc = self.reolink.get(cam_id, cam)
+                if not rc:
+                    return
+                if not rc.probed:
+                    rc.refresh()
+                on = payload.strip().upper() in ("ON", "1", "TRUE", "PRESS")
+                if feature == "siren":
+                    rc.set("siren", {"action": "play", "times": 1})
+                elif feature == "siren_hold":
+                    rc.set("siren", {"action": "on" if on else "off"})
+                elif feature in ("ir", "daynight", "status_led"):
+                    rc.set(feature, payload.strip())
+                elif feature == "floodlight":
+                    rc.set("floodlight", {"on": on})
+                else:
+                    rc.set(feature, on)
+                if self.mqtt and feature not in ("siren", "siren_hold"):
+                    self.mqtt.reolink_state(cam_id, rc.refresh()["features"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("Home Assistant → %s %s failed: %s", cam_id, feature, e)
+        threading.Thread(target=go, daemon=True).start()
 
     # ------------------------------------------------------------------ events
     def event_dir(self, cam_id: str) -> str:
@@ -364,6 +427,14 @@ def cam_or_404(cam_id: str):
 
 
 # ------------------------------------------------------------------ config / status
+def _is_reolink(c) -> bool:
+    from .reolink import target_for
+    try:
+        return target_for(c) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @api.get("/api/config")
 def get_config():
     a = A()
@@ -373,10 +444,12 @@ def get_config():
         labels.update(c.objects)
         cams.append({"id": cid, "name": c.name, "group": c.group, "objects": c.objects,
                      "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "width": c.detect_width,
+                     "reolink": _is_reolink(c),
                      "height": c.detect_height, "enabled": c.enabled,
                      "zones": [{"name": z.name, "points": z.points, "objects": z.objects,
                                 "loiter_seconds": z.loiter_seconds} for z in c.zones.values()]})
     return {"cameras": cams, "labels": sorted(labels), "pre_capture": a.cfg.storage["pre_capture"],
+            "https_port": int(a.cfg.server.get("https_port") or 0),
             "post_capture": a.cfg.storage["post_capture"], "faces": a.faces is not None,
             "plates": a.plates is not None, "mqtt": a.mqtt is not None,
             "detector": a.detector is not None,
@@ -871,6 +944,131 @@ async def ptz_cmd(cam_id: str, request: Request):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ Reolink camera features
+def reolink_for(cam_id: str):
+    cam = cam_or_404(cam_id)
+    rc = A().reolink.get(cam_id, cam.cfg)
+    if not rc:
+        raise HTTPException(404, "This camera isn't set up as a Reolink (add a reolink: block or use Reolink PTZ settings)")
+    return rc
+
+
+@api.get("/api/cameras/{cam_id}/reolink")
+async def reolink_state(cam_id: str, fresh: int = 0):
+    """What this Reolink camera (or NVR channel) supports, and the current state of each feature."""
+    rc = reolink_for(cam_id)
+    try:
+        if fresh or time.time() - rc.probed > 4:
+            return await asyncio.to_thread(rc.refresh)
+        return rc.state()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Couldn't talk to the camera: {e}")
+
+
+@api.post("/api/cameras/{cam_id}/reolink")
+async def reolink_set(cam_id: str, request: Request):
+    """{"feature": "floodlight", "value": true | {"on", "brightness", "mode"}} - see server/reolink.py for features."""
+    b = await request.json()
+    rc = reolink_for(cam_id)
+    try:
+        await asyncio.to_thread(rc.set, str(b["feature"]), b.get("value"))
+        if b["feature"] == "reboot":
+            return {"ok": True}
+        return await asyncio.to_thread(rc.refresh)
+    except KeyError:
+        raise HTTPException(400, "feature is required")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+@api.post("/api/cameras/{cam_id}/reolink/ptz")
+async def reolink_ptz(cam_id: str, request: Request):
+    """{"action": "preset_save", "id"?, "name"} | preset_rename {id, name} | preset_delete {id} | preset_goto {id} |
+    patrol_start/patrol_stop {id} | patrol_save {id, name, presets:[{id, dwell, speed}]} |
+    guard_set | guard_goto | guard_enable | guard_disable {timeout?} | calibrate"""
+    b = await request.json()
+    rc = reolink_for(cam_id)
+    a = b.get("action", "")
+    try:
+        if a == "preset_save":
+            await asyncio.to_thread(rc.preset_save, b.get("id"), str(b.get("name") or ""))
+        elif a == "preset_rename":
+            await asyncio.to_thread(rc.preset_rename, int(b["id"]), str(b["name"]))
+        elif a == "preset_delete":
+            await asyncio.to_thread(rc.preset_delete, int(b["id"]))
+        elif a == "preset_goto":
+            await asyncio.to_thread(rc.preset_goto, int(b["id"]), int(b.get("speed") or 32))
+        elif a in ("patrol_start", "patrol_stop"):
+            await asyncio.to_thread(rc.patrol, int(b.get("id", 0)), a == "patrol_start")
+        elif a == "patrol_save":
+            await asyncio.to_thread(rc.patrol_save, int(b.get("id", 0)), str(b.get("name") or ""), list(b.get("presets") or []))
+        elif a.startswith("guard_"):
+            await asyncio.to_thread(rc.guard, a[6:], b.get("timeout"))
+        elif a == "calibrate":
+            await asyncio.to_thread(rc.calibrate)
+        else:
+            raise HTTPException(400, "unknown action")
+        A().ptz_cache.pop(cam_id, None)
+        return await asyncio.to_thread(rc.refresh)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+# ------------------------------------------------------------------ two-way audio
+@api.get("/api/cameras/{cam_id}/talk/check")
+async def talk_check(cam_id: str):
+    """Ask the camera whether it accepts audio back (RTSP/ONVIF backchannel)."""
+    from .config import _expand_env
+    from .talk import probe_backchannel
+    c = cam_or_404(cam_id).cfg
+    url = _expand_env(c.talk_url or c.record_url or "")
+    r = await asyncio.to_thread(probe_backchannel, url)
+    r["configured"] = c.talk
+    r["https_port"] = int(cfg.server.get("https_port") or 0)
+    return r
+
+
+@api.post("/api/cameras/{cam_id}/talk/clip")
+async def talk_clip(cam_id: str, request: Request):
+    """Hold-to-talk from the phone app: the request body is a short recorded clip (any format ffmpeg reads)."""
+    import tempfile
+    from .config import _expand_env
+    from .talk import play_clip, probe_backchannel
+    a = A()
+    c = cam_or_404(cam_id).cfg
+    if c.talk == "off":
+        raise HTTPException(400, "Two-way audio is off for this camera. Turn it on in the camera's settings under Two-way talk.")
+    if not a.go2rtc or not a.go2rtc.healthy:
+        raise HTTPException(503, "go2rtc isn't running")
+    body = await request.body()
+    if not body or len(body) > 8_000_000:
+        raise HTTPException(400, "Send an audio clip up to 8 MB")
+    if cam_id not in a.talk_codec:
+        a.talk_codec[cam_id] = (await asyncio.to_thread(probe_backchannel, _expand_env(c.talk_url or c.record_url or ""))).get("codec")
+    suffix = {"audio/mp4": ".m4a", "audio/m4a": ".m4a", "audio/aac": ".aac", "audio/webm": ".webm", "audio/ogg": ".ogg",
+              "audio/wav": ".wav", "audio/mpeg": ".mp3"}.get(request.headers.get("content-type", "").split(";")[0], ".m4a")
+    d = os.path.join(tempfile.gettempdir(), "sentinel-talk")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"{cam_id}-{int(time.time() * 1000)}{suffix}")
+    with open(path, "wb") as f:
+        f.write(body)
+    try:
+        await asyncio.to_thread(play_clip, a.go2rtc.api, cam_id, path, a.talk_codec.get(cam_id))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+    finally:
+        async def _cleanup():
+            await asyncio.sleep(120)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        asyncio.create_task(_cleanup())
+    return {"ok": True}
+
+
 @api.get("/api/cameras/{cam_id}/ptz/presets")
 async def ptz_presets(cam_id: str):
     try:
@@ -1238,8 +1436,25 @@ def run():
     logging.basicConfig(level=os.environ.get("SENTINEL_LOG", "INFO"),
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    uvicorn.run(api, host=cfg.server["host"], port=int(cfg.server["port"]), log_level="warning",
-                timeout_graceful_shutdown=5)
+    host, port = cfg.server["host"], int(cfg.server["port"])
+    https_port = int(cfg.server.get("https_port") or 0)
+    servers = [uvicorn.Server(uvicorn.Config(api, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5))]
+    if https_port:
+        # A second, HTTPS listener: browsers only allow the microphone (two-way talk) on secure pages.
+        try:
+            cert, key = cfg.server.get("tls_cert"), cfg.server.get("tls_key")
+            if not (cert and key):
+                from .tls import ensure_cert
+                cert, key = ensure_cert(os.path.join(cfg.storage["path"], ".tls"))
+            servers.append(uvicorn.Server(uvicorn.Config(api, host=host, port=https_port, log_level="warning", lifespan="off",
+                                                         ssl_certfile=cert, ssl_keyfile=key, timeout_graceful_shutdown=5)))
+            logging.getLogger("sentinel").info("HTTPS on port %d (for two-way talk in the browser)", https_port)
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("sentinel").warning("HTTPS listener not started: %s", e)
+
+    async def serve_all():
+        await asyncio.gather(*(s.serve() for s in servers))
+    asyncio.run(serve_all())
 
 
 if __name__ == "__main__":

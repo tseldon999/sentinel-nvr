@@ -51,7 +51,7 @@ def slugify(text: str) -> str:
 
 
 DEFAULTS = {
-    "server": {"host": "0.0.0.0", "port": 5080},
+    "server": {"host": "0.0.0.0", "port": 5080, "https_port": 5443, "tls_cert": None, "tls_key": None},
     "auth": {"username": None, "password": None},
     "storage": {"path": "/var/lib/sentinel", "retain_days": 14, "event_retain_days": 30,
                 "min_free_gb": 20, "segment_seconds": 10, "pre_capture": 5, "post_capture": 5},
@@ -128,6 +128,7 @@ class CameraConfig:
     talk_url: str | None = None
     talk_exec: str | None = None
     ptz: dict = field(default_factory=dict)  # {type: reolink|onvif, host, port, username, password, channel}
+    reolink: dict = field(default_factory=dict)  # optional {host, port, https, channel, username, password, enabled}
 
 
 class Config:
@@ -213,6 +214,7 @@ class Config:
                 talk=str(c.get("talk") or "off"),
                 talk_url=c.get("talk_url"),
                 talk_exec=c.get("talk_exec"),
+                reolink=dict(c.get("reolink") or {}),
                 ptz=dict(c.get("ptz") or {}),
             )
 

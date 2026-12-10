@@ -257,7 +257,19 @@ function CameraEditor(body, id) {
         urlField("detect_url", "Sub stream (detection)", null, "rtsp://user:pass@ip:554/Preview_01_sub"),
         urlField("live_url", "Live view stream (optional)", "Defaults to the main stream"),
         urlField("snapshot_url", "Hi-res snapshot URL (optional)", "Used for faces and licence plates")),
-      secBlock("Two-way talk", h("p", {}, "Most Reolink cameras don't support standard RTSP talk-back; Reolink doorbells do. For others, use a custom command such as neolink."),
+      secBlock("Two-way talk", h("p", {}, "Sentinel talks to cameras that accept audio over RTSP (the ONVIF backchannel). Reolink offers that on doorbells and some newer models; most other Reolinks only talk through the Reolink app. Check yours:"),
+        isNew ? null : (() => {
+          const out = h("span", { class: "muted", style: { fontSize: "13.5px" } });
+          const b = h("button", { class: "pill sm", type: "button", onclick: async () => {
+            b.disabled = true; out.textContent = "Asking the camera…";
+            try {
+              const r = await api(`api/cameras/${id}/talk/check`);
+              out.style.color = r.supported ? "var(--good)" : "var(--warn)"; out.textContent = r.detail;
+              if (r.supported && d.talk !== "rtsp") { d.talk = "rtsp"; rerender(); note("Two-way talk turned on", "Save to keep it"); }
+            } catch (e) { out.textContent = e.message; }
+            b.disabled = false; } }, "Check this camera");
+          return h("div", { class: "row", style: { gap: "12px", margin: "0 0 14px", flexWrap: "wrap" } }, b, out);
+        })(),
         formField({ k: "talk", l: "Talk method", t: "select", o: [["off", "Off"], ["rtsp", "RTSP / ONVIF backchannel (doorbells, Dahua, Amcrest, Hikvision)"], ["exec", "Custom command (e.g. neolink)"]] }, d, () => rerender()),
         d.talk === "rtsp" && formField({ k: "talk_url", l: "Talk stream (optional)", t: "text", h: "Defaults to the main stream URL" }, d),
         d.talk === "exec" && formField({ k: "talk_exec", l: "Command (go2rtc exec source, receives audio on stdin)", t: "text", p: "neolink talk Camera --config=/etc/neolink.toml --microphone" }, d)),
@@ -267,6 +279,13 @@ function CameraEditor(body, id) {
           formField({ k: "ptz.username", l: "Username", t: "text", h: "Defaults to the stream's" }, d), formField({ k: "ptz.password", l: "Password", t: "password" }, d),
           d.ptz.type === "reolink" && formField({ k: "ptz.channel", l: "Channel", t: "number", p: "0" }, d),
           formField({ k: "ptz.step", l: "Tap step size", t: "number", step: "0.1", p: "1", h: "Multiplies how far one tap moves. 0.5 = half, 2 = double." }, d))),
+      secBlock("Reolink controls", h("p", {}, "Siren, floodlight, IR, status light, day/night, presets and the camera's own switches are found automatically for Reolink cameras and NVR channels. Only change these if the camera's web page isn't on port 80, or Sentinel reaches it through an NVR."),
+        h("div", { class: "grid2" },
+          formField({ k: "reolink.host", l: "Camera / NVR address", t: "text", h: "Defaults to the stream's host" }, d),
+          formField({ k: "reolink.port", l: "HTTP(S) port", t: "number", p: "80" }, d),
+          formField({ k: "reolink.channel", l: "Channel", t: "number", p: "0", h: "NVR channel, counting from 0" }, d),
+          formField({ k: "reolink.https", l: "Use HTTPS", t: "bool" }, d)),
+        formField({ k: "reolink.enabled", l: "Show Reolink controls", t: "bool" }, Object.assign(d, { reolink: { enabled: true, ...d.reolink } }))),
       secBlock("Recording", formField({ k: "record.enabled", l: "Record 24/7", t: "bool" }, Object.assign(d, { record: { enabled: true, ...d.record } })),
         formField({ k: "record.audio", l: "Record audio", t: "bool" }, d),
         formField({ k: "record.retain_days", l: "Keep footage for (days)", t: "number", h: "Leave empty to use the global setting" }, d)),
@@ -382,8 +401,8 @@ function scanRow(c, close) {
     main.codec === "h265" && h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Recordings play in Safari, or Chrome/Edge with hardware HEVC. Live view works everywhere through go2rtc." }, "H.265"),
     c.ptz && h("span", { class: "tag l-vehicle" }, c.ptz_presets === false ? "PTZ" : "PTZ + presets"),
     c.speaker && c.nvr ? h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Talk-back doesn't pass through the NVR. Add the camera by its own IP for two-way talk." }, "Speaker · not via NVR")
-    : c.speaker && (isReolink && !c.doorbell
-      ? h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Reolink only offers talk-back in its own app on this model (no RTSP backchannel). Use talk: exec with a tool like neolink." }, "Speaker · app-only talk")
+    : c.speaker && (c.backchannel === false || (isReolink && c.backchannel === undefined && !c.doorbell)
+      ? h("span", { class: "tag", style: { color: "var(--warn)" }, title: c.talk_note || "This camera doesn't accept audio over RTSP, so talk-back only works in the maker's app. The siren still works." }, "Speaker · app-only talk")
       : h("span", { class: "tag l-package" }, "Two-way talk")),
     c.microphone && h("span", { class: "tag" }, "Audio"),
     c.doorbell && h("span", { class: "tag l-person" }, "Doorbell"),

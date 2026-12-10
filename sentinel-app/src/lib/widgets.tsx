@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
@@ -216,6 +217,69 @@ function DetectionW({ w, ctx }: { w: Widget; ctx: Ctx }) {
   );
 }
 
+// ------------------------------------------------------------------ Reolink camera controls
+export const CONTROL_ITEMS: [string, string][] = [["floodlight", "Floodlight"], ["siren", "Siren"], ["ir", "Night vision"], ["daynight", "Day / night"],
+  ["status_led", "Status light"], ["auto_track", "Auto-tracking"], ["privacy_mask", "Privacy mask"], ["push", "Reolink alerts"], ["recording", "SD recording"]];
+const DN: Record<string, string> = { Auto: "Auto", Color: "Color", "Black&White": "B&W", On: "On", Off: "Off" };
+
+function ControlsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const cams = (ctx.cfg?.cameras ?? []).filter((c) => c.reolink);
+  const cam = cams.find((c) => c.id === w.o.camera) ?? (w.o.camera ? undefined : cams[0]);
+  const [f, setF] = useState<any>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const slot = Math.floor(ctx.tick / 30);
+  useEffect(() => {
+    if (!cam) return;
+    api<any>(`api/cameras/${cam.id}/reolink`).then((r) => { setF(r.features); setErr(null); }).catch((e) => setErr(e.message));
+  }, [cam?.id, slot]);
+  const set = async (feature: string, value: any) => {
+    if (!cam || busy) return;
+    setBusy(true); Haptics.selectionAsync();
+    try { const r = await api<any>(`api/cameras/${cam.id}/reolink`, { json: { feature, value } }); if (r?.features) setF(r.features); }
+    catch (e: any) { setErr(e.message); }
+    setBusy(false);
+  };
+  const show: string[] = w.o.show?.length ? w.o.show : CONTROL_ITEMS.map((x) => x[0]);
+  const has = (k: string) => f && f[k] && show.includes(k);
+  if (!cam) return <Card title={w.title || "Camera controls"}><Text style={s.muted}>{cams.length ? "Camera not found. Edit this widget to pick one." : "No Reolink cameras."}</Text></Card>;
+  const Seg = ({ k, opts }: { k: string; opts: string[] }) => (
+    <View style={s.seg}>{opts.map((o) => (
+      <Pressable key={o} onPress={() => f[k].value !== o && set(k, o)} style={[s.segB, f[k].value === o && s.segOn]}>
+        <Text style={[s.segT, f[k].value === o && { color: C.text }]}>{DN[o] ?? o}</Text>
+      </Pressable>))}</View>);
+  const Toggle = ({ k, l, ic }: { k: string; l: string; ic: string }) => (
+    <View style={s.swRow}><Ionicons name={ic as any} size={18} color={C.text2} style={{ marginRight: 10 }} /><Text style={s.swT}>{l}</Text>
+      <Switch value={!!f[k].on} disabled={busy} onValueChange={(v) => set(k, v)} trackColor={{ true: C.accent, false: C.panel3 }} thumbColor="#fff" /></View>);
+  return (
+    <Card title={w.title || cam.name} right={busy ? <ActivityIndicator size="small" color={C.accent} /> : null}>
+      {!f ? <Text style={s.muted}>{err ?? "Asking the camera…"}</Text> : <>
+        {(has("floodlight") || has("siren")) && (
+          <View style={s.bigRow}>
+            {has("floodlight") && (
+              <Pressable onPress={() => set("floodlight", { on: !f.floodlight.on })} style={[s.big, f.floodlight.on && s.bigOn]}>
+                <Ionicons name={f.floodlight.on ? "bulb" : "bulb-outline"} size={24} color={f.floodlight.on ? "#ffd75e" : C.text} />
+                <Text style={[s.bigT, f.floodlight.on && { color: "#ffd75e" }]}>{f.floodlight.on ? "Light on" : "Floodlight"}</Text>
+              </Pressable>)}
+            {has("siren") && (
+              <Pressable onLongPress={() => set("siren", { action: "off" })} onPress={() => Alert.alert(`Sound the siren on ${cam.name}?`, undefined,
+                [{ text: "Cancel", style: "cancel" }, { text: "Sound siren", style: "destructive", onPress: () => set("siren", { action: "play", times: 1 }) }])} style={[s.big, s.bigWarn]}>
+                <Ionicons name="megaphone" size={24} color="#fff" /><Text style={s.bigT}>Siren</Text>
+              </Pressable>)}
+          </View>)}
+        {has("ir") && <View style={s.ctlRow}><Text style={s.ctlL}>Night vision</Text><Seg k="ir" opts={f.ir.options} /></View>}
+        {has("daynight") && <View style={s.ctlRow}><Text style={s.ctlL}>Day / night</Text><Seg k="daynight" opts={f.daynight.options} /></View>}
+        {has("status_led") && <View style={s.ctlRow}><Text style={s.ctlL}>Status light</Text><Seg k="status_led" opts={f.status_led.options} /></View>}
+        {has("auto_track") && <Toggle k="auto_track" l="Auto-tracking" ic="locate" />}
+        {has("privacy_mask") && <Toggle k="privacy_mask" l="Privacy mask" ic="eye-off" />}
+        {has("push") && <Toggle k="push" l="Reolink app alerts" ic="notifications" />}
+        {has("recording") && <Toggle k="recording" l="Record to SD card" ic="save" />}
+        {!!err && <Text style={[s.muted, { color: C.bad, marginTop: 6 }]}>{err}</Text>}
+      </>}
+    </Card>
+  );
+}
+
 // ------------------------------------------------------------------ shortcuts
 export const SHORTCUTS: Record<string, { l: string; ic: string; go: () => void }> = {
   events: { l: "Events", ic: "notifications", go: () => router.push("/events") },
@@ -264,6 +328,7 @@ export function WidgetView({ w, ctx }: { w: Widget; ctx: Ctx }) {
     case "counts": return <CountsW w={w} ctx={ctx} />;
     case "status": return <StatusW w={w} ctx={ctx} />;
     case "detection": return <DetectionW w={w} ctx={ctx} />;
+    case "controls": return <ControlsW w={w} ctx={ctx} />;
     case "shortcuts": return <ShortcutsW w={w} ctx={ctx} />;
     case "heading": return <HeadingW w={w} />;
     default: return <Card><Text style={s.muted}>Unknown widget</Text></Card>;
@@ -296,5 +361,16 @@ export const s = StyleSheet.create({
   sc: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   scBtn: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: C.panel2, borderRadius: 12, paddingHorizontal: 12, height: 44, minWidth: "47%", flexGrow: 1 },
   scT: { color: C.text, fontWeight: "600", fontSize: 14, flexShrink: 1 },
+  bigRow: { flexDirection: "row", gap: 10, marginBottom: 8 },
+  big: { flex: 1, alignItems: "center", gap: 6, paddingVertical: 14, borderRadius: 14, backgroundColor: C.panel2 },
+  bigOn: { backgroundColor: "#3a3013", borderWidth: 1.5, borderColor: "#f5c842aa" },
+  bigWarn: { backgroundColor: "#4a1622" },
+  bigT: { color: C.text, fontWeight: "700", fontSize: 13.5 },
+  ctlRow: { flexDirection: "row", alignItems: "center", paddingVertical: 7, gap: 10 },
+  ctlL: { color: C.text, fontSize: 15, flex: 1 },
+  seg: { flexDirection: "row", backgroundColor: C.panel2, borderRadius: 10, padding: 3 },
+  segB: { paddingHorizontal: 11, height: 30, borderRadius: 8, justifyContent: "center" },
+  segOn: { backgroundColor: C.panel3 },
+  segT: { color: C.muted, fontWeight: "600", fontSize: 13 },
   heading: { color: C.text, fontSize: 22, fontWeight: "800", marginTop: 8, marginBottom: -2, marginHorizontal: 2 },
 });

@@ -564,6 +564,147 @@ class VTimeline {
   destroy() { this.ro.disconnect(); }
 }
 
+/** The browser only gives the microphone to HTTPS pages: offer Sentinel's HTTPS port (self-signed certificate). */
+function needHttps() {
+  const port = S.config.https_port;
+  const url = port ? `https://${location.hostname}:${port}${location.pathname}${location.hash}` : null;
+  modal("Talking needs a secure page", h("div", {},
+    h("p", { style: { margin: "0 0 12px" } }, "Browsers only let a page use the microphone over HTTPS, and this page is plain HTTP."),
+    url ? h("p", { class: "muted", style: { margin: "0 0 16px" } }, "Sentinel also runs on HTTPS. Its certificate is self-made, so the first time your browser shows a warning: choose Advanced → Continue (or Proceed). You stay signed in. The phone app's hold-to-talk button works without this.")
+      : h("p", { class: "muted", style: { margin: "0 0 16px" } }, "Turn on Sentinel's HTTPS port (server.https_port in the config) or open Sentinel through an HTTPS reverse proxy."),
+    url && h("div", { class: "actions" }, h("a", { class: "pill primary", href: url }, "Open secure page"))), { width: "520px" });
+}
+
+/** Reolink camera controls: lights, siren, IR, LEDs, image, the camera's own switches. A drawer over the live view. */
+function openControls(stage, camId, onClose) {
+  const C = cam(camId);
+  const body = h("div", { class: "ctl-body" }, h("div", { class: "row", style: { gap: "12px", padding: "30px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Asking the camera…"));
+  const el = h("div", { class: "ctl" },
+    h("div", { class: "ctl-head" }, h("b", {}, "Camera controls"), h("div", { class: "spacer" }),
+      h("button", { class: "icon-btn sm", title: "Refresh", html: icon("backup"), onclick: () => load(true) }),
+      h("button", { class: "icon-btn sm", title: "Close", html: icon("x"), onclick: () => close() })), body);
+  stage.append(el);
+  let st = null, busy = false;
+  const close = () => { el.remove(); clearInterval(poll); onClose?.(); };
+  const set = async (feature, value, label) => {
+    if (busy) return; busy = true; el.classList.add("busy");
+    try { st = await api(`api/cameras/${camId}/reolink`, { json: { feature, value } }); if (feature !== "reboot") render(); if (label) note(label); }
+    catch (e) { errToast(e); render(); }
+    busy = false; el.classList.remove("busy");
+  };
+  const sw = (on, fn) => { const i = h("input", { type: "checkbox" }); i.checked = !!on; i.onchange = () => fn(i.checked); return h("label", { class: "switch" }, i, h("span")); };
+  const seg = (val, opts, fn) => h("div", { class: "seg sm" }, ...opts.map(([v, l]) => h("button", { class: String(v) === String(val) ? "on" : "", onclick: () => String(v) !== String(val) && fn(v) }, l)));
+  const slider = (val, fn) => { const r = h("input", { type: "range", min: 0, max: 100, value: val ?? 50 }); const o = h("span", { class: "mono muted" }, `${val ?? "–"}`);
+    r.oninput = () => (o.textContent = r.value); r.onchange = () => fn(+r.value); return h("div", { class: "ctl-slider" }, r, o); };
+  const row = (ic, label, ctl, sub) => h("div", { class: "ctl-row" }, h("span", { class: "ctl-ic", html: icon(ic, "ic sm") }),
+    h("div", { class: "ctl-l" }, h("span", {}, label), sub && h("small", {}, sub)), ctl);
+  const sec = (t, ...rows) => rows.some(Boolean) ? h("div", { class: "ctl-sec" }, h("h6", {}, t), ...rows) : null;
+  const LBL = { "Black&White": "B&W", Auto: "Auto", Color: "Color", On: "On", Off: "Off", KeepOn: "Always on", KeepOff: "Always off", Always: "Always" };
+
+  function render() {
+    const f = st.features;
+    const fl = f.floodlight, sir = f.siren;
+    const quick = h("div", { class: "ctl-quick" },
+      fl && h("button", { class: "ctl-big" + (fl.on ? " on" : ""), onclick: () => set("floodlight", { on: !fl.on }, fl.on ? "Floodlight off" : "Floodlight on") }, iconEl("bulb"), h("span", {}, fl.on ? "Floodlight on" : "Floodlight")),
+      sir && h("button", { class: "ctl-big warn", onclick: () => set("siren", { action: "play", times: 1 }, "Siren sounded") }, iconEl("siren"), h("span", {}, "Sound siren")),
+      sir && h("button", { class: "ctl-big", title: "Siren on until you stop it", onclick: () => set("siren", { action: "off" }, "Siren stopped") }, iconEl("mute"), h("span", {}, "Stop siren")));
+    body.replaceChildren(
+      (fl || sir) ? quick : null,
+      sec("Lights",
+        fl && row("bulb", "Floodlight", sw(fl.on, (v) => set("floodlight", { on: v }))),
+        fl && fl.brightness != null && row("sun", "Brightness", slider(fl.brightness, (v) => set("floodlight", { brightness: v }))),
+        fl && fl.mode != null && row("clock", "Floodlight mode", h("select", { class: "in sm", onchange: (e) => set("floodlight", { mode: +e.target.value }) },
+          ...Object.entries(fl.modes).map(([k, l]) => h("option", { value: k, selected: +k === fl.mode }, l)))),
+        f.ir && row("ir", "Infrared (night vision)", seg(f.ir.value, f.ir.options.map((o) => [o, o]), (v) => set("ir", v))),
+        f.status_led && row("power", "Status light", seg(f.status_led.value, f.status_led.options.map((o) => [o, LBL[o] || o]), (v) => set("status_led", v)))),
+      sec("Image",
+        f.daynight && row("moon", "Day / night", seg(f.daynight.value, f.daynight.options.map((o) => [o, LBL[o] || o]), (v) => set("daynight", v))),
+        f.hdr && row("hd", "HDR", seg(f.hdr.value, Object.entries(f.hdr.options), (v) => set("hdr", +v))),
+        f.privacy_mask && row("eye", "Privacy mask", sw(f.privacy_mask.on, (v) => set("privacy_mask", v)), "Blacks out the masked areas set in the Reolink app")),
+      sec("Sound",
+        f.volume && row("speaker", "Speaker volume", slider(f.volume.value, (v) => set("volume", v))),
+        f.talk_volume && row("mic", "Talk volume", slider(f.talk_volume.value, (v) => set("talk_volume", v))),
+        f.siren_on_alarm && row("siren", "Siren on alarm", sw(f.siren_on_alarm.on, (v) => set("siren_on_alarm", v)), "The camera sounds its siren on its own detections")),
+      sec("Tracking",
+        f.auto_track && row("joystick", "Auto-tracking", sw(f.auto_track.on, (v) => set("auto_track", v)), "Follows people and vehicles")),
+      sec("The camera's own features",
+        f.push && row("bell", "Reolink app notifications", sw(f.push.on, (v) => set("push", v))),
+        f.recording && row("rec", "Record to SD card / NVR", sw(f.recording.on, (v) => set("recording", v))),
+        f.email && row("share", "Email alerts", sw(f.email.on, (v) => set("email", v))),
+        f.ftp && row("upload", "FTP upload", sw(f.ftp.on, (v) => set("ftp", v)))),
+      sec("Maintenance",
+        row("power", "Restart camera", h("button", { class: "pill sm", onclick: async () => { if (await confirmBox(`Restart ${C.name}? It's offline for about a minute.`, "Restart")) set("reboot", true, "Restarting camera"); } }, "Restart"))),
+      h("p", { class: "muted ctl-foot" }, st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`));
+  }
+  async function load(fresh) {
+    try { st = await api(`api/cameras/${camId}/reolink${fresh ? "?fresh=1" : ""}`); render(); }
+    catch (e) { body.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, String(e.message || e))); }
+  }
+  load(true);
+  const poll = setInterval(() => !busy && document.visibilityState === "visible" && load(false), 15000);
+  return { close };
+}
+
+/** Reolink PTZ presets, patrols, guard position and calibration. */
+function openPresets(camId, anchor) {
+  let st = null;
+  const body = h("div", {}, h("div", { class: "row", style: { gap: "12px", padding: "20px 0" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Loading presets…"));
+  const m = modal("Presets & patrols", body, { width: "560px" });
+  const ptzApi = async (json, label) => {
+    try { st = await api(`api/cameras/${camId}/reolink/ptz`, { json }); render(); if (label) note(label); } catch (e) { errToast(e); }
+  };
+  const nameIn = h("input", { class: "in", placeholder: "Name for this position, e.g. Gate", maxlength: 31 });
+  function render() {
+    const p = st.features.ptz || {};
+    const presets = p.presets || [];
+    body.replaceChildren(
+      h("div", { class: "field" }, h("label", {}, "Save where the camera is pointing now"),
+        h("div", { class: "row", style: { gap: "8px" } }, nameIn,
+          h("button", { class: "pill primary", icon: "plus", onclick: () => { ptzApi({ action: "preset_save", name: nameIn.value.trim() }, "Preset saved"); nameIn.value = ""; } }, "Save"))),
+      h("h6", { class: "pp-h" }, `Presets (${presets.length})`),
+      presets.length ? h("div", { class: "pp-list" }, ...presets.map((pr) => h("div", { class: "pp-row" },
+        h("button", { class: "pp-go", title: "Go there", onclick: () => ptzApi({ action: "preset_goto", id: pr.id }) }, iconEl("pin", "ic sm"), h("span", {}, pr.name)),
+        h("button", { class: "icon-btn sm", title: "Rename", html: icon("edit"), onclick: async () => {
+          const n = await prompt2("Rename preset", pr.name); if (n) ptzApi({ action: "preset_rename", id: pr.id, name: n }, "Renamed"); } }),
+        h("button", { class: "icon-btn sm", title: "Delete", html: icon("trash"), onclick: async () => {
+          if (await confirmBox(`Delete the preset "${pr.name}"?`)) ptzApi({ action: "preset_delete", id: pr.id }, "Preset deleted"); } }))))
+        : h("p", { class: "muted" }, "No presets yet. Point the camera, name the position above and save it."),
+      p.patrols !== undefined && h("h6", { class: "pp-h" }, "Patrols"),
+      p.patrols !== undefined && h("div", { class: "pp-list" },
+        ...(p.patrols.length ? p.patrols : [{ id: 0, name: "Patrol 1", running: false, presets: [] }]).map((pa) => h("div", { class: "pp-row" },
+          h("div", { class: "pp-go", style: { cursor: "default" } }, iconEl("route", "ic sm"), h("span", {}, pa.name, h("small", { class: "muted" }, `  ${pa.presets.length} stop${pa.presets.length === 1 ? "" : "s"}`))),
+          pa.presets.length ? h("button", { class: "pill sm" + (pa.running ? " primary" : ""), onclick: () => ptzApi({ action: pa.running ? "patrol_stop" : "patrol_start", id: pa.id }, pa.running ? "Patrol stopped" : "Patrol started") }, pa.running ? "Stop" : "Start") : null,
+          h("button", { class: "icon-btn sm", title: "Edit route", html: icon("edit"), onclick: () => editPatrol(pa, presets) })))),
+      p.guard && h("h6", { class: "pp-h" }, "Guard position"),
+      p.guard && h("p", { class: "muted", style: { margin: "0 0 8px" } }, "Where the camera returns to after it's been moved or has tracked something."),
+      p.guard && h("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+        h("button", { class: "pill sm", onclick: () => ptzApi({ action: "guard_set" }, "Guard position saved") }, "Set to current view"),
+        p.guard.set && h("button", { class: "pill sm", onclick: () => ptzApi({ action: "guard_goto" }) }, "Go to it"),
+        p.guard.set && h("label", { class: "row", style: { gap: "8px" } }, (() => { const i = h("input", { type: "checkbox" }); i.checked = p.guard.enabled;
+          i.onchange = () => ptzApi({ action: i.checked ? "guard_enable" : "guard_disable" }); return h("label", { class: "switch" }, i, h("span")); })(), "Return automatically after",
+          (() => { const s = h("select", { class: "in sm", onchange: (e) => ptzApi({ action: p.guard.enabled ? "guard_enable" : "guard_disable", timeout: +e.target.value }) },
+            ...[10, 30, 60, 120, 300, 600].map((v) => h("option", { value: v, selected: v === p.guard.timeout }, v < 60 ? `${v}s` : `${v / 60} min`))); return s; })())),
+      p.calibrate && h("div", { style: { marginTop: "18px" } }, h("button", { class: "pill sm", onclick: async () => {
+        if (await confirmBox("Calibrate pan and tilt? The camera sweeps through its whole range, which takes about a minute.", "Calibrate")) ptzApi({ action: "calibrate" }, "Calibrating"); } }, "Calibrate PTZ")));
+  }
+  function editPatrol(pa, presets) {
+    const stops = pa.presets.map((x) => ({ ...x }));
+    const nm = h("input", { class: "in", value: pa.name, maxlength: 31 });
+    const list = h("div", { class: "pp-list" });
+    const draw = () => list.replaceChildren(...stops.map((x, i) => h("div", { class: "pp-row" },
+      h("select", { class: "in sm", style: { flex: 1 }, onchange: (e) => (x.id = +e.target.value) }, ...presets.map((pr) => h("option", { value: pr.id, selected: pr.id === x.id }, pr.name))),
+      h("select", { class: "in sm", title: "Stay for", onchange: (e) => (x.dwell = +e.target.value) }, ...[3, 5, 10, 15, 30, 60].map((d) => h("option", { value: d, selected: d === x.dwell }, `${d}s`))),
+      h("button", { class: "icon-btn sm", html: icon("trash"), onclick: () => { stops.splice(i, 1); draw(); } }))),
+      !presets.length ? h("p", { class: "muted" }, "Save some presets first.") : "");
+    draw();
+    const pm = modal(`Patrol route`, h("div", {}, h("div", { class: "field" }, h("label", {}, "Name"), nm),
+      h("label", { class: "muted", style: { display: "block", margin: "6px 0" } }, "Stops, in order"), list,
+      presets.length ? h("button", { class: "pill sm", icon: "plus", style: { marginTop: "8px" }, onclick: () => { stops.push({ id: presets[0].id, dwell: 10, speed: 32 }); draw(); } }, "Add stop") : null,
+      h("div", { class: "actions", style: { marginTop: "16px" } }, h("button", { class: "pill primary", onclick: () => { pm.close(); ptzApi({ action: "patrol_save", id: pa.id, name: nm.value, presets: stops }, "Patrol saved"); } }, "Save"))), { width: "480px" });
+  }
+  api(`api/cameras/${camId}/reolink?fresh=1`).then((r) => { st = r; render(); }).catch((e) => body.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)));
+}
+
 function CameraView(root, parts, q) {
   const cams = S.config.cameras;
   if (!cams.length) { root.append(h("div", { class: "page" }, h("div", { class: "empty" }, "No cameras yet. ", h("a", { href: "#/settings/cameras", style: { color: "var(--accent)" } }, "Add one →")))); return; }
@@ -597,8 +738,10 @@ function CameraView(root, parts, q) {
   const rateBtn = h("button", { class: "icon-btn mono", hidden: true, style: { fontWeight: 700, fontSize: "14px" }, onclick: () => {
     rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
   const muteBtn = h("button", { class: "icon-btn", title: "Sound", html: icon("mute"), onclick: () => { muted = !muted; live?.setMuted(muted); player.setMuted(muted); muteBtn.innerHTML = icon(muted ? "mute" : "speaker"); } });
-  const talkBtn = C.talk ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), onclick: () => toggleTalk() }) : null;
+  // Inside the phone app over plain HTTP the app shows its own hold-to-talk button instead.
+  const talkBtn = C.talk && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), onclick: () => toggleTalk() }) : null;
   const ptzBtn = C.ptz ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
+  const ctlBtn = C.reolink ? h("button", { class: "icon-btn", title: "Camera controls: lights, siren, IR…", html: icon("bulb"), onclick: () => toggleControls() }) : null;
   const layerBtn = h("button", { class: "icon-btn" + (overlays ? " on" : ""), title: "Detection overlays", html: icon("layers"), onclick: () => {
     overlays = !overlays; S.ui.overlays = overlays; saveUI(); layerBtn.classList.toggle("on", overlays); boxes.set(overlays && mode === "live"); } });
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
@@ -606,7 +749,7 @@ function CameraView(root, parts, q) {
     ["hd", live?.sub ? "Switch to main stream" : "Switch to sub stream", () => { S.ui.subStream = !live?.sub; saveUI(); if (mode === "live") startLive(); }],
     ["expand", "Fullscreen", () => stage.requestFullscreen?.()], ["zone", "Edit zones…", () => openZoneEditor(camId)]]) });
   const bar = h("div", { class: "cv-bar" }, h("div", { class: "nm" }, statusDot, C.name), h("div", { class: "spacer" }), playBtn, rateBtn,
-    h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), layerBtn, muteBtn, talkBtn, ptzBtn, moreBtn,
+    h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), layerBtn, muteBtn, talkBtn, ctlBtn, ptzBtn, moreBtn,
     h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
 
   // ---- PTZ overlay
@@ -638,14 +781,32 @@ function CameraView(root, parts, q) {
     };
     const hold = (dir) => control(h("button", { class: dir[0], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") }), dir[1], dir[2], 0);
     const zoom = (dir) => control(h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") }), 0, 0, dir);
-    const presets = h("select", { title: "Presets", onchange: (e) => { if (e.target.value) send({ action: "preset", preset: e.target.value }); e.target.value = ""; } }, h("option", { value: "" }, "Presets"));
-    api(`api/cameras/${camId}/ptz/presets`).then((ps) => presets.append(...ps.map((p) => h("option", { value: p.id }, p.name)))).catch(() => (presets.hidden = true));
+    const presets = C.reolink
+      ? h("button", { class: "ptz-speed", title: "Presets, patrols and guard position", html: icon("pin", "ic sm"), onclick: () => openPresets(camId, presets) })
+      : h("select", { title: "Presets", onchange: (e) => { if (e.target.value) send({ action: "preset", preset: e.target.value }); e.target.value = ""; } }, h("option", { value: "" }, "Presets"));
+    if (!C.reolink) api(`api/cameras/${camId}/ptz/presets`).then((ps) => presets.append(...ps.map((p) => h("option", { value: p.id }, p.name)))).catch(() => (presets.hidden = true));
     ptzEl = h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, speedBtn, zoom(1), zoom(-1), presets),
       h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" })));
     stage.append(ptzEl);
   }
+  // ---- camera controls drawer (Reolink)
+  let ctlEl = null;
+  function toggleControls() {
+    if (ctlEl) { ctlEl.close(); return; }
+    ctlBtn.classList.add("on");
+    ctlEl = openControls(stage, camId, () => { ctlEl = null; ctlBtn.classList.remove("on"); });
+  }
+  onCleanup(() => ctlEl?.close());
+
   async function toggleTalk() {
     if (live?.talking) { live.stopTalk(); talkBtn.classList.remove("on"); return; }
+    if (!window.isSecureContext) return needHttps();
+    if (!S.talkOk?.[camId]) {
+      const r = await api(`api/cameras/${camId}/talk/check`).catch(() => null);
+      if (r && !r.supported) return modal("Two-way audio", h("div", {}, h("p", { style: { margin: "0 0 12px" } }, r.detail),
+        h("p", { class: "muted", style: { margin: 0 } }, "Sentinel can only talk to cameras that accept audio over RTSP (the ONVIF backchannel). Reolink offers that on doorbells and some newer models; on the others, talk-back only works in the Reolink app. You can still use the siren from the controls (lightbulb) button.")), { width: "520px" });
+      (S.talkOk ||= {})[camId] = true;
+    }
     if (mode !== "live") enterLive();
     try { talkBtn.classList.add("on"); await live.talk(true); note("Talking", "Tap the microphone again to stop"); }
     catch (e) { talkBtn.classList.remove("on"); live?.stopTalk(); errToast(e); }
