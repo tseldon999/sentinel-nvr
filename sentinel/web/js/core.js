@@ -295,6 +295,11 @@ function connectStream() {
   es.onmessage = (m) => {
     const msg = JSON.parse(m.data);
     emit(msg);
+    if (msg.type === "event_package_removed") {
+      const ev = msg.event;
+      toast([h("img", { src: `api/events/${ev.id}/thumb.jpg` }), h("div", {}, h("b", {}, "Package picked up"), h("span", {}, `${camName(ev.camera)} · ${fmtTime(ev.removed_at || now())}`))],
+        () => go(`#/camera/${ev.camera}?t=${Math.floor((ev.removed_at || now()) - 60)}`));
+    }
     if (msg.type === "event_new") {
       const ev = msg.event;
       S.unseen++; updateBell();

@@ -402,6 +402,20 @@ function DetectionPage(body) {
       { k: "nms", l: "Overlap (NMS) threshold", t: "number", step: "0.01" }] },
   ], { extra: (b) => {
     const tr = deep(SETTINGS.sections.tracking);
+    const pk = deep(SETTINGS.sections.packages);
+    b.append(secBlock("Package detection",
+      h("p", {}, "The standard model has no package class, so a second open-vocabulary model (YOLO-World) looks for the words below on cameras that track “package”. It runs on a timer because packages don't move. A custom model with a package class replaces it automatically."),
+      formField({ k: "enabled", l: "Detect packages", t: "bool" }, pk),
+      h("div", { class: "grid2" },
+        formField({ k: "interval", l: "Check every (s)", t: "number", h: "When nothing is moving" }, pk),
+        formField({ k: "motion_interval", l: "Check every (s) during motion", t: "number", h: "Catches a delivery as it happens" }, pk),
+        formField({ k: "min_score", l: "Minimum score", t: "number", step: "0.01" }, pk),
+        formField({ k: "threshold", l: "Score to create an event", t: "number", step: "0.01", h: "Open-vocabulary scores run lower than YOLO's: 0.2–0.35" }, pk),
+        formField({ k: "gone_after", l: "Picked up after unseen for (s)", t: "number" }, pk)),
+      formField({ k: "notify_removed", l: "“Package picked up” events and notifications", t: "bool" }, pk),
+      formField({ k: "prompts", l: "What to look for", t: "list", h: "Changing these needs the model rebuilt: FORCE_PACKAGES=1 /opt/sentinel/tools/get_models.sh" }, pk),
+      formField({ k: "model", l: "Model file", t: "text" }, pk),
+      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("packages", pk) }, "Save package detection"))));
     b.append(secBlock("Tracking", h("div", { class: "grid2" },
       formField({ k: "stationary_after", l: "Stationary after (s)", t: "number", h: "Ends the event for parked cars & delivered packages" }, tr),
       formField({ k: "lost_after", l: "Lost after (s)", t: "number" }, tr), formField({ k: "stationary_lost_after", l: "Stationary lost after (s)", t: "number" }, tr),

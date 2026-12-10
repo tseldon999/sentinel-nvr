@@ -70,8 +70,10 @@ class Track:
 
 
 class Tracker:
-    def __init__(self, tracking_cfg: dict, thresholds: dict[str, float], default_threshold: float):
+    def __init__(self, tracking_cfg: dict, thresholds: dict[str, float], default_threshold: float,
+                 label_lost: dict[str, float] | None = None):
         self.cfg = tracking_cfg
+        self.label_lost = label_lost or {}  # labels checked less often (packages) need longer before "gone"
         self.thresholds = thresholds
         self.default_threshold = default_threshold
         self.tracks: dict[int, Track] = {}
@@ -108,7 +110,7 @@ class Tracker:
 
         newly_confirmed, removed = [], []
         for tid, t in list(self.tracks.items()):
-            lost_after = self.cfg["stationary_lost_after"] if t.stationary else self.cfg["lost_after"]
+            lost_after = self.label_lost.get(t.label) or (self.cfg["stationary_lost_after"] if t.stationary else self.cfg["lost_after"])
             if now - t.last_seen > lost_after:
                 removed.append(self.tracks.pop(tid))
                 continue

@@ -28,7 +28,7 @@ COCO = ["person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "t
 
 class YoloDetector:
     def __init__(self, model_path: str, input_size: int = 640, providers=None, threads: int = 0,
-                 labels: list[str] | None = None, nms: float = 0.45):
+                 labels: list[str] | None = None, nms: float = 0.45, label_map: dict[str, str] | None = None):
         import onnxruntime as ort
 
         so = ort.SessionOptions()
@@ -43,6 +43,10 @@ class YoloDetector:
         self.size = int(shape[2]) if isinstance(shape[2], int) else input_size
         self.nms = nms
         self.labels = labels or self._labels_from_metadata() or COCO
+        if label_map:  # e.g. YOLO-World prompts "cardboard box", "parcel" ... all reported as "package"
+            self.labels = [label_map.get(lbl, lbl) for lbl in self.labels]
+        self._label_idx = np.array([sorted(set(self.labels)).index(lbl) for lbl in self.labels])
+        self._label_names = sorted(set(self.labels))
         self.lock = threading.Lock()
         self.stats = {"inference_ms": 0.0, "count": 0, "providers": self.session.get_providers()}
         log.info("Loaded %s (%dpx, %d classes) on %s", model_path, self.size, len(self.labels),
@@ -94,15 +98,16 @@ class YoloDetector:
         y1 = (boxes[:, 1] - boxes[:, 3] / 2 - py) / scale
         bw, bh = boxes[:, 2] / scale, boxes[:, 3] / scale
         results = []
-        for c in np.unique(cls):
-            m = np.where(cls == c)[0]
+        grp = self._label_idx[np.minimum(cls, len(self._label_idx) - 1)]  # NMS per reported label, not per prompt
+        for c in np.unique(grp):
+            m = np.where(grp == c)[0]
             rects = [[float(x1[i]), float(y1[i]), float(bw[i]), float(bh[i])] for i in m]
             idx = cv2.dnn.NMSBoxes(rects, [float(scores[i]) for i in m], min_score, self.nms)
             for j in np.array(idx).flatten():
                 i = m[j]
                 bx1, by1 = max(0.0, x1[i] / w), max(0.0, y1[i] / h)
                 bx2, by2 = min(1.0, (x1[i] + bw[i]) / w), min(1.0, (y1[i] + bh[i]) / h)
-                label = self.labels[c] if c < len(self.labels) else str(c)
+                label = self._label_names[c]
                 results.append((label, float(scores[i]), (float(bx1), float(by1), float(bx2), float(by2))))
         return results
 

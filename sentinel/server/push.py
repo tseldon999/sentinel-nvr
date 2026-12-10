@@ -55,7 +55,7 @@ class Push:
     def on_event(self, kind: str, ev: dict):
         if not self.cfg.get("enabled", True):
             return
-        if kind == "new" or (kind == "loitering"):
+        if kind in ("new", "loitering", "package_removed"):
             try:
                 self.q.put_nowait((kind, dict(ev)))
             except queue.Full:
@@ -70,6 +70,8 @@ class Push:
         if f.get("zones_only") and not ev.get("zones"):
             return False
         if kind == "loitering" and f.get("loitering") is False:
+            return False
+        if kind == "package_removed" and f.get("package_removed") is False:
             return False
         quiet = f.get("quiet")  # {"from": "22:00", "to": "07:00", "allow": ["person"]}
         if quiet and quiet.get("from") and quiet.get("to"):
@@ -103,9 +105,10 @@ class Push:
         cam = self.app.cfg.cameras.get(ev["camera"])
         cam_name = cam.name if cam else ev["camera"]
         what = (ev.get("sub_label") or ev["label"]).replace("_", " ").title()
-        title = f"{what} loitering" if kind == "loitering" else f"{what} detected"
+        title = (f"{what} loitering" if kind == "loitering" else "Package picked up" if kind == "package_removed"
+                 else f"{what} detected")
         zones = ", ".join(z.replace("_", " ").title() for z in ev.get("zones") or [])
-        body = f"{cam_name}{' · ' + zones if zones else ''} · {time.strftime('%-I:%M %p', time.localtime(ev['start']))}"
+        body = f"{cam_name}{' · ' + zones if zones else ''} · {time.strftime('%-I:%M %p', time.localtime(ev.get('removed_at') or ev['start']))}"
         base = (self.cfg.get("public_url") or "").rstrip("/")
         msgs = []
         for d in devs:

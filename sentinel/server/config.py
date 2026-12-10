@@ -61,6 +61,10 @@ DEFAULTS = {
                  "threshold": 0.62, "nms": 0.45, "labels": None},
     "tracking": {"stationary_after": 15, "lost_after": 3, "stationary_lost_after": 60,
                  "max_event_seconds": 600, "min_hits": 2},
+    "packages": {"enabled": True, "model": "/opt/sentinel/models/packages-world.onnx",
+                 "prompts": ["package", "cardboard box", "parcel", "mailer bag", "shipping envelope"],
+                 "interval": 5, "motion_interval": 2, "min_score": 0.15, "threshold": 0.25,
+                 "gone_after": 45, "notify_removed": True},
     "faces": {"enabled": False,
               "detector_model": "/opt/sentinel/models/face_detection_yunet_2023mar.onnx",
               "recognizer_model": "/opt/sentinel/models/face_recognition_sface_2021dec.onnx",
@@ -149,6 +153,7 @@ class Config:
         self.detector = cfg["detector"]
         self.tracking = cfg["tracking"]
         self.faces = cfg["faces"]
+        self.packages = cfg["packages"]
         self.plates = cfg["plates"]
         self.mqtt = cfg["mqtt"]
         self.go2rtc = cfg["go2rtc"]

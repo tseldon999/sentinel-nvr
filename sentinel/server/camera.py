@@ -273,7 +273,13 @@ class Camera:
         self.frame_time = 0.0
         self.frame_id = 0
         self.proc: subprocess.Popen | None = None
-        self.tracker = Tracker(app.cfg.tracking, cam.thresholds, app.cfg.detector["threshold"])
+        pk = app.cfg.packages
+        thresholds = dict(cam.thresholds)
+        if getattr(app, "package_detector", None):
+            thresholds.setdefault("package", float(pk.get("threshold", 0.25)))  # open-vocabulary scores run lower
+        self.tracker = Tracker(app.cfg.tracking, thresholds, app.cfg.detector["threshold"],
+                               {"package": float(pk.get("gone_after", 45))})
+        self.last_pkg = 0.0
         self.motion = MotionDetector(self.w, self.h, cam.motion_threshold, cam.motion_mask)
         self.motion_active = False
         self.last_motion = 0.0
@@ -400,7 +406,22 @@ class Camera:
                     area = (box[2] - box[0]) * (box[3] - box[1])
                     if area >= self.cfg.min_area and score >= float(self.cfg.thresholds.get(label, 0)) * 0.7:
                         detections.append((label, score, box))
-            if run or not self.detect_enabled:
+            # Packages: a dedicated open-vocabulary model, on a timer (packages don't move, so motion can't gate it)
+            run_pkg = False
+            pkd = getattr(self.app, "package_detector", None)
+            if pkd and self.detect_enabled and "package" in wanted:
+                pk = self.app.cfg.packages
+                every = pk.get("motion_interval", 2) if motion_on else pk.get("interval", 5)
+                if now - self.last_pkg >= every:
+                    run_pkg, self.last_pkg = True, now
+                    try:
+                        for label, score, box in pkd.detect(frame, float(pk.get("min_score", 0.15))):
+                            area = (box[2] - box[0]) * (box[3] - box[1])
+                            if self.cfg.min_area <= area <= 0.35:  # a "package" filling a third of the frame is a wall
+                                detections.append(("package", score, box))
+                    except Exception as e:  # noqa: BLE001
+                        log.exception("[%s] package detection failed: %s", self.id, e)
+            if run or run_pkg or not self.detect_enabled:
                 _, removed = self.tracker.update(detections, self.cfg.zones, now)
                 self._handle_events(frame, now, removed)
                 self._publish_state()
@@ -463,6 +484,11 @@ class Camera:
         for t in removed:
             if t.event_id and not t.event_ended:
                 self._end_event(t, t.last_seen)
+            if (t.label == "package" and t.confirmed and t.event_id and t.last_seen - t.first_seen >= 30
+                    and self.app.cfg.packages.get("notify_removed", True)):
+                ev = self.app.db.event(t.event_id)
+                if ev:  # a package that sat here for a while is gone: someone picked it up
+                    self.app.notify_event("package_removed", {**ev, "removed_at": now})
             self.last_thumb_update.pop(t.id, None)
         self.objects = objs
 

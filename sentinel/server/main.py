@@ -59,6 +59,25 @@ class App:
             log.error("Object detector unavailable (%s). Recording continues without detection.", e)
             self.detector_error = str(e)
 
+        self.package_detector = None
+        pk = cfg.packages
+        main_has_package = bool(self.detector and "package" in self.detector.labels)
+        if pk.get("enabled") and not main_has_package:
+            if os.path.exists(pk["model"]):
+                try:
+                    from .detector import YoloDetector
+                    self.package_detector = YoloDetector(
+                        pk["model"], cfg.detector["input_size"], cfg.detector["providers"], cfg.detector["threads"],
+                        label_map={p: "package" for p in pk.get("prompts") or []} | {"package": "package"})
+                    # anything the open-vocabulary model reports is a package, whatever prompt matched
+                    self.package_detector.labels = ["package"] * len(self.package_detector.labels)
+                    self.package_detector._label_idx = np.zeros(len(self.package_detector.labels), dtype=int)
+                    self.package_detector._label_names = ["package"]
+                except Exception as e:  # noqa: BLE001
+                    log.error("Package detector unavailable: %s", e)
+            else:
+                log.info("Package model not found at %s - run tools/get_models.sh to build it", pk["model"])
+
         self.faces = self.plates = None
         if cfg.faces.get("enabled"):
             try:
@@ -360,7 +379,8 @@ def get_config():
     return {"cameras": cams, "labels": sorted(labels), "pre_capture": a.cfg.storage["pre_capture"],
             "post_capture": a.cfg.storage["post_capture"], "faces": a.faces is not None,
             "plates": a.plates is not None, "mqtt": a.mqtt is not None,
-            "detector": a.detector is not None, "go2rtc": bool(a.go2rtc and a.go2rtc.healthy),
+            "detector": a.detector is not None,
+            "packages": bool(a.package_detector or (a.detector and "package" in a.detector.labels)), "go2rtc": bool(a.go2rtc and a.go2rtc.healthy),
             "ai": {"enabled": a.ai.enabled, "describe": bool(a.ai.task("describe")), "embed": bool(a.ai.task("embed")),
                    "query": bool(a.ai.task("query"))}}
 
@@ -369,6 +389,8 @@ def get_config():
 def get_status():
     a = A()
     det = a.detector.stats if a.detector else {"error": getattr(a, "detector_error", "not loaded")}
+    det = {**det, "packages": (a.package_detector.stats if a.package_detector else
+                               ("built into main model" if a.detector and "package" in a.detector.labels else "off"))}
     return {"uptime": time.time() - a.started, "cameras": [c.info() for c in a.cameras.values()],
             "detector": det, "storage": a.storage_stats,
             "mqtt": {"enabled": a.mqtt is not None, "connected": bool(a.mqtt and a.mqtt.connected)},

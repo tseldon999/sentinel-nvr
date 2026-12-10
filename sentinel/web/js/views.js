@@ -858,6 +858,8 @@ function SystemView(root) {
       h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", marginBottom: "22px" } },
         stat("Storage free", fmtBytes(st.free || 0), `${fmtBytes(st.used || 0)} of ${fmtBytes(st.total || 0)} used`),
         stat("Detector", s.detector?.error ? "Error" : `${(s.detector?.inference_ms || 0).toFixed(0)} ms`, s.detector?.error || (s.detector?.providers || []).join(", ")),
+        stat("Package detector", typeof s.detector?.packages === "object" ? `${(s.detector.packages.inference_ms || 0).toFixed(0)} ms` : title(s.detector?.packages || "off"),
+          typeof s.detector?.packages === "object" ? `${s.detector.packages.count} checks since start` : s.detector?.packages === "off" ? "Build it: /opt/sentinel/tools/get_models.sh" : ""),
         stat("CPU load", `${(sy.load?.[0] || 0).toFixed(2)}`, `${sy.cpus} cores · ${fmtBytes(sy.mem_used || 0)} RAM used`),
         stat("Live server", s.go2rtc?.healthy ? "Running" : s.go2rtc?.available ? "Starting" : "Not installed", "go2rtc: WebRTC, MSE, two-way audio"),
         stat("AI", S.config.ai?.enabled ? `${s.ai?.described || 0} described` : "Off", s.ai?.last_error || "Since last restart"),
