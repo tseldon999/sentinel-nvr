@@ -28,7 +28,7 @@ A self-hosted NVR that runs natively in a Proxmox LXC (no Docker). The web UI is
    ```
    It installs ffmpeg, a Python venv, the YOLO11 and face models, the go2rtc binary and a systemd service.
 4. Open `http://<lxc-ip>:5080` and sign in with the password the installer prints.
-5. Go to **Settings → Cameras → Add camera**. **Reolink quick setup** fills in the URLs from the camera's IP, and **Test** shows a frame from each stream.
+5. Go to **Settings → Cameras → Scan network** to find your cameras and add them with one click, or use **Add camera**. **Reolink quick setup** fills in the URLs from the camera's IP, and **Test** shows a frame from each stream.
 
 **Ports**
 

@@ -190,12 +190,17 @@ function CamerasPage(body, rest) {
       st && h("span", { class: "dot " + (st.status === "online" ? "ok" : "bad") }), iconEl("right", "ic sm")));
   }
   if (!Object.keys(raw).length) list.append(h("div", { class: "muted" }, "No cameras yet."));
-  body.append(secBlock(null, list, h("div", { class: "actions" }, h("button", { class: "pill primary", icon: "plus", onclick: () => go("#/settings/cameras/new") }, "Add camera"))));
+  body.append(secBlock(null, list, h("div", { class: "actions" },
+    h("button", { class: "pill", icon: "search", onclick: openScan }, "Scan network"),
+    h("button", { class: "pill primary", icon: "plus", onclick: () => go("#/settings/cameras/new") }, "Add camera"))));
+  if (!Object.keys(raw).length) setTimeout(openScan, 300);  // first run: offer the scan straight away
 }
 
 function CameraEditor(body, id) {
   const isNew = id === "new";
-  const src = deep(isNew ? { name: "", group: "Default", record_url: "", detect_url: "" } : SETTINGS.cameras[id]);
+  let prefill = null;
+  if (isNew) { try { prefill = JSON.parse(sessionStorage.getItem("prefillCamera") || "null"); } catch {} sessionStorage.removeItem("prefillCamera"); }
+  const src = deep(isNew ? (prefill || { name: "", group: "Default", record_url: "", detect_url: "" }) : SETTINGS.cameras[id]);
   if (Array.isArray(src.objects)) src.objects = { track: src.objects };
   if (typeof src.record === "boolean") src.record = { enabled: src.record };
   src.objects ||= { track: ["person", "car", "truck", "package", "dog", "cat"] };
@@ -291,6 +296,97 @@ function CameraEditor(body, id) {
       } catch (e) { errToast(e); }
     } }, isNew ? "Add camera" : "Save camera")));
 }
+// ============================================================================ network scan
+function openScan() {
+  const user = h("input", { class: "in", value: localStorage.getItem("scanUser") || "admin", autocomplete: "off" });
+  const pass = h("input", { class: "in", type: "password", placeholder: "Camera password, or {CAM_PASSWORD}", value: localStorage.getItem("scanPassRef") || "", autocomplete: "new-password" });
+  const nets = h("input", { class: "in", placeholder: "Automatic (this server's /24). Or e.g. 192.168.1.0/24, 10.0.20.0/24" });
+  const sweep = h("input", { type: "checkbox" }); sweep.checked = true;
+  const out = h("div");
+  const btn = h("button", { class: "pill primary", icon: "search", onclick: run }, "Scan");
+  const m = modal("Scan for cameras", h("div", {},
+    h("p", { class: "muted", style: { margin: "0 0 16px" } }, "Finds cameras with ONVIF discovery and a quick port sweep, then logs in to each to read its model, streams, PTZ and audio. Only devices that look like cameras (RTSP or ONVIF ports) are sent the password."),
+    h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "Username"), user), h("div", { class: "field" }, h("label", {}, "Password"), pass)),
+    h("div", { class: "field" }, h("label", {}, "Networks"), nets),
+    h("label", { class: "row", style: { gap: "10px", marginBottom: "6px" } }, h("label", { class: "switch" }, sweep, h("span")), "Also sweep ports (finds cameras with ONVIF turned off)"),
+    h("div", { class: "actions", style: { marginTop: "10px" } }, btn), out), { width: "980px" });
+
+  async function run() {
+    localStorage.setItem("scanUser", user.value);
+    if (pass.value.startsWith("{")) localStorage.setItem("scanPassRef", pass.value);  // remember placeholders, never real passwords
+    btn.disabled = true;
+    out.replaceChildren(h("div", { class: "row", style: { gap: "14px", padding: "20px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Scanning… usually 5–20 seconds"));
+    let r;
+    try { r = await api("api/discover", { json: { username: user.value, password: pass.value, subnets: nets.value.split(",").map((x) => x.trim()).filter(Boolean), sweep: sweep.checked } }); }
+    catch (e) { btn.disabled = false; out.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)); return; }
+    btn.disabled = false;
+    const fresh = r.cameras.filter((c) => !c.already_added && c.suggested);
+    const taken = new Set(Object.keys(SETTINGS.cameras));
+    const uniq = (id) => { let x = id, n = 2; while (taken.has(x)) x = `${id}_${n++}`; taken.add(x); return x; };
+    fresh.forEach((c) => (c.suggested.id = uniq(c.suggested.id)));
+    const rows = r.cameras.map((c) => scanRow(c, () => m.close()));
+    out.replaceChildren(
+      h("div", { class: "row", style: { margin: "18px 0 8px", flexWrap: "wrap" } },
+        h("b", {}, r.cameras.length ? `Found ${r.cameras.length} camera${r.cameras.length === 1 ? "" : "s"}` : "No cameras found"),
+        h("span", { class: "muted", style: { fontSize: "13px" } }, `${r.seconds}s · ${r.onvif_responses} ONVIF replies · ${r.hosts_swept} hosts with camera ports · ${r.subnets.join(", ") || "no subnet"}`),
+        h("div", { class: "spacer" }),
+        fresh.length > 1 && h("button", { class: "pill primary sm", icon: "plus", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          for (const c of fresh) { if (!c._added) await c._add?.(); }
+          note(`Added ${fresh.length} cameras`); } }, `Add all ${fresh.length} new`)),
+      ...(rows.length ? rows : [h("div", { class: "empty" }, "Nothing answered. Check the cameras are on this network/VLAN, that ONVIF or RTSP is enabled, or enter the subnet above.")]));
+  }
+}
+
+function scanRow(c, close) {
+  const s = c.streams || {}, main = s.main || {}, sub = s.sub || {};
+  const res = (x) => x.width ? `${x.width}×${x.height}${x.fps ? ` · ${x.fps} fps` : ""} · ${(x.codec || "").toUpperCase()}` : null;
+  const thumb = h("div", { style: { width: "150px", aspectRatio: "16/9", borderRadius: "10px", background: "#000", flex: "none", overflow: "hidden", display: "grid", placeItems: "center", color: "var(--muted)", fontSize: "12px" } }, c.suggested ? "…" : "");
+  const isReolink = /reolink/i.test(c.brand || "");
+  const tags = [
+    main.width && h("span", { class: "tag", title: "Main stream" }, `Main ${res(main)}`),
+    sub.width && h("span", { class: "tag", title: "Sub stream" }, `Sub ${res(sub)}`),
+    main.codec === "h265" && h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Recordings play in Safari, or Chrome/Edge with hardware HEVC. Live view works everywhere through go2rtc." }, "H.265"),
+    c.ptz && h("span", { class: "tag l-vehicle" }, c.ptz_presets === false ? "PTZ" : "PTZ + presets"),
+    c.speaker && (isReolink && !c.doorbell
+      ? h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Reolink only offers talk-back in its own app on this model (no RTSP backchannel). Use talk: exec with a tool like neolink." }, "Speaker · app-only talk")
+      : h("span", { class: "tag l-package" }, "Two-way talk")),
+    c.microphone && h("span", { class: "tag" }, "Audio"),
+    c.doorbell && h("span", { class: "tag l-person" }, "Doorbell"),
+    c.via && h("span", { class: "tag" }, c.via),
+    c.already_added && h("span", { class: "tag", style: { color: "var(--good)" } }, "Already added"),
+  ].filter(Boolean);
+  const name = h("input", { class: "in", value: c.suggested?.name || c.model || c.ip, style: { minHeight: "38px", maxWidth: "260px" } });
+  const group = h("input", { class: "in", value: c.suggested?.group || "Default", placeholder: "Group", style: { minHeight: "38px", maxWidth: "130px" } });
+  const addBtn = h("button", { class: "pill primary sm", icon: "plus" }, "Add");
+  const add = async () => {
+    const cfg = { ...c.suggested, name: name.value.trim() || c.suggested.name, group: group.value.trim() || "Default" };
+    addBtn.disabled = true; addBtn.lastChild.textContent = "Adding…";
+    try {
+      await api(`api/settings/cameras/${cfg.id}`, { method: "PUT", json: cfg });
+      c._added = true; addBtn.lastChild.textContent = "Added"; addBtn.classList.remove("primary");
+      SETTINGS = await api("api/settings"); S.config = await api("api/config");
+    } catch (e) { addBtn.disabled = false; addBtn.lastChild.textContent = "Add"; errToast(e); }
+  };
+  c._add = add;
+  addBtn.onclick = add;
+  if (c.suggested) {  // live check + thumbnail from the sub stream
+    api("api/test-stream", { json: { url: c.suggested.detect_url } }).then((t) => {
+      if (t.ok && t.snapshot) thumb.replaceChildren(h("img", { src: `data:image/jpeg;base64,${t.snapshot}`, style: { width: "100%", height: "100%", objectFit: "cover" } }));
+      else thumb.textContent = "No picture";
+    }).catch(() => (thumb.textContent = "No picture"));
+  }
+  return h("div", { class: "list-row", style: { alignItems: "flex-start" } }, thumb,
+    h("div", { style: { flex: 1, minWidth: 0 } },
+      h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, h("b", { style: { fontSize: "15.5px" } }, [c.brand, c.model].filter(Boolean).join(" ")),
+        h("span", { class: "muted mono", style: { fontSize: "13px" } }, c.ip), c.firmware && h("span", { class: "muted", style: { fontSize: "12.5px" } }, `fw ${c.firmware}`)),
+      h("div", { class: "row", style: { flexWrap: "wrap", gap: "6px", margin: "8px 0" } }, ...tags),
+      c.error ? h("div", { style: { color: "var(--bad)", fontSize: "13.5px" } }, c.error) : !c.suggested ? h("div", { class: "muted", style: { fontSize: "13.5px" } }, "Found, but its streams couldn't be read. Add it by hand with Add camera.") : null,
+      c.warning && h("div", { class: "muted", style: { fontSize: "12.5px" } }, c.warning),
+      c.suggested && !c.already_added && h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", marginTop: "6px" } }, name, group, addBtn,
+        h("button", { class: "pill sm", onclick: () => { sessionStorage.setItem("prefillCamera", JSON.stringify({ ...c.suggested, name: name.value, group: group.value })); close(); go("#/settings/cameras/new"); } }, "Customize…"))));
+}
+
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
 
 // ============================================================================ system sections

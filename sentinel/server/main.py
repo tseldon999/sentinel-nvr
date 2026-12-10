@@ -1064,6 +1064,28 @@ async def test_stream(request: Request):
     return await asyncio.to_thread(run)
 
 
+@api.post("/api/discover")
+async def discover_cameras(request: Request):
+    """Scan the LAN for cameras: {"username", "password", "subnets": ["192.168.1.0/24"], "sweep": true}"""
+    from urllib.parse import urlsplit
+    from .config import _expand_env
+    from .discovery import discover
+    b = await request.json()
+    known = set()
+    for c in A().cfg.cameras.values():
+        for u in (c.record_url, c.detect_url):
+            try:
+                known.add(urlsplit(_expand_env(u or "")).hostname)
+            except ValueError:
+                pass
+    subnets = [s.strip() for s in (b.get("subnets") or []) if s.strip()] or None
+    try:
+        return await asyncio.to_thread(discover, str(b.get("username") or "admin"), str(b.get("password") or ""),
+                                       subnets, bool(b.get("sweep", True)), known, b.get("ports"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @api.post("/api/system/restart")
 def system_restart():
     A().restart()
