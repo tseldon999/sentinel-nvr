@@ -191,9 +191,10 @@ function CamerasPage(body, rest) {
   }
   if (!Object.keys(raw).length) list.append(h("div", { class: "muted" }, "No cameras yet."));
   body.append(secBlock(null, list, h("div", { class: "actions" },
-    h("button", { class: "pill", icon: "search", onclick: openScan }, "Scan network"),
+    h("button", { class: "pill", icon: "search", onclick: () => openScan() }, "Scan network"),
+    h("button", { class: "pill", icon: "grid", onclick: () => openScan("nvr") }, "Import from NVR"),
     h("button", { class: "pill primary", icon: "plus", onclick: () => go("#/settings/cameras/new") }, "Add camera"))));
-  if (!Object.keys(raw).length) setTimeout(openScan, 300);  // first run: offer the scan straight away
+  if (!Object.keys(raw).length) setTimeout(() => openScan(), 300);  // first run: offer the scan straight away
 }
 
 function CameraEditor(body, id) {
@@ -297,44 +298,74 @@ function CameraEditor(body, id) {
     } }, isNew ? "Add camera" : "Save camera")));
 }
 // ============================================================================ network scan
-function openScan() {
+function openScan(mode = "scan") {
   const user = h("input", { class: "in", value: localStorage.getItem("scanUser") || "admin", autocomplete: "off" });
-  const pass = h("input", { class: "in", type: "password", placeholder: "Camera password, or {CAM_PASSWORD}", value: localStorage.getItem("scanPassRef") || "", autocomplete: "new-password" });
+  const pass = h("input", { class: "in", type: "password", placeholder: "Password, or {CAM_PASSWORD}", value: localStorage.getItem("scanPassRef") || "", autocomplete: "new-password" });
   const nets = h("input", { class: "in", placeholder: "Automatic (this server's /24). Or e.g. 192.168.1.0/24, 10.0.20.0/24" });
+  const host = h("input", { class: "in", placeholder: "e.g. 192.168.1.20 (add :port if HTTP isn't on 80)", value: localStorage.getItem("nvrHost") || "", autocomplete: "off" });
   const sweep = h("input", { type: "checkbox" }); sweep.checked = true;
   const out = h("div");
-  const btn = h("button", { class: "pill primary", icon: "search", onclick: run }, "Scan");
-  const m = modal("Scan for cameras", h("div", {},
-    h("p", { class: "muted", style: { margin: "0 0 16px" } }, "Finds cameras with ONVIF discovery and a quick port sweep, then logs in to each to read its model, streams, PTZ and audio. Only devices that look like cameras (RTSP or ONVIF ports) are sent the password."),
+  const btn = h("button", { class: "pill primary", icon: "search", onclick: run });
+  const intro = h("p", { class: "muted", style: { margin: "0 0 16px" } });
+  const scanFields = h("div", {}, h("div", { class: "field" }, h("label", {}, "Networks"), nets),
+    h("label", { class: "row", style: { gap: "10px", marginBottom: "6px" } }, h("label", { class: "switch" }, sweep, h("span")), "Also sweep ports (finds cameras with ONVIF turned off)"));
+  const nvrFields = h("div", { class: "field" }, h("label", {}, "NVR or Home Hub address"), host);
+  const segBtns = {};
+  const setMode = (m) => {
+    mode = m;
+    Object.entries(segBtns).forEach(([k, b]) => b.classList.toggle("on", k === m));
+    scanFields.style.display = m === "scan" ? "" : "none";
+    nvrFields.style.display = m === "nvr" ? "" : "none";
+    intro.textContent = m === "scan"
+      ? "Finds cameras with ONVIF discovery and a quick port sweep, then logs in to each to read its model, streams, PTZ and audio. Only devices that look like cameras (RTSP or ONVIF ports) are sent the password. Reolink NVRs found here are listed channel by channel."
+      : "Logs in to a Reolink NVR or Home Hub and lists every camera connected to it, with its streams and PTZ. Sentinel records from the NVR's RTSP streams, so the cameras can stay on the NVR's own PoE network. Use the NVR's login.";
+    btn.lastChild.textContent = m === "scan" ? "Scan" : "Get cameras";
+    out.replaceChildren();
+  };
+  const seg = h("div", { class: "seg", style: { marginBottom: "16px", maxWidth: "460px" } },
+    ...[["scan", "Scan network"], ["nvr", "Reolink NVR / Home Hub"]].map(([k, l]) => (segBtns[k] = h("button", { onclick: () => setMode(k) }, l))));
+  btn.append(h("span", {}, ""));
+  const m = modal(mode === "nvr" ? "Import from NVR" : "Scan for cameras", h("div", {}, seg, intro,
+    nvrFields,
     h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "Username"), user), h("div", { class: "field" }, h("label", {}, "Password"), pass)),
-    h("div", { class: "field" }, h("label", {}, "Networks"), nets),
-    h("label", { class: "row", style: { gap: "10px", marginBottom: "6px" } }, h("label", { class: "switch" }, sweep, h("span")), "Also sweep ports (finds cameras with ONVIF turned off)"),
+    scanFields,
     h("div", { class: "actions", style: { marginTop: "10px" } }, btn), out), { width: "980px" });
+  setMode(mode);
 
   async function run() {
     localStorage.setItem("scanUser", user.value);
     if (pass.value.startsWith("{")) localStorage.setItem("scanPassRef", pass.value);  // remember placeholders, never real passwords
+    const nvr = mode === "nvr";
+    if (nvr && !host.value.trim()) { host.focus(); return; }
+    if (nvr) localStorage.setItem("nvrHost", host.value.trim());
     btn.disabled = true;
-    out.replaceChildren(h("div", { class: "row", style: { gap: "14px", padding: "20px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Scanning… usually 5–20 seconds"));
+    out.replaceChildren(h("div", { class: "row", style: { gap: "14px", padding: "20px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }),
+      nvr ? "Reading cameras from the NVR…" : "Scanning… usually 5–20 seconds"));
     let r;
-    try { r = await api("api/discover", { json: { username: user.value, password: pass.value, subnets: nets.value.split(",").map((x) => x.trim()).filter(Boolean), sweep: sweep.checked } }); }
-    catch (e) { btn.disabled = false; out.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)); return; }
+    try {
+      r = nvr ? await api("api/discover/nvr", { json: { host: host.value.trim(), username: user.value, password: pass.value } })
+        : await api("api/discover", { json: { username: user.value, password: pass.value, subnets: nets.value.split(",").map((x) => x.trim()).filter(Boolean), sweep: sweep.checked } });
+    } catch (e) { btn.disabled = false; out.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)); return; }
     btn.disabled = false;
     const fresh = r.cameras.filter((c) => !c.already_added && c.suggested);
     const taken = new Set(Object.keys(SETTINGS.cameras));
     const uniq = (id) => { let x = id, n = 2; while (taken.has(x)) x = `${id}_${n++}`; taken.add(x); return x; };
     fresh.forEach((c) => (c.suggested.id = uniq(c.suggested.id)));
     const rows = r.cameras.map((c) => scanRow(c, () => m.close()));
+    const summary = nvr
+      ? [r.nvr?.nvr_kind && `Reolink ${r.nvr.nvr_kind}`, r.nvr?.model, r.nvr?.name !== r.nvr?.model && r.nvr?.name, r.nvr?.firmware && `fw ${r.nvr.firmware}`, `${r.seconds}s`].filter(Boolean).join(" · ")
+      : `${r.seconds}s · ${r.onvif_responses} ONVIF replies · ${r.hosts_swept} hosts with camera ports · ${r.subnets.join(", ") || "no subnet"}`;
     out.replaceChildren(
       h("div", { class: "row", style: { margin: "18px 0 8px", flexWrap: "wrap" } },
         h("b", {}, r.cameras.length ? `Found ${r.cameras.length} camera${r.cameras.length === 1 ? "" : "s"}` : "No cameras found"),
-        h("span", { class: "muted", style: { fontSize: "13px" } }, `${r.seconds}s · ${r.onvif_responses} ONVIF replies · ${r.hosts_swept} hosts with camera ports · ${r.subnets.join(", ") || "no subnet"}`),
+        h("span", { class: "muted", style: { fontSize: "13px" } }, summary),
         h("div", { class: "spacer" }),
         fresh.length > 1 && h("button", { class: "pill primary sm", icon: "plus", onclick: async (e) => {
           e.currentTarget.disabled = true;
           for (const c of fresh) { if (!c._added) await c._add?.(); }
           note(`Added ${fresh.length} cameras`); } }, `Add all ${fresh.length} new`)),
-      ...(rows.length ? rows : [h("div", { class: "empty" }, "Nothing answered. Check the cameras are on this network/VLAN, that ONVIF or RTSP is enabled, or enter the subnet above.")]));
+      nvr && r.nvr?.warning ? h("div", { class: "test-result", style: { color: "var(--warn)", marginBottom: "8px" } }, r.nvr.warning) : false,
+      ...(rows.length ? rows : [h("div", { class: "empty" }, nvr ? "The NVR didn't report any cameras." : "Nothing answered. Check the cameras are on this network/VLAN, that ONVIF or RTSP is enabled, or enter the subnet above.")]));
   }
 }
 
@@ -348,11 +379,13 @@ function scanRow(c, close) {
     sub.width && h("span", { class: "tag", title: "Sub stream" }, `Sub ${res(sub)}`),
     main.codec === "h265" && h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Recordings play in Safari, or Chrome/Edge with hardware HEVC. Live view works everywhere through go2rtc." }, "H.265"),
     c.ptz && h("span", { class: "tag l-vehicle" }, c.ptz_presets === false ? "PTZ" : "PTZ + presets"),
-    c.speaker && (isReolink && !c.doorbell
+    c.speaker && c.nvr ? h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Talk-back doesn't pass through the NVR. Add the camera by its own IP for two-way talk." }, "Speaker · not via NVR")
+    : c.speaker && (isReolink && !c.doorbell
       ? h("span", { class: "tag", style: { color: "var(--warn)" }, title: "Reolink only offers talk-back in its own app on this model (no RTSP backchannel). Use talk: exec with a tool like neolink." }, "Speaker · app-only talk")
       : h("span", { class: "tag l-package" }, "Two-way talk")),
     c.microphone && h("span", { class: "tag" }, "Audio"),
     c.doorbell && h("span", { class: "tag l-person" }, "Doorbell"),
+    c.online === false && h("span", { class: "tag", style: { color: "var(--bad)" } }, "Offline"),
     c.via && h("span", { class: "tag" }, c.via),
     c.already_added && h("span", { class: "tag", style: { color: "var(--good)" } }, "Already added"),
   ].filter(Boolean);
@@ -378,10 +411,10 @@ function scanRow(c, close) {
   }
   return h("div", { class: "list-row", style: { alignItems: "flex-start" } }, thumb,
     h("div", { style: { flex: 1, minWidth: 0 } },
-      h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, h("b", { style: { fontSize: "15.5px" } }, [c.brand, c.model].filter(Boolean).join(" ")),
-        h("span", { class: "muted mono", style: { fontSize: "13px" } }, c.ip), c.firmware && h("span", { class: "muted", style: { fontSize: "12.5px" } }, `fw ${c.firmware}`)),
+      h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, h("b", { style: { fontSize: "15.5px" } }, c.nvr ? `${c.name} · ${c.model}` : [c.brand, c.model].filter(Boolean).join(" ")),
+        h("span", { class: "muted mono", style: { fontSize: "13px" } }, c.nvr ? `${c.ip} · channel ${c.channel + 1}` : c.ip), c.firmware && h("span", { class: "muted", style: { fontSize: "12.5px" } }, `fw ${c.firmware}`)),
       h("div", { class: "row", style: { flexWrap: "wrap", gap: "6px", margin: "8px 0" } }, ...tags),
-      c.error ? h("div", { style: { color: "var(--bad)", fontSize: "13.5px" } }, c.error) : !c.suggested ? h("div", { class: "muted", style: { fontSize: "13.5px" } }, "Found, but its streams couldn't be read. Add it by hand with Add camera.") : null,
+      c.error ? h("div", { style: { color: "var(--bad)", fontSize: "13.5px" } }, c.error) : !c.suggested && c.online === false ? null : !c.suggested ? h("div", { class: "muted", style: { fontSize: "13.5px" } }, "Found, but its streams couldn't be read. Add it by hand with Add camera.") : null,
       c.warning && h("div", { class: "muted", style: { fontSize: "12.5px" } }, c.warning),
       c.suggested && !c.already_added && h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", marginTop: "6px" } }, name, group, addBtn,
         h("button", { class: "pill sm", onclick: () => { sessionStorage.setItem("prefillCamera", JSON.stringify({ ...c.suggested, name: name.value, group: group.value })); close(); go("#/settings/cameras/new"); } }, "Customize…"))));

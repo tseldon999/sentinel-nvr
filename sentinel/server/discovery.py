@@ -144,55 +144,129 @@ def _with_creds(url: str, user: str, pw: str) -> str:
     return urlunsplit(p._replace(netloc=f"{enc(user)}:{enc(pw)}@{host}"))
 
 
-def probe_reolink(ip: str, user: str, pw: str, port: int = 80, https: bool = False) -> dict | None:
+def _reolink_session(ip: str, user: str, pw: str, port: int = 80, https: bool = False):
+    """Log in to a Reolink camera/NVR. Returns (cmd, logout) or an error dict / None (not a Reolink)."""
     base = f"{'https' if https else 'http'}://{ip}:{port}/cgi-bin/api.cgi"
-    c = httpx.Client(timeout=4, verify=False)
+    c = httpx.Client(timeout=6, verify=False)
     try:
         r = c.post(f"{base}?cmd=Login", json=[{"cmd": "Login", "param": {"User": {"Version": "0", "userName": user, "password": pw}}}])
         data = r.json()[0]
     except Exception:  # noqa: BLE001 - not a Reolink
+        c.close()
         return None
     if data.get("code") != 0:
+        c.close()
         err = (data.get("error") or {}).get("detail", "login failed")
         return {"brand": "Reolink", "error": f"Reolink login failed: {err}", "auth_failed": True}
     tok = data["value"]["Token"]["name"]
 
-    def cmd(name, param):
+    def cmd(name, param=None):
         try:
-            v = c.post(f"{base}?cmd={name}&token={tok}", json=[{"cmd": name, "param": param}]).json()[0]
+            v = c.post(f"{base}?cmd={name}&token={tok}", json=[{"cmd": name, "action": 0, "param": param or {}}]).json()[0]
             return v.get("value", {}) if v.get("code") == 0 else {}
         except Exception:  # noqa: BLE001
             return {}
 
-    dev = cmd("GetDevInfo", {}).get("DevInfo", {})
-    enc = cmd("GetEnc", {"channel": 0}).get("Enc", {})
-    ab = cmd("GetAbility", {"User": {"userName": user}}).get("Ability", {})
-    try:
-        c.post(f"{base}?cmd=Logout&token={tok}", json=[{"cmd": "Logout", "param": {}}])
-    except Exception:  # noqa: BLE001
-        pass
-    chn = (ab.get("abilityChn") or [{}])[0]
-    ver = lambda d, k: int(((d or {}).get(k) or {}).get("ver", 0) or 0)
-    model = dev.get("model") or ""
-    doorbell = "doorbell" in model.lower() or ver(chn, "supportDoorbell") > 0
+    def logout():
+        try:
+            c.post(f"{base}?cmd=Logout&token={tok}", json=[{"cmd": "Logout", "param": {}}])
+        except Exception:  # noqa: BLE001
+            pass
+        c.close()
+    return cmd, logout
 
-    def stream(s):
-        s = s or {}
-        w, _, h = str(s.get("size", "")).partition("*")
-        return {"codec": (s.get("vType") or "h264").lower(), "width": int(w or 0), "height": int(h or 0),
-                "fps": s.get("frameRate")}
-    main, sub = stream(enc.get("mainStream")), stream(enc.get("subStream"))
+
+_ver = lambda d, k: int(((d or {}).get(k) or {}).get("ver", 0) or 0)
+
+
+def _reolink_stream(s):
+    s = s or {}
+    w, _, h = str(s.get("size", "")).partition("*")
+    return {"codec": (s.get("vType") or "h264").lower(), "width": int(w or 0), "height": int(h or 0), "fps": s.get("frameRate")}
+
+
+def _reolink_caps(model: str, ab: dict, chn: dict, enc: dict, nvr: bool) -> dict:
+    doorbell = "doorbell" in (model or "").lower() or _ver(chn, "supportDoorbell") > 0
     return {
-        "brand": "Reolink", "model": model, "name": dev.get("name") or model, "firmware": dev.get("firmVer"),
-        "serial": dev.get("serial"), "via": "Reolink API",
-        "streams": {"main": main, "sub": sub},
-        "ptz": ver(chn, "ptzCtrl") > 0 or ver(chn, "ptzType") > 0,
-        "ptz_presets": ver(chn, "ptzPreset") > 0,
-        "speaker": ver(ab, "talk") > 0 or ver(chn, "supportAudioTalk") > 0 or doorbell,
-        "microphone": ver(chn, "audio") > 0 or ver(ab, "audio") > 0 or doorbell,
+        "streams": {"main": _reolink_stream(enc.get("mainStream")), "sub": _reolink_stream(enc.get("subStream"))},
+        "ptz": _ver(chn, "ptzCtrl") > 0 or _ver(chn, "ptzType") > 0,
+        "ptz_presets": _ver(chn, "ptzPreset") > 0,
+        # A camera behind an NVR never gets talk-back over RTSP; only the NVR's own app can do it.
+        "speaker": (not nvr and _ver(ab, "talk") > 0) or _ver(chn, "supportAudioTalk") > 0 or doorbell,
+        "microphone": _ver(chn, "audio") > 0 or (not nvr and _ver(ab, "audio") > 0) or doorbell,
         "doorbell": doorbell,
-        "record_path": "Preview_01_main", "detect_path": "Preview_01_sub", "http_port": port,
     }
+
+
+def probe_reolink(ip: str, user: str, pw: str, port: int = 80, https: bool = False) -> dict | None:
+    """A Reolink camera, or an NVR / Home Hub with all of its channels (result["channels"])."""
+    sess = _reolink_session(ip, user, pw, port, https)
+    if not isinstance(sess, tuple):
+        return sess
+    cmd, logout = sess
+    try:
+        dev = cmd("GetDevInfo").get("DevInfo", {})
+        ab = cmd("GetAbility", {"User": {"userName": user}}).get("Ability", {})
+        net = cmd("GetNetPort").get("NetPort", {})
+        model = dev.get("model") or ""
+        kind = str(dev.get("exactType") or dev.get("type") or "").upper()
+        nchan = int(dev.get("channelNum") or 1)
+        nvr = "NVR" in kind or "HUB" in kind or nchan > 1
+        rtsp_port = int(net.get("rtspPort") or 554)
+        rtsp_off = net.get("rtspEnable") == 0
+        out = {"brand": "Reolink", "model": model, "name": dev.get("name") or model, "firmware": dev.get("firmVer"),
+               "serial": dev.get("serial"), "http_port": port, "https": https, "rtsp_port": rtsp_port}
+        if rtsp_off:
+            out["warning"] = ("RTSP is turned off on this device. Turn it on in the Reolink app or web page: "
+                              "Settings → Network → Advanced → Server settings (Port settings) → RTSP.")
+        chn_ab = ab.get("abilityChn") or [{}]
+        if not nvr:
+            enc = cmd("GetEnc", {"channel": 0}).get("Enc", {})
+            out.update(via="Reolink API", channel=0, **_reolink_caps(model, ab, chn_ab[0], enc, False))
+            return out
+        # ---- NVR / Home Hub: one entry per channel
+        status = {int(c.get("channel", i)): c for i, c in enumerate(cmd("GetChannelstatus").get("status") or [])}
+        chans = []
+        for ch in range(nchan):
+            st = status.get(ch)
+            if status and st is None:
+                continue
+            online = bool((st or {}).get("online", 1))
+            cmodel = (st or {}).get("typeInfo") or ""
+            if not online and not cmodel and not (st or {}).get("name"):
+                continue  # empty slot
+            enc = cmd("GetEnc", {"channel": ch}).get("Enc", {}) if online else {}
+            info = {"channel": ch, "online": online, "model": cmodel or f"Channel {ch + 1}",
+                    "name": (st or {}).get("name") or f"Channel {ch + 1}",
+                    **_reolink_caps(cmodel, ab, chn_ab[ch] if ch < len(chn_ab) else {}, enc, True)}
+            if not online:
+                info["warning"] = "This channel is offline on the NVR."
+            elif info["doorbell"] or info["speaker"]:
+                info["warning"] = ("Two-way talk doesn't pass through the NVR. Add this camera by its own IP "
+                                   "(Scan network) if you want to talk through it.")
+            chans.append(info)
+        out.update(nvr=True, nvr_kind="Home Hub" if "HUB" in kind else "NVR", channels=chans,
+                   via=f"Reolink {'Home Hub' if 'HUB' in kind else 'NVR'}")
+        return out
+    finally:
+        logout()
+
+
+def expand_nvr(r: dict) -> list[dict]:
+    """One discovery row per NVR channel, each looking like a standalone camera."""
+    if not r.get("nvr"):
+        return [r]
+    rows = []
+    for c in r.get("channels") or []:
+        row = {k: v for k, v in r.items() if k not in ("channels", "name", "model", "warning")}
+        row.update(c)
+        row["nvr_name"] = r.get("name") or r.get("model")
+        row["nvr_model"] = r.get("model")
+        row["via"] = f"{r.get('via', 'Reolink NVR')} · ch {c['channel'] + 1}"
+        if r.get("warning"):
+            row["warning"] = r["warning"] + (" " + c["warning"] if c.get("warning") else "")
+        rows.append(row)
+    return rows or [{**r, "error": "The NVR reported no cameras."}]
 
 
 def probe_onvif(ip: str, user: str, pw: str, xaddr: str | None = None, port: int = 80) -> dict | None:
@@ -282,17 +356,26 @@ def probe_host(ip: str, ports: list[int], user: str, pw: str, onvif_xaddrs: list
 def suggest(cam: dict, user: str, pw: str) -> dict | None:
     """Turn a probed device into a camera config Sentinel can save as-is."""
     ip = cam["ip"]
+    if not cam.get("online", True):
+        return None
     s = cam.get("streams") or {}
     brand = (cam.get("brand") or "").lower()
     if "reolink" in brand:
         u = quote(user, safe="") if not user.startswith("{") else user
         p = quote(pw, safe="") if not pw.startswith("{") else pw
-        rec = f"rtsp://{u}:{p}@{ip}:554/{cam.get('record_path', 'Preview_01_main')}"
-        det = f"rtsp://{u}:{p}@{ip}:554/{cam.get('detect_path', 'Preview_01_sub')}"
+        ch = int(cam.get("channel") or 0)
+        rp = int(cam.get("rtsp_port") or 554)
+        rec = f"rtsp://{u}:{p}@{ip}:{rp}/Preview_{ch + 1:02d}_main"
+        det = f"rtsp://{u}:{p}@{ip}:{rp}/Preview_{ch + 1:02d}_sub"
         port = cam.get("http_port", 80)
-        snap = f"http://{ip}{'' if port == 80 else f':{port}'}/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=sentinel&user={user}&password={pw}"
-        ptz = {"type": "reolink", "host": ip, "port": port} if cam.get("ptz") else {"type": "none"}
-        talk = "rtsp" if cam.get("doorbell") else "off"   # only Reolink doorbells expose RTSP talk-back
+        scheme = "https" if cam.get("https") else "http"
+        hostport = ip if (port == 80 and scheme == "http") or (port == 443 and scheme == "https") else f"{ip}:{port}"
+        snap = f"{scheme}://{hostport}/cgi-bin/api.cgi?cmd=Snap&channel={ch}&rs=sentinel&user={user}&password={pw}"
+        ptz = {"type": "reolink", "host": ip, "port": port, "channel": ch} if cam.get("ptz") else {"type": "none"}
+        if cam.get("ptz") and cam.get("https"):
+            ptz["https"] = True
+        # Only Reolink doorbells expose RTSP talk-back, and never through an NVR.
+        talk = "rtsp" if cam.get("doorbell") and not cam.get("nvr") else "off"
     elif s.get("main", {}).get("uri"):
         rec = _with_creds(s["main"]["uri"], user, pw)
         det = _with_creds(s["sub"]["uri"], user, pw)
@@ -310,10 +393,64 @@ def suggest(cam: dict, user: str, pw: str) -> dict | None:
         cfg["detect"]["width"], cfg["detect"]["height"] = int(round(sub["width"] * h / sub["height"] / 2) * 2), h
     if snap:
         cfg["snapshot_url"] = snap
-    return {"id": slugify(name) or f"cam_{ip.replace('.', '_')}", **cfg}
+    if cam.get("nvr") and cam.get("nvr_name"):
+        cfg["group"] = cam["nvr_name"]
+    fallback = f"cam_{ip.replace('.', '_')}" + (f"_ch{cam['channel'] + 1}" if cam.get("nvr") else "")
+    return {"id": slugify(name) or fallback, **cfg}
 
 
 # ============================================================================ entry point
+def _is_added(r: dict, known: set[str]) -> bool:
+    if r.get("nvr"):
+        n = int(r.get("channel") or 0) + 1
+        return any(k in known for k in (f"{r['ip']}/Preview_{n:02d}_main", f"{r['ip']}/Preview_{n:02d}_sub",
+                                         f"{r['ip']}/h264Preview_{n:02d}_main", f"{r['ip']}/h264Preview_{n:02d}_sub"))
+    return r["ip"] in known
+
+
+def finish(results: list[dict], username: str, password: str, known_hosts: set[str] | None) -> list[dict]:
+    cams = []
+    for res in results:
+        if not res.get("is_camera", True):
+            continue
+        for r in expand_nvr(res):
+            r["already_added"] = _is_added(r, known_hosts or set())
+            r["suggested"] = suggest(r, username or "", password or "")  # keep {PLACEHOLDERS} in saved URLs
+            cams.append(r)
+    cams.sort(key=lambda c: (tuple(int(x) for x in c["ip"].split(".")), c.get("channel") or 0))
+    return cams
+
+
+def import_nvr(host: str, username: str = "admin", password: str = "", port: int | None = None,
+               https: bool | None = None, known_hosts: set[str] | None = None) -> dict:
+    """Read every camera from a Reolink NVR / Home Hub at a known address."""
+    t0 = time.time()
+    user, pw = _expand_env(username or ""), _expand_env(password or "")
+    host = host.strip()
+    if "://" in host:
+        u = urlsplit(host)
+        https = u.scheme == "https" if https is None else https
+        host, port = u.hostname or "", port or u.port
+    elif host.count(":") == 1:
+        host, _, p = host.partition(":")
+        port = port or int(p)
+    if not host:
+        raise ValueError("Enter the NVR's IP address or hostname")
+    tries = [(port, bool(https))] if port else ([(443, True)] if https else [(80, False), (443, True)])
+    info = None
+    for p, tls in tries:
+        info = probe_reolink(host, user, pw, p, tls)
+        if info:
+            break
+    if not info:
+        raise ValueError(f"No Reolink device answered at {host}. Check the address, and that HTTP or HTTPS is on "
+                         "(Settings → Network → Advanced → Server settings).")
+    if info.get("auth_failed"):
+        raise ValueError(info["error"])
+    info["ip"] = host
+    cams = finish([info], username, password, known_hosts)
+    return {"cameras": cams, "nvr": {k: info.get(k) for k in ("model", "name", "firmware", "nvr_kind", "warning")},
+            "seconds": round(time.time() - t0, 1), "subnets": [], "onvif_responses": 0, "hosts_swept": 0}
 def discover(username: str = "admin", password: str = "", subnets: list[str] | None = None,
              sweep: bool = True, known_hosts: set[str] | None = None, ports: list[int] | None = None) -> dict:
     t0 = time.time()
@@ -334,13 +471,6 @@ def discover(username: str = "admin", password: str = "", subnets: list[str] | N
     with ThreadPoolExecutor(max_workers=24) as ex:
         futs = {ip: ex.submit(probe_host, ip, c["ports"], user, pw, c["xaddrs"], c["scopes"]) for ip, c in candidates.items()}
         results = [f.result() for f in futs.values()]
-    cams = []
-    for r in results:
-        if not r.get("is_camera"):
-            continue
-        r["already_added"] = r["ip"] in (known_hosts or set())
-        r["suggested"] = suggest(r, username or "", password or "")  # keep {PLACEHOLDERS} in saved URLs
-        cams.append(r)
-    cams.sort(key=lambda c: tuple(int(x) for x in c["ip"].split(".")))
+    cams = finish(results, username, password, known_hosts)
     return {"cameras": cams, "subnets": nets, "onvif_responses": len(ws), "hosts_swept": len(swept),
             "seconds": round(time.time() - t0, 1)}

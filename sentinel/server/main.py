@@ -1086,24 +1086,44 @@ async def test_stream(request: Request):
     return await asyncio.to_thread(run)
 
 
-@api.post("/api/discover")
-async def discover_cameras(request: Request):
-    """Scan the LAN for cameras: {"username", "password", "subnets": ["192.168.1.0/24"], "sweep": true}"""
+def _known_camera_hosts() -> set[str]:
+    """Hosts (and host/path, for NVR channels) of cameras already configured."""
     from urllib.parse import urlsplit
     from .config import _expand_env
-    from .discovery import discover
-    b = await request.json()
     known = set()
     for c in A().cfg.cameras.values():
         for u in (c.record_url, c.detect_url):
             try:
-                known.add(urlsplit(_expand_env(u or "")).hostname)
+                x = urlsplit(_expand_env(u or ""))
+                known.add(x.hostname)
+                known.add(f"{x.hostname}/{x.path.lstrip('/')}")
             except ValueError:
                 pass
+    return known
+
+
+@api.post("/api/discover")
+async def discover_cameras(request: Request):
+    """Scan the LAN for cameras: {"username", "password", "subnets": ["192.168.1.0/24"], "sweep": true}"""
+    from .discovery import discover
+    b = await request.json()
     subnets = [s.strip() for s in (b.get("subnets") or []) if s.strip()] or None
     try:
         return await asyncio.to_thread(discover, str(b.get("username") or "admin"), str(b.get("password") or ""),
-                                       subnets, bool(b.get("sweep", True)), known, b.get("ports"))
+                                       subnets, bool(b.get("sweep", True)), _known_camera_hosts(), b.get("ports"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@api.post("/api/discover/nvr")
+async def discover_nvr(request: Request):
+    """Every camera on a Reolink NVR / Home Hub: {"host": "192.168.1.20", "username", "password", "port"?, "https"?}"""
+    from .discovery import import_nvr
+    b = await request.json()
+    try:
+        return await asyncio.to_thread(import_nvr, str(b.get("host") or ""), str(b.get("username") or "admin"),
+                                       str(b.get("password") or ""), int(b["port"]) if b.get("port") else None,
+                                       b.get("https"), _known_camera_hosts())
     except ValueError as e:
         raise HTTPException(400, str(e))
 
