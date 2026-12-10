@@ -1,0 +1,300 @@
+import { useCallback, useEffect, useState } from "react";
+import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { Image } from "expo-image";
+import { Ionicons } from "@expo/vector-icons";
+import { router, useFocusEffect } from "expo-router";
+import { api, Camera, Config, Event, media } from "./api";
+import { EventRow } from "./EventRow";
+import { C, colorOf, iconOf, kindOf, title } from "./theme";
+import type { Widget } from "./dashboard";
+
+/** Shared data for every widget on screen: config + status, polled only while the dashboard is visible. */
+export type Ctx = { cfg: Config | null; status: any; tick: number; reload: () => void };
+
+export function useDashData(): Ctx {
+  const [cfg, setCfg] = useState<Config | null>(null);
+  const [status, setStatus] = useState<any>(null);
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => {
+    api<Config>("api/config").then(setCfg).catch(() => {});
+    api("api/status").then(setStatus).catch(() => {});
+  }, []);
+  useEffect(reload, [reload]);
+  useFocusEffect(useCallback(() => {
+    reload();
+    const t = setInterval(() => setTick((x) => x + 1), 1000);
+    const st = setInterval(() => api("api/status").then(setStatus).catch(() => {}), 5000);
+    return () => { clearInterval(t); clearInterval(st); };
+  }, [reload]));
+  return { cfg, status, tick, reload };
+}
+
+const openCam = (c: { id: string; name: string }) => router.push({ pathname: "/camera/[id]", params: { id: c.id, name: c.name } });
+const camStatus = (ctx: Ctx, id: string) => (ctx.status?.cameras ?? []).find((c: any) => c.id === id);
+
+export function Card({ title: t, children, pad = true, right }: { title?: string; children: React.ReactNode; pad?: boolean; right?: React.ReactNode }) {
+  return (
+    <View style={[s.card, !pad && { padding: 0 }]}>
+      {!!t && <View style={[s.cardHead, !pad && { paddingHorizontal: 14, paddingTop: 12 }]}><Text style={s.cardT}>{t}</Text>{right}</View>}
+      {children}
+    </View>
+  );
+}
+
+// ------------------------------------------------------------------ snapshot tile
+function Snapshot({ cam, ctx, refresh, aspect, showName = true, compact }: { cam: Camera; ctx: Ctx; refresh: number; aspect: number; showName?: boolean; compact?: boolean }) {
+  const st = camStatus(ctx, cam.id);
+  const slot = Math.floor(ctx.tick / Math.max(1, refresh));
+  const objs: string[] = [...new Set<string>((st?.objects ?? []).map((o: any) => o.sub_label || o.label))];
+  return (
+    <Pressable onPress={() => openCam(cam)} style={({ pressed }) => [s.snap, { aspectRatio: aspect }, pressed && { opacity: 0.85 }]}>
+      <Image source={media(`api/cameras/${cam.id}/latest.jpg?h=${compact ? 240 : 480}&t=${slot}`)} style={StyleSheet.absoluteFill}
+        contentFit="cover" cachePolicy="none" transition={0} />
+      {showName && <Text style={[s.snapName, compact && { fontSize: 13.5 }]} numberOfLines={1}>{cam.name}</Text>}
+      <View style={s.snapBadges}>
+        {st?.motion && <Ionicons name="walk" size={compact ? 13 : 15} color="#fff" />}
+        <View style={[s.dot, { backgroundColor: st?.status === "offline" ? C.bad : C.good }]} />
+      </View>
+      {objs.length > 0 && <View style={s.objs}>{objs.slice(0, compact ? 1 : 3).map((o) => <Text key={o} style={s.obj}>{o}</Text>)}</View>}
+    </Pressable>
+  );
+}
+
+const ASPECT: Record<string, number> = { "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1, "9:16": 9 / 16 };
+
+function CameraW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const cam = ctx.cfg?.cameras.find((c) => c.id === w.o.camera) ?? (w.o.camera ? null : ctx.cfg?.cameras[0]);
+  if (!ctx.cfg) return <View style={[s.snap, { aspectRatio: 16 / 9 }]} />;
+  if (!cam) return <Card title={w.title || "Camera"}><Text style={s.muted}>Camera not found. Edit this widget to pick one.</Text></Card>;
+  return <Snapshot cam={cam} ctx={ctx} refresh={w.o.refresh ?? 3} aspect={ASPECT[w.o.aspect] ?? 16 / 9} showName={w.o.showName !== false} compact={w.size === "half"} />;
+}
+
+function CamerasW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const cams = (ctx.cfg?.cameras ?? []).filter((c) => !w.o.group || c.group === w.o.group);
+  const cols = Math.max(1, Math.min(3, w.size === "half" ? 1 : w.o.columns ?? 2));
+  return (
+    <Card title={w.title || (w.o.group || "Cameras")} pad={false}>
+      <View style={s.grid}>
+        {cams.map((c) => (
+          <View key={c.id} style={{ width: `${100 / cols}%`, padding: 4 }}>
+            <Snapshot cam={c} ctx={ctx} refresh={w.o.refresh ?? 4} aspect={16 / 9} compact={cols > 1} />
+          </View>
+        ))}
+        {!cams.length && <Text style={[s.muted, { padding: 10 }]}>No cameras{w.o.group ? ` in ${w.o.group}` : ""}.</Text>}
+      </View>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ events
+function EventsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const [evs, setEvs] = useState<Event[] | null>(null);
+  const n = Math.max(1, Math.min(20, w.o.count ?? 5));
+  const slot = Math.floor(ctx.tick / 10);
+  useEffect(() => {
+    const p = new URLSearchParams({ limit: String(n) });
+    if (w.o.label) p.set("label", w.o.label);
+    if (w.o.camera) p.set("camera", w.o.camera);
+    api<Event[]>(`api/events?${p}`).then(setEvs).catch(() => {});
+  }, [n, w.o.label, w.o.camera, slot]);
+  const name = (id: string) => ctx.cfg?.cameras.find((c) => c.id === id)?.name ?? title(id);
+  const half = w.size === "half";
+  return (
+    <Card title={w.title || "Recent events"} pad={false} right={<Pressable onPress={() => router.push("/events")} hitSlop={10}><Text style={s.link}>All</Text></Pressable>}>
+      <View style={{ paddingTop: 8, paddingBottom: 2 }}>
+        {evs === null ? <Text style={[s.muted, { padding: 14 }]}>Loading…</Text>
+          : !evs.length ? <Text style={[s.muted, { padding: 14 }]}>Nothing yet.</Text>
+          : half ? evs.map((e) => (
+            <Pressable key={e.id} onPress={() => router.push({ pathname: "/event/[id]", params: { id: e.id } })} style={s.miniEv}>
+              <Image source={media(`api/events/${e.id}/thumb.jpg`)} style={s.miniImg} contentFit="cover" />
+              <View style={{ flex: 1 }}>
+                <Text style={s.miniT} numberOfLines={1}>{title(e.sub_label || e.label)}</Text>
+                <Text style={s.muted} numberOfLines={1}>{new Date(e.start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</Text>
+              </View>
+            </Pressable>))
+          : evs.map((e) => <EventRow key={e.id} ev={e} camName={name(e.camera)} />)}
+      </View>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ counts
+const KINDS = [["person", "People"], ["vehicle", "Vehicles"], ["animal", "Animals"], ["package", "Packages"]] as const;
+const SAMPLE: Record<string, string> = { person: "person", vehicle: "car", animal: "dog", package: "package" };
+
+function CountsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const [counts, setCounts] = useState<Record<string, number> | null>(null);
+  const period = w.o.period ?? "today";
+  const slot = Math.floor(ctx.tick / 30);
+  useEffect(() => {
+    const now = Date.now() / 1000;
+    const mid = new Date(); mid.setHours(0, 0, 0, 0);
+    const after = period === "24h" ? now - 86400 : period === "7d" ? now - 7 * 86400 : mid.getTime() / 1000;
+    api<Event[]>(`api/events?after=${after}&limit=500`).then((evs) => {
+      const c: Record<string, number> = {};
+      evs.forEach((e) => { const k = kindOf(e.label); c[k] = (c[k] ?? 0) + 1; });
+      setCounts(c);
+    }).catch(() => {});
+  }, [period, slot]);
+  const label = { today: "Today", "24h": "Last 24 hours", "7d": "Last 7 days" }[period as string] ?? "Today";
+  const half = w.size === "half";
+  return (
+    <Card title={w.title || label}>
+      <View style={[s.counts, half && { flexWrap: "wrap" }]}>
+        {KINDS.map(([k, l]) => (
+          <Pressable key={k} style={half ? [s.stat, { width: "50%" }] : s.count} onPress={() => router.push({ pathname: "/events", params: { label: k === "person" || k === "package" ? k : "" } })}>
+            <Ionicons name={iconOf(SAMPLE[k]) as any} size={18} color={colorOf(SAMPLE[k])} />
+            <Text style={s.countN}>{counts ? counts[k] ?? 0 : "–"}</Text>
+            <Text style={s.countL}>{l}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ status
+const gb = (b: number) => b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`;
+
+function StatusW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const st = ctx.status;
+  const cams: any[] = st?.cameras ?? [];
+  const online = cams.filter((c) => c.status !== "offline").length;
+  const used = st?.storage?.total ? st.storage.used / st.storage.total : 0;
+  const inf = st?.detector?.inference_ms;
+  const items = [
+    { ic: "videocam", v: st ? `${online}/${cams.length}` : "–", l: "Cameras online", bad: st && online < cams.length },
+    { ic: "radio-button-on", v: st ? String(st.active_events ?? 0) : "–", l: "Live events", hot: (st?.active_events ?? 0) > 0 },
+    { ic: "server", v: st?.storage?.total ? `${Math.round(used * 100)}%` : "–", l: st?.storage?.free ? `${gb(st.storage.free)} free` : "Storage", bad: used > 0.95 },
+    { ic: "hardware-chip", v: inf ? `${Math.round(inf)} ms` : st?.detector?.error ? "Off" : "–", l: "Detector" },
+  ];
+  const half = w.size === "half";
+  return (
+    <Card title={w.title || "System"}>
+      <View style={[s.counts, { flexWrap: "wrap" }]}>
+        {items.map((i) => (
+          <View key={i.l} style={[s.stat, { width: half ? "50%" : "25%" }]}>
+            <Ionicons name={i.ic as any} size={17} color={i.bad ? C.bad : i.hot ? C.accent : C.text2} />
+            <Text style={[s.countN, i.bad && { color: C.bad }]}>{i.v}</Text>
+            <Text style={s.countL} numberOfLines={1}>{i.l}</Text>
+          </View>
+        ))}
+      </View>
+      {st && online < cams.length && (
+        <Text style={[s.muted, { marginTop: 8, color: C.bad }]} numberOfLines={2}>
+          Offline: {cams.filter((c) => c.status === "offline").map((c) => c.name).join(", ")}
+        </Text>)}
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ detection switches
+function DetectionW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [local, setLocal] = useState<Record<string, boolean>>({});
+  const pick: string[] = w.o.cameras ?? [];
+  const cams = (ctx.cfg?.cameras ?? []).filter((c) => !pick.length || pick.includes(c.id));
+  const set = async (id: string, on: boolean) => {
+    setLocal((x) => ({ ...x, [id]: on })); setBusy((b) => ({ ...b, [id]: true }));
+    try { await api(`api/cameras/${id}/detect`, { json: { enabled: on } }); ctx.reload(); }
+    catch { setLocal((x) => ({ ...x, [id]: !on })); }
+    setBusy((b) => ({ ...b, [id]: false }));
+  };
+  return (
+    <Card title={w.title || "Detection"}>
+      {cams.map((c, i) => {
+        const on = local[c.id] ?? camStatus(ctx, c.id)?.detect ?? true;
+        return (
+          <View key={c.id} style={[s.swRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }]}>
+            <Text style={s.swT} numberOfLines={1}>{c.name}</Text>
+            <Switch value={on} disabled={busy[c.id]} onValueChange={(v) => set(c.id, v)} trackColor={{ true: C.accent, false: C.panel3 }} thumbColor="#fff" />
+          </View>
+        );
+      })}
+      {!cams.length && <Text style={s.muted}>No cameras.</Text>}
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ shortcuts
+export const SHORTCUTS: Record<string, { l: string; ic: string; go: () => void }> = {
+  events: { l: "Events", ic: "notifications", go: () => router.push("/events") },
+  cameras: { l: "Cameras", ic: "grid", go: () => router.push("/cameras") },
+  search: { l: "AI search", ic: "sparkles", go: () => router.push("/search") },
+  favorites: { l: "Favorites", ic: "star", go: () => router.push({ pathname: "/events", params: { favorite: "1" } }) },
+  faces: { l: "Faces", ic: "happy", go: () => router.push({ pathname: "/camera/[id]", params: { id: "_", name: "Faces", hash: "#/faces" } }) },
+  web: { l: "Full web UI", ic: "globe", go: () => router.push({ pathname: "/camera/[id]", params: { id: "_", name: "Sentinel", hash: "#/home" } }) },
+  settings: { l: "Settings", ic: "settings", go: () => router.push("/settings") },
+};
+
+function ShortcutsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const items: string[] = w.o.items ?? [];
+  const btns = items.map((k) => {
+    if (k.startsWith("cam:")) {
+      const c = ctx.cfg?.cameras.find((x) => x.id === k.slice(4));
+      return c ? { k, l: c.name, ic: "videocam", go: () => openCam(c) } : null;
+    }
+    const sc = SHORTCUTS[k];
+    return sc ? { k, ...sc } : null;
+  }).filter(Boolean) as { k: string; l: string; ic: string; go: () => void }[];
+  return (
+    <Card title={w.title}>
+      <View style={s.sc}>
+        {btns.map((b) => (
+          <Pressable key={b.k} onPress={b.go} style={({ pressed }) => [s.scBtn, w.size === "half" && { width: "100%" }, pressed && { opacity: 0.7 }]}>
+            <Ionicons name={b.ic as any} size={18} color={C.accent} />
+            <Text style={s.scT} numberOfLines={1}>{b.l}</Text>
+          </Pressable>
+        ))}
+        {!btns.length && <Text style={s.muted}>No shortcuts. Edit this widget to add some.</Text>}
+      </View>
+    </Card>
+  );
+}
+
+function HeadingW({ w }: { w: Widget }) {
+  return <Text style={s.heading}>{w.o.text || w.title || "Section"}</Text>;
+}
+
+export function WidgetView({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  switch (w.type) {
+    case "camera": return <CameraW w={w} ctx={ctx} />;
+    case "cameras": return <CamerasW w={w} ctx={ctx} />;
+    case "events": return <EventsW w={w} ctx={ctx} />;
+    case "counts": return <CountsW w={w} ctx={ctx} />;
+    case "status": return <StatusW w={w} ctx={ctx} />;
+    case "detection": return <DetectionW w={w} ctx={ctx} />;
+    case "shortcuts": return <ShortcutsW w={w} ctx={ctx} />;
+    case "heading": return <HeadingW w={w} />;
+    default: return <Card><Text style={s.muted}>Unknown widget</Text></Card>;
+  }
+}
+
+export const s = StyleSheet.create({
+  card: { backgroundColor: C.panel, borderRadius: 18, padding: 14, overflow: "hidden" },
+  cardHead: { flexDirection: "row", alignItems: "center", marginBottom: 10 },
+  cardT: { color: C.text, fontWeight: "700", fontSize: 16, flex: 1 },
+  link: { color: C.accent, fontWeight: "600" },
+  muted: { color: C.muted, fontSize: 13 },
+  snap: { width: "100%", borderRadius: 16, overflow: "hidden", backgroundColor: "#000" },
+  snapName: { position: "absolute", top: 10, left: 12, right: 40, color: "#fff", fontWeight: "700", fontSize: 16, textShadowColor: "#000", textShadowRadius: 6 },
+  snapBadges: { position: "absolute", top: 12, right: 12, flexDirection: "row", gap: 6, alignItems: "center" },
+  dot: { width: 9, height: 9, borderRadius: 5 },
+  objs: { position: "absolute", left: 10, bottom: 8, flexDirection: "row", gap: 5 },
+  obj: { color: "#fff", backgroundColor: "rgba(0,0,0,.55)", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 99, fontSize: 11.5, fontWeight: "600", overflow: "hidden", textTransform: "capitalize" },
+  grid: { flexDirection: "row", flexWrap: "wrap", padding: 6 },
+  counts: { flexDirection: "row" },
+  count: { flex: 1, alignItems: "center", gap: 3, paddingVertical: 6 },
+  stat: { alignItems: "center", gap: 3, paddingVertical: 6 },
+  countN: { color: C.text, fontSize: 22, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  countL: { color: C.muted, fontSize: 12 },
+  miniEv: { flexDirection: "row", gap: 10, alignItems: "center", paddingHorizontal: 12, paddingBottom: 10 },
+  miniImg: { width: 54, height: 40, borderRadius: 8, backgroundColor: "#000" },
+  miniT: { color: C.text, fontWeight: "600", fontSize: 13.5 },
+  swRow: { flexDirection: "row", alignItems: "center", paddingVertical: 6 },
+  swT: { color: C.text, fontSize: 15, flex: 1 },
+  sc: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  scBtn: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: C.panel2, borderRadius: 12, paddingHorizontal: 12, height: 44, minWidth: "47%", flexGrow: 1 },
+  scT: { color: C.text, fontWeight: "600", fontSize: 14, flexShrink: 1 },
+  heading: { color: C.text, fontSize: 22, fontWeight: "800", marginTop: 8, marginBottom: -2, marginHorizontal: 2 },
+});
