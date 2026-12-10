@@ -853,8 +853,11 @@ async def ptz_cmd(cam_id: str, request: Request):
                                     float(b.get("speed", 0.5)))
         elif act == "nudge":
             pc = cam_or_404(cam_id).cfg.ptz or {}
+            ms = float(b.get("ms") or 100) * float(pc.get("step") or 1)  # ptz.step scales tap size per camera
+            if pc.get("nudge_ms"):
+                ms = float(pc["nudge_ms"]) * float(b.get("ms") or 100) / 100
             await asyncio.to_thread(p.nudge, float(b.get("pan", 0)), float(b.get("tilt", 0)), float(b.get("zoom", 0)),
-                                    float(b.get("speed", 0.2)), int(b.get("ms") or pc.get("nudge_ms") or 180))
+                                    float(b.get("speed", 0.1)), int(ms))
         elif act == "stop":
             await asyncio.to_thread(p.stop)
         elif act == "preset":

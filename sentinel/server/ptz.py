@@ -61,46 +61,87 @@ class ReolinkPTZ(PTZ):
         self.base = f"{'https' if https else 'http'}://{host}:{port}/cgi-bin/api.cgi"
         self.user, self.pw, self.channel = user, pw, channel
         self.token, self.token_exp = None, 0.0
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # guards the token only - never held during a PTZ request
+        # One kept-alive client: no TCP/TLS setup per command, and a stop can go out while a move is in flight.
+        self.http = httpx.Client(timeout=5, verify=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=4))
 
     def _login(self):
-        r = httpx.post(f"{self.base}?cmd=Login", json=[{"cmd": "Login", "param": {
-            "User": {"Version": "0", "userName": self.user, "password": self.pw}}}], timeout=5, verify=False)
+        r = self.http.post(f"{self.base}?cmd=Login", json=[{"cmd": "Login", "param": {
+            "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
         data = r.json()[0]
         if data.get("code") != 0:
             raise RuntimeError(f"Reolink login failed: {data.get('error', data)}")
         tok = data["value"]["Token"]
         self.token, self.token_exp = tok["name"], time.time() + int(tok.get("leaseTime", 3600)) - 60
 
-    def _cmd(self, cmd: str, param: dict):
+    def _token(self) -> str:
         with self.lock:
             if not self.token or time.time() > self.token_exp:
                 self._login()
-            r = httpx.post(f"{self.base}?cmd={cmd}&token={self.token}", json=[{"cmd": cmd, "param": param}],
-                           timeout=5, verify=False)
+            return self.token
+
+    def _cmd(self, cmd: str, param: dict, retry: bool = True):
+        r = self.http.post(f"{self.base}?cmd={cmd}&token={self._token()}", json=[{"cmd": cmd, "param": param}])
         data = r.json()[0]
         if data.get("code") != 0:
-            if "token" in str(data).lower():
-                self.token = None
+            if "token" in str(data).lower() or "login" in str(data).lower():
+                with self.lock:
+                    self.token = None
+                if retry:
+                    return self._cmd(cmd, param, False)
             raise RuntimeError(f"Reolink {cmd} failed: {data.get('error', data)}")
         return data.get("value", {})
 
-    def move(self, pan, tilt, zoom, speed):
-        s = max(1, min(64, int(speed * 64)))
+    @staticmethod
+    def _op(pan, tilt, zoom):
         if zoom:
-            op = "ZoomInc" if zoom > 0 else "ZoomDec"
-        elif pan and tilt:
-            op = ("Left" if pan < 0 else "Right") + ("Up" if tilt > 0 else "Down")
-        elif pan:
-            op = "Left" if pan < 0 else "Right"
-        elif tilt:
-            op = "Up" if tilt > 0 else "Down"
-        else:
+            return "ZoomInc" if zoom > 0 else "ZoomDec"
+        if pan and tilt:
+            return ("Left" if pan < 0 else "Right") + ("Up" if tilt > 0 else "Down")
+        if pan:
+            return "Left" if pan < 0 else "Right"
+        if tilt:
+            return "Up" if tilt > 0 else "Down"
+        return None
+
+    def move(self, pan, tilt, zoom, speed):
+        op = self._op(pan, tilt, zoom)
+        if not op:
             return self.stop()
-        self._cmd("PtzCtrl", {"channel": self.channel, "op": op, "speed": s})
+        self._cmd("PtzCtrl", {"channel": self.channel, "op": op, "speed": max(1, min(64, round(speed * 64)))})
 
     def stop(self):
         self._cmd("PtzCtrl", {"channel": self.channel, "op": "Stop"})
+
+    def nudge(self, pan, tilt, zoom, speed, ms):
+        """Start moving, and send Stop exactly `ms` after the move went out - without waiting for the
+        camera to answer the move (Reolinks often take 0.3-1 s to reply, which used to stretch every step)."""
+        op = self._op(pan, tilt, zoom)
+        if not op:
+            return
+        self._token()  # log in first so neither request waits on it
+        done = {}
+
+        def send_move():
+            try:
+                self._cmd("PtzCtrl", {"channel": self.channel, "op": op, "speed": max(1, min(64, round(speed * 64)))})
+            except Exception as e:  # noqa: BLE001
+                done["err"] = e
+            done["at"] = time.monotonic()
+        t = threading.Thread(target=send_move, daemon=True)
+        t0 = time.monotonic()
+        t.start()
+        time.sleep(max(0.03, min(2.0, ms / 1000) - (time.monotonic() - t0)))
+        stop_at = time.monotonic()
+        try:
+            self.stop()
+        finally:
+            t.join(6)
+            # If the camera only got round to the move after our stop, stop it again.
+            if done.get("at", 0) > stop_at:
+                self.stop()
+        if "err" in done:
+            raise done["err"]
 
     def presets(self):
         v = self._cmd("GetPtzPreset", {"channel": self.channel})

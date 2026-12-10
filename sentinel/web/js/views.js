@@ -616,10 +616,10 @@ function CameraView(root, parts, q) {
     ptzBtn.classList.add("on");
     const send = (body) => api(`api/cameras/${camId}/ptz`, { json: body }).catch(errToast);
     // Speed levels: a tap is a short nudge timed on the server; holding moves continuously until release.
-    const SPEEDS = [["Fine", 0.06, 120], ["Slow", 0.18, 160], ["Normal", 0.4, 200], ["Fast", 0.8, 250]];
-    let lvl = +(localStorage.getItem(`ptzSpeed:${camId}`) ?? 1); if (!(lvl in SPEEDS)) lvl = 1;
+    const SPEEDS = [["Fine", 0.016, 60], ["Slow", 0.08, 90], ["Normal", 0.25, 130], ["Fast", 0.6, 220]];
+    let lvl = +(localStorage.getItem(`ptzLevel:${camId}`) ?? 0); if (!(lvl in SPEEDS)) lvl = 0;
     const speedBtn = h("button", { class: "ptz-speed", title: "Movement speed (tap to change)" }, SPEEDS[lvl][0]);
-    speedBtn.onclick = () => { lvl = (lvl + 1) % SPEEDS.length; localStorage.setItem(`ptzSpeed:${camId}`, lvl); speedBtn.textContent = SPEEDS[lvl][0]; };
+    speedBtn.onclick = () => { lvl = (lvl + 1) % SPEEDS.length; localStorage.setItem(`ptzLevel:${camId}`, lvl); speedBtn.textContent = SPEEDS[lvl][0]; };
     const control = (b, pan, tilt, zoom) => {
       let timer = null, moving = false;
       const start = (e) => {
