@@ -215,9 +215,11 @@ function menu(anchor, items) {
 }
 function confirmBox(text, okLabel = "Delete") {
   return new Promise((res) => {
+    let answered = false;
+    const answer = (v) => { if (!answered) { answered = true; res(v); } m.close(); };  // answer first: close() also fires onclose
     const m = modal("Are you sure?", h("div", {}, h("p", { style: { margin: "0 0 18px" } }, text),
-      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => { m.close(); res(false); } }, "Cancel"),
-        h("button", { class: "pill primary", onclick: () => { m.close(); res(true); } }, okLabel))), { width: "460px", onclose: () => res(false) });
+      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => answer(false) }, "Cancel"),
+        h("button", { class: "pill primary", onclick: () => answer(true) }, okLabel))), { width: "460px", onclose: () => { if (!answered) { answered = true; res(false); } } });
   });
 }
 function prompt2(heading, value = "", placeholder = "") {

@@ -285,7 +285,8 @@ function CameraEditor(body, id) {
   body.append(h("div", { class: "actions", style: { padding: "0 12px" } },
     !isNew && h("button", { class: "pill danger", icon: "trash", onclick: async () => {
       if (!(await confirmBox(`Remove ${d.name || id}? Existing recordings stay on disk until retention removes them.`, "Remove camera"))) return;
-      await api(`api/settings/cameras/${id}`, { method: "DELETE" }).catch(errToast); S.config = await api("api/config"); go("#/settings/cameras"); } }, "Remove"),
+      try { await api(`api/settings/cameras/${id}`, { method: "DELETE" }); } catch (e) { return errToast(e); }
+      S.config = await api("api/config"); note(`Removed ${d.name || id}`); go("#/settings/cameras"); } }, "Remove"),
     !isNew && h("button", { class: "pill", icon: "zone", onclick: () => openZoneEditor(id) }, "Zones"),
     h("button", { class: "pill primary", icon: "check", onclick: async () => {
       if (!d.name) return errToast(new Error("Give the camera a name"));
