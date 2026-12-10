@@ -3,6 +3,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View
 import { router } from "expo-router";
 import { api, Config, getSession, saveSession, webUrl } from "../../lib/api";
 import { registerForPush } from "../../lib/push";
+import { authenticate, getLockPrefs, LockPrefs, lockSupport, saveLockPrefs } from "../../lib/lock";
 import { C, title } from "../../lib/theme";
 
 type Filters = { cameras?: string[]; labels?: string[]; zones_only?: boolean; quiet?: { from?: string; to?: string; allow?: string[] } };
@@ -37,6 +38,21 @@ export default function Settings() {
     if (token) await api("api/push/devices", { method: "DELETE", json: { token } }).catch(() => {});
     await saveSession(null);
   } }]);
+  // ---- app lock
+  const [lock, setLock] = useState<LockPrefs>(getLockPrefs());
+  const [sup, setSup] = useState<{ biometrics: boolean; hasPin: boolean; label: string } | null>(null);
+  useEffect(() => { lockSupport().then(setSup).catch(() => setSup({ biometrics: false, hasPin: false, label: "biometrics" })); }, []);
+  const changeLock = async (patch: Partial<LockPrefs>, confirm = true) => {
+    const next = { ...lock, ...patch };
+    if (patch.enabled && sup && !sup.biometrics && !(next.allowPin && sup.hasPin)) {
+      Alert.alert("Set up a screen lock first", "Add a fingerprint or face (or a PIN) in your phone's security settings, then try again."); return;
+    }
+    if (confirm) {
+      const r = await authenticate(patch.enabled === false ? "Turn off app lock" : "Confirm it's you");
+      if (!r.ok) return;
+    }
+    setLock(next); await saveLockPrefs(next);
+  };
   const Chip = ({ on, label, onPress }: { on: boolean; label: string; onPress: () => void }) => (
     <Pressable onPress={onPress} style={[st.chip, on && st.chipOn]}><Text style={[st.chipT, on && { color: C.text }]}>{label}</Text></Pressable>
   );
@@ -47,6 +63,28 @@ export default function Settings() {
         <Text style={st.v}>{s?.server}</Text>
         <Text style={st.m}>Signed in as {s?.username ?? "—"}</Text>
         <Pressable style={st.btn} onPress={() => router.push({ pathname: "/camera/[id]", params: { id: "_home", name: "Sentinel", hash: "#/home" } })}><Text style={st.btnT}>Open full interface</Text></Pressable>
+      </View>
+      <Text style={st.sec}>APP LOCK</Text>
+      <View style={st.card}>
+        <View style={st.row}>
+          <Text style={st.l}>Unlock with {sup?.label ?? "biometrics"}</Text>
+          <Switch value={lock.enabled} onValueChange={(v) => changeLock({ enabled: v })} trackColor={{ true: C.accent }} />
+        </View>
+        <Text style={st.m}>{sup && !sup.biometrics
+          ? (sup.hasPin ? "No fingerprint or face is set up on this phone, so it will ask for your phone's PIN or pattern." : "Set up a fingerprint, face or screen lock on this phone to use this.")
+          : "Sentinel asks for your fingerprint or face when it opens, and after it's been in the background."}</Text>
+        {lock.enabled && <>
+          <Text style={st.l2}>Lock again after</Text>
+          <View style={st.chips}>
+            {([[0, "Right away"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"]] as [number, string][]).map(([v, l]) => (
+              <Chip key={v} on={lock.after === v} label={l} onPress={() => changeLock({ after: v }, false)} />))}
+          </View>
+          <View style={[st.row, { marginTop: 6 }]}>
+            <Text style={[st.l, { fontSize: 14.5 }]}>Allow phone PIN instead</Text>
+            <Switch value={lock.allowPin} onValueChange={(v) => changeLock({ allowPin: v }, !v)} trackColor={{ true: C.accent }} />
+          </View>
+          <Text style={st.m}>{lock.allowPin ? "If your fingerprint or face doesn't work, you can use your phone's PIN, pattern or password." : "Only fingerprint or face unlock Sentinel. If they're locked out after too many tries, wait and try again."}</Text>
+        </>}
       </View>
       <Text style={st.sec}>NOTIFICATIONS</Text>
       <View style={st.card}>

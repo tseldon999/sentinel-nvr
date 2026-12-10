@@ -6,6 +6,7 @@ import * as Notifications from "expo-notifications";
 import { loadSession, onSession, Session } from "../lib/api";
 import { registerForPush } from "../lib/push";
 import { C } from "../lib/theme";
+import { LockGate } from "../lib/lock";
 
 export default function RootLayout() {
   const [ready, setReady] = useState(false);
@@ -25,7 +26,7 @@ export default function RootLayout() {
 
   if (!ready) return <View style={{ flex: 1, backgroundColor: C.bg, justifyContent: "center" }}><ActivityIndicator color={C.accent} /></View>;
   return (
-    <>
+    <LockGate active={!!session}>
       <StatusBar style="light" />
       <Stack screenOptions={{ headerStyle: { backgroundColor: C.bar }, headerTintColor: C.text, contentStyle: { backgroundColor: C.bg }, headerShadowVisible: false }}>
         <Stack.Protected guard={!!session}>
@@ -37,6 +38,6 @@ export default function RootLayout() {
           <Stack.Screen name="login" options={{ headerShown: false }} />
         </Stack.Protected>
       </Stack>
-    </>
+    </LockGate>
   );
 }
