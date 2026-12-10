@@ -81,7 +81,6 @@ find_bundle() {
   else
     local url="${SENTINEL_URL:-}" ref
     if [[ -z "$url" ]]; then
-      [[ "$REPO" == tseldon999/* ]] && { msg_error "Set your GitHub repo: --repo user/sentinel-nvr (or edit REPO= at the top of this script)."; exit 1; }
       if [[ "$BRANCH" =~ ^v?[0-9]+\. ]]; then ref="refs/tags/${BRANCH}"; else ref="refs/heads/${BRANCH}"; fi
       url="https://codeload.github.com/${REPO}/tar.gz/${ref}"
     fi
