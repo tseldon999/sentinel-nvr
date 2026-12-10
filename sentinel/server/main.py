@@ -842,6 +842,7 @@ def ptz_for(cam_id: str):
 @api.post("/api/cameras/{cam_id}/ptz")
 async def ptz_cmd(cam_id: str, request: Request):
     """{"action": "move", "pan": -1..1, "tilt": -1..1, "zoom": -1..1, "speed": 0..1} | {"action": "stop"} |
+    {"action": "nudge", ...move fields, "ms": 180} (move, then stop after ms, timed on the server) |
     {"action": "preset", "preset": "1"}"""
     b = await request.json()
     p = ptz_for(cam_id)
@@ -850,6 +851,10 @@ async def ptz_cmd(cam_id: str, request: Request):
         if act == "move":
             await asyncio.to_thread(p.move, float(b.get("pan", 0)), float(b.get("tilt", 0)), float(b.get("zoom", 0)),
                                     float(b.get("speed", 0.5)))
+        elif act == "nudge":
+            pc = cam_or_404(cam_id).cfg.ptz or {}
+            await asyncio.to_thread(p.nudge, float(b.get("pan", 0)), float(b.get("tilt", 0)), float(b.get("zoom", 0)),
+                                    float(b.get("speed", 0.2)), int(b.get("ms") or pc.get("nudge_ms") or 180))
         elif act == "stop":
             await asyncio.to_thread(p.stop)
         elif act == "preset":

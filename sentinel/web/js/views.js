@@ -615,19 +615,32 @@ function CameraView(root, parts, q) {
     if (ptzEl) { ptzEl.remove(); ptzEl = null; ptzBtn.classList.remove("on"); return; }
     ptzBtn.classList.add("on");
     const send = (body) => api(`api/cameras/${camId}/ptz`, { json: body }).catch(errToast);
-    const hold = (dir) => {
-      const b = h("button", { class: dir[0], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") });
-      const start = (e) => { e.preventDefault(); b.classList.add("on"); send({ action: "move", pan: dir[1], tilt: dir[2], zoom: 0, speed: 0.5 }); };
-      const stop = () => { if (b.classList.contains("on")) { b.classList.remove("on"); send({ action: "stop" }); } };
-      b.addEventListener("pointerdown", start); b.addEventListener("pointerup", stop); b.addEventListener("pointerleave", stop);
+    // Speed levels: a tap is a short nudge timed on the server; holding moves continuously until release.
+    const SPEEDS = [["Fine", 0.06, 120], ["Slow", 0.18, 160], ["Normal", 0.4, 200], ["Fast", 0.8, 250]];
+    let lvl = +(localStorage.getItem(`ptzSpeed:${camId}`) ?? 1); if (!(lvl in SPEEDS)) lvl = 1;
+    const speedBtn = h("button", { class: "ptz-speed", title: "Movement speed (tap to change)" }, SPEEDS[lvl][0]);
+    speedBtn.onclick = () => { lvl = (lvl + 1) % SPEEDS.length; localStorage.setItem(`ptzSpeed:${camId}`, lvl); speedBtn.textContent = SPEEDS[lvl][0]; };
+    const control = (b, pan, tilt, zoom) => {
+      let timer = null, moving = false;
+      const start = (e) => {
+        e.preventDefault(); b.setPointerCapture?.(e.pointerId); b.classList.add("on");
+        timer = setTimeout(() => { timer = null; moving = true; send({ action: "move", pan, tilt, zoom, speed: SPEEDS[lvl][1] }); }, 230);
+      };
+      const end = () => {
+        if (!b.classList.contains("on")) return;
+        b.classList.remove("on");
+        if (timer) { clearTimeout(timer); timer = null; send({ action: "nudge", pan, tilt, zoom, speed: SPEEDS[lvl][1], ms: SPEEDS[lvl][2] }); }
+        else if (moving) { moving = false; send({ action: "stop" }); }
+      };
+      b.addEventListener("pointerdown", start); b.addEventListener("pointerup", end); b.addEventListener("pointercancel", end);
+      b.addEventListener("contextmenu", (e) => e.preventDefault());
       return b;
     };
-    const zoom = (dir) => { const b = h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") });
-      b.addEventListener("pointerdown", () => send({ action: "move", pan: 0, tilt: 0, zoom: dir, speed: 0.5 }));
-      b.addEventListener("pointerup", () => send({ action: "stop" })); return b; };
+    const hold = (dir) => control(h("button", { class: dir[0], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") }), dir[1], dir[2], 0);
+    const zoom = (dir) => control(h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") }), 0, 0, dir);
     const presets = h("select", { title: "Presets", onchange: (e) => { if (e.target.value) send({ action: "preset", preset: e.target.value }); e.target.value = ""; } }, h("option", { value: "" }, "Presets"));
     api(`api/cameras/${camId}/ptz/presets`).then((ps) => presets.append(...ps.map((p) => h("option", { value: p.id }, p.name)))).catch(() => (presets.hidden = true));
-    ptzEl = h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, zoom(1), zoom(-1), presets),
+    ptzEl = h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, speedBtn, zoom(1), zoom(-1), presets),
       h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" })));
     stage.append(ptzEl);
   }

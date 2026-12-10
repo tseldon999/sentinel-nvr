@@ -414,3 +414,4 @@ input[type=range] { accent-color: var(--accent); }
 /* embedded in the companion app */
 .app.embed { grid-template-columns: 1fr !important; grid-template-rows: 1fr !important; }
 .app.embed .rail, .app.embed .topbar { display: none !important; }
+.ptz-side .ptz-speed { width: auto; min-width: 46px; border-radius: 99px; padding: 0 12px; font-size: 13px; font-weight: 600; }

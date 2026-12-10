@@ -45,6 +45,15 @@ class PTZ:
     def presets(self) -> list[dict]: return []
     def goto(self, preset: str) -> None: ...
 
+    def nudge(self, pan: float, tilt: float, zoom: float, speed: float, ms: int) -> None:
+        """A small, precise step: move, wait here (not in the browser), stop.
+        Timing on the server means network/browser latency can't stretch the step."""
+        self.move(pan, tilt, zoom, speed)
+        try:
+            time.sleep(max(30, min(2000, ms)) / 1000)
+        finally:
+            self.stop()
+
 
 # ============================================================================ Reolink
 class ReolinkPTZ(PTZ):
