@@ -10,7 +10,7 @@
     "backgroundColor": "#0e0e0f",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.yourname.sentinel",
+      "bundleIdentifier": "com.tseldon999.sentinel",
       "infoPlist": {
         "NSMicrophoneUsageDescription": "Sentinel uses the microphone for two-way talk through your cameras.",
         "NSAppTransportSecurity": {
@@ -24,7 +24,7 @@
       }
     },
     "android": {
-      "package": "com.yourname.sentinel",
+      "package": "com.tseldon999.sentinel",
       "adaptiveIcon": {
         "backgroundColor": "#0e0e0f",
         "foregroundImage": "./assets/android-icon-foreground.png",
