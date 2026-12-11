@@ -317,6 +317,19 @@ class ReolinkCamera:
 
     def set(self, feature: str, value) -> None:  # noqa: C901 - one branch per feature
         ch = self.ch
+        # Lights and siren: Reolink's own protocol first (what the Reolink app and camera.ui use); some
+        # NVR/camera firmware accepts the HTTP command but ignores it. Plain HTTP stays as the fallback.
+        from . import baichuan
+        if feature in baichuan.BC_FEATURES and baichuan.AVAILABLE and self.t.get("protocol", "auto") != "http":
+            try:
+                baichuan.set_feature(self.t, feature, value)
+                self.last_via = "baichuan"
+                return
+            except Exception as e:  # noqa: BLE001
+                log.info("Baichuan %s on %s failed (%s); trying the HTTP API", feature, self.t.get("direct") or self.t["host"], e)
+                if self.t.get("protocol") == "baichuan":
+                    raise RuntimeError(f"Reolink protocol: {e}") from e
+        self.last_via = "http"
         if feature == "floodlight":
             v = value if isinstance(value, dict) else {"on": bool(value)}
             p = {"channel": ch}

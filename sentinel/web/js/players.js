@@ -96,9 +96,46 @@ class LivePlayer {
     ws.onerror = () => { if (!this.video.currentTime) this.fallback(); };
   }
   setMuted(m) { this.video.muted = m; if (this.rtcVideo) this.rtcVideo.muted = m; }
+  /** Talk over Reolink's own protocol: microphone → 16-bit PCM at the camera's rate → server → camera.
+   *  The live picture keeps playing as it is (no WebRTC switch). */
+  async talkReolink() {
+    const mic = this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const base = location.pathname.replace(/[^/]*$/, "");
+    const ws = this.talkWs = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${base}api/cameras/${encodeURIComponent(this.cam)}/talk/ws`);
+    ws.binaryType = "arraybuffer";
+    const rate = await new Promise((res, rej) => {
+      ws.onmessage = (m) => { const msg = JSON.parse(m.data); if (msg.type === "ready") res(msg.rate); else if (msg.type === "error") rej(new Error(msg.value)); };
+      ws.onclose = () => rej(new Error("The camera didn't accept talk"));
+    });
+    ws.onmessage = (m) => { try { const msg = JSON.parse(m.data); if (msg.type === "error") { note("Talk stopped", msg.value); this.stopTalk(); } } catch {} };
+    ws.onclose = () => this.talking && this.stopTalk();
+    const ctx = this.audioCtx = new AudioContext();
+    const src = ctx.createMediaStreamSource(mic);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const ratio = ctx.sampleRate / rate;
+    let carry = 0;
+    proc.onaudioprocess = (e) => {
+      if (ws.readyState !== 1) return;
+      const inp = e.inputBuffer.getChannelData(0);
+      const n = Math.floor((inp.length - carry) / ratio);
+      const out = new Int16Array(n);
+      for (let i = 0; i < n; i++) {  // simple averaging downsampler
+        const a = Math.floor(carry + i * ratio), b = Math.min(inp.length, Math.floor(carry + (i + 1) * ratio));
+        let sum = 0; for (let j = a; j < b; j++) sum += inp[j];
+        const v = Math.max(-1, Math.min(1, (sum / Math.max(1, b - a)) * 1.4));
+        out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+      }
+      carry = carry + n * ratio - inp.length;
+      if (ws.bufferedAmount < 64000) ws.send(out.buffer);
+    };
+    src.connect(proc); proc.connect(ctx.destination);
+    this.audioNodes = [src, proc];
+    this.talking = true;
+  }
   async talk(on) {
     if (!on) return this.stopTalk();
     if (!window.isSecureContext) throw new Error("Talking needs HTTPS (browsers only allow the microphone on secure pages).");
+    if (S.config.cameras?.find((c) => c.id === this.cam)?.talk_mode === "reolink") return this.talkReolink();
     if (!S.config.go2rtc) throw new Error("Live server (go2rtc) isn't running.");
     const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     const pc = this.pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
@@ -127,8 +164,10 @@ class LivePlayer {
   stopTalk() {
     this.talking = false;
     this.mic?.getTracks().forEach((t) => t.stop());
+    if (this.talkWs?.readyState === 1 && this.audioCtx) { try { this.talkWs.send("stop"); } catch {} }
+    this.audioNodes?.forEach((n) => n.disconnect()); this.audioCtx?.close().catch(() => {});
     this.pc?.close(); this.talkWs?.close(); this.rtcVideo?.remove();
-    this.pc = this.mic = this.talkWs = this.rtcVideo = null;
+    this.pc = this.mic = this.talkWs = this.rtcVideo = this.audioCtx = this.audioNodes = null;
     if (this.video.hidden && this.img.hidden) this.video.hidden = false;
   }
   frame() {  // current frame as a dataURL-capable canvas source

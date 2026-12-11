@@ -862,7 +862,7 @@ function CameraView(root, parts, q) {
     if (!S.talkOk?.[camId]) {
       const r = await api(`api/cameras/${camId}/talk/check`).catch(() => null);
       if (r && !r.supported) return modal("Two-way audio", h("div", {}, h("p", { style: { margin: "0 0 12px" } }, r.detail),
-        h("p", { class: "muted", style: { margin: 0 } }, "Sentinel can only talk to cameras that accept audio over RTSP (the ONVIF backchannel). Reolink offers that on doorbells and some newer models; on the others, talk-back only works in the Reolink app. You can still use the siren from the controls (lightbulb) button.")), { width: "520px" });
+        h("p", { class: "muted", style: { margin: 0 } }, r.mode === "reolink" ? "Talk only works straight to a camera on its own IP (WiFi cameras on your network). Cameras on the NVR's PoE ports can't receive talk; that's a Reolink limit. The siren still works from the controls (lightbulb) button." : "For Reolink cameras, set Two-way talk to Reolink protocol in the camera's settings. Other brands need the RTSP/ONVIF backchannel. The siren still works from the controls (lightbulb) button.")), { width: "520px" });
       (S.talkOk ||= {})[camId] = true;
     }
     if (mode !== "live") enterLive();

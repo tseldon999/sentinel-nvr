@@ -257,7 +257,7 @@ function CameraEditor(body, id) {
         urlField("detect_url", "Sub stream (detection)", null, "rtsp://user:pass@ip:554/Preview_01_sub"),
         urlField("live_url", "Live view stream (optional)", "Defaults to the main stream"),
         urlField("snapshot_url", "Hi-res snapshot URL (optional)", "Used for faces and licence plates")),
-      secBlock("Two-way talk", h("p", {}, "Sentinel talks to cameras that accept audio over RTSP (the ONVIF backchannel). Reolink offers that on doorbells and some newer models; most other Reolinks only talk through the Reolink app. Check yours:"),
+      secBlock("Two-way talk", h("p", {}, "Reolink cameras: choose Reolink protocol and fill in Camera IP for direct connection under Reolink controls (WiFi cameras on your own network). Reolink NVRs don't pass talk through to cameras on their PoE ports. Other brands: RTSP backchannel. Check yours:"),
         isNew ? null : (() => {
           const out = h("span", { class: "muted", style: { fontSize: "13.5px" } });
           const b = h("button", { class: "pill sm", type: "button", onclick: async () => {
@@ -265,12 +265,12 @@ function CameraEditor(body, id) {
             try {
               const r = await api(`api/cameras/${id}/talk/check`);
               out.style.color = r.supported ? "var(--good)" : "var(--warn)"; out.textContent = r.detail;
-              if (r.supported && d.talk !== "rtsp") { d.talk = "rtsp"; rerender(); note("Two-way talk turned on", "Save to keep it"); }
+              if (r.supported && d.talk === "off") { d.talk = r.mode === "reolink" ? "reolink" : "rtsp"; rerender(); note("Two-way talk turned on", "Save to keep it"); }
             } catch (e) { out.textContent = e.message; }
             b.disabled = false; } }, "Check this camera");
           return h("div", { class: "row", style: { gap: "12px", margin: "0 0 14px", flexWrap: "wrap" } }, b, out);
         })(),
-        formField({ k: "talk", l: "Talk method", t: "select", o: [["off", "Off"], ["rtsp", "RTSP / ONVIF backchannel (doorbells, Dahua, Amcrest, Hikvision)"], ["exec", "Custom command (e.g. neolink)"]] }, d, () => rerender()),
+        formField({ k: "talk", l: "Talk method", t: "select", o: [["off", "Off"], ["reolink", "Reolink protocol (port 9000, like the Reolink app)"], ["rtsp", "RTSP / ONVIF backchannel (doorbells, Dahua, Amcrest, Hikvision)"], ["exec", "Custom command (e.g. neolink)"]] }, d, () => rerender()),
         d.talk === "rtsp" && formField({ k: "talk_url", l: "Talk stream (optional)", t: "text", h: "Defaults to the main stream URL" }, d),
         d.talk === "exec" && formField({ k: "talk_exec", l: "Command (go2rtc exec source, receives audio on stdin)", t: "text", p: "neolink talk Camera --config=/etc/neolink.toml --microphone" }, d)),
       secBlock("PTZ", formField({ k: "ptz.type", l: "Control", t: "select", o: [["none", "None"], ["reolink", "Reolink HTTP API"], ["onvif", "ONVIF (most brands)"]] }, d, () => rerender()),
@@ -284,7 +284,11 @@ function CameraEditor(body, id) {
           formField({ k: "reolink.host", l: "Camera / NVR address", t: "text", h: "Defaults to the stream's host" }, d),
           formField({ k: "reolink.port", l: "HTTP(S) port", t: "number", p: "80" }, d),
           formField({ k: "reolink.channel", l: "Channel", t: "number", p: "0", h: "NVR channel, counting from 0" }, d),
-          formField({ k: "reolink.https", l: "Use HTTPS", t: "bool" }, d)),
+          formField({ k: "reolink.https", l: "Use HTTPS", t: "bool" }, d),
+          formField({ k: "reolink.direct", l: "Camera IP for direct connection", t: "text", p: "192.168.1.50",
+            h: "For a camera with its own IP on your network (e.g. WiFi) that's also on the NVR. Lights, siren and talk go straight to it, like camera.ui. Leave empty for cameras on the NVR's PoE ports." }, d),
+          formField({ k: "reolink.bc_port", l: "Reolink protocol port", t: "number", p: "9000" }, d),
+          formField({ k: "reolink.protocol", l: "Send lights and siren with", t: "select", o: [["auto", "Reolink protocol, HTTP as fallback (recommended)"], ["baichuan", "Reolink protocol only"], ["http", "HTTP API only"]] }, Object.assign(d, { reolink: { protocol: "auto", ...d.reolink } }))),
         formField({ k: "reolink.enabled", l: "Show Reolink controls", t: "bool" }, Object.assign(d, { reolink: { enabled: true, ...d.reolink } })),
         formField({ k: "stream_type", l: "Stream type", t: "select", o: [["auto", "Automatic (recommended)"], ["flv", "HTTP-FLV (H.264 cameras up to 5MP)"], ["rtsp", "RTSP only"]],
           h: "Reolink's HTTP-FLV stream drops less often than its RTSP. Automatic uses it for the detection stream, and for the main stream when the camera is H.264 at 5MP or less; RTSP stays as the fallback. Needs HTTP turned on in the camera or NVR." }, Object.assign(d, { stream_type: d.stream_type || "auto" }))),

@@ -455,7 +455,7 @@ def get_config():
     for cid, c in a.cfg.cameras.items():
         labels.update(c.objects)
         cams.append({"id": cid, "name": c.name, "group": c.group, "objects": c.objects,
-                     "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "width": c.detect_width,
+                     "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "talk_mode": c.talk, "width": c.detect_width,
                      "reolink": _is_reolink(c),
                      "height": c.detect_height, "enabled": c.enabled,
                      "zones": [{"name": z.name, "points": z.points, "objects": z.objects,
@@ -1127,11 +1127,93 @@ async def talk_check(cam_id: str):
     from .config import _expand_env
     from .talk import probe_backchannel
     c = cam_or_404(cam_id).cfg
+    if c.talk == "reolink":
+        r = await _bc_check(cam_id, c)
+        r.update(configured=c.talk, mode="reolink")
+        return r
     url = _expand_env(c.talk_url or c.record_url or "")
     r = await asyncio.to_thread(probe_backchannel, url)
     r["configured"] = c.talk
     r["https_port"] = int(cfg.server.get("https_port") or 0)
     return r
+
+
+def _bc_target(c):
+    from .reolink import target_for
+    t = target_for(c)
+    if not t:
+        raise HTTPException(400, "This camera isn't set up as a Reolink camera. Fill in Reolink controls in its settings.")
+    return t
+
+
+async def _bc_check(cam_id, c) -> dict:
+    from . import baichuan
+    if not baichuan.AVAILABLE:
+        return {"supported": False, "detail": "Talk over Reolink's protocol needs the reolink_aio package. Update Sentinel to install it."}
+    return await baichuan.check_talk(_bc_target(c))
+
+
+async def _bc_clip(c, path: str):
+    """Decode a recorded clip to PCM and send it over Reolink's protocol."""
+    from . import baichuan
+    s = await baichuan.open_talk(_bc_target(c))
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(s.a["rate"]), "-af", "volume=1.6", "-f", "s16le", "-",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        pcm, err = await proc.communicate()
+        if proc.returncode or not pcm:
+            raise RuntimeError(f"Couldn't read the recording: {err.decode(errors='replace')[-200:]}")
+        await baichuan.talk_pcm(s, pcm)
+    finally:
+        await baichuan.close_talk(s)
+
+
+@api.websocket("/api/cameras/{cam_id}/talk/ws")
+async def talk_ws(ws: WebSocket, cam_id: str):
+    """Live talk over Reolink's protocol: the browser sends 16-bit mono PCM at the rate given in the "ready"
+    message, as binary messages, and closes (or sends "stop") when done."""
+    a = A()
+    if not a.auth.request_ok(ws.headers, ws.cookies, ws.query_params):
+        await ws.close(code=4401)
+        return
+    cam = a.cameras.get(cam_id)
+    if not cam or cam.cfg.talk != "reolink":
+        await ws.close(code=4404)
+        return
+    from . import baichuan
+    await ws.accept()
+    try:
+        s = await baichuan.open_talk(_bc_target(cam.cfg))
+    except Exception as e:  # noqa: BLE001
+        await ws.send_json({"type": "error", "value": str(getattr(e, "detail", e))})
+        await ws.close()
+        return
+    await ws.send_json({"type": "ready", "rate": s.a["rate"]})
+    try:
+        while True:
+            m = await ws.receive()
+            if m["type"] == "websocket.disconnect" or m.get("text") == "stop":
+                break
+            if m.get("bytes"):
+                await baichuan.talk_pcm(s, m["bytes"])
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("talk on %s: %s", cam_id, e)
+        try:
+            await ws.send_json({"type": "error", "value": str(e)})
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        try:
+            await baichuan.close_talk(s)
+        except Exception as e:  # noqa: BLE001
+            log.debug("talk close: %s", e)
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @api.post("/api/cameras/{cam_id}/talk/clip")
@@ -1144,12 +1226,12 @@ async def talk_clip(cam_id: str, request: Request):
     c = cam_or_404(cam_id).cfg
     if c.talk == "off":
         raise HTTPException(400, "Two-way audio is off for this camera. Turn it on in the camera's settings under Two-way talk.")
-    if not a.go2rtc or not a.go2rtc.healthy:
+    if c.talk != "reolink" and (not a.go2rtc or not a.go2rtc.healthy):
         raise HTTPException(503, "go2rtc isn't running")
     body = await request.body()
     if not body or len(body) > 8_000_000:
         raise HTTPException(400, "Send an audio clip up to 8 MB")
-    if cam_id not in a.talk_codec:
+    if c.talk != "reolink" and cam_id not in a.talk_codec:
         a.talk_codec[cam_id] = (await asyncio.to_thread(probe_backchannel, _expand_env(c.talk_url or c.record_url or ""))).get("codec")
     suffix = {"audio/mp4": ".m4a", "audio/m4a": ".m4a", "audio/aac": ".aac", "audio/webm": ".webm", "audio/ogg": ".ogg",
               "audio/wav": ".wav", "audio/mpeg": ".mp3"}.get(request.headers.get("content-type", "").split(";")[0], ".m4a")
@@ -1159,7 +1241,12 @@ async def talk_clip(cam_id: str, request: Request):
     with open(path, "wb") as f:
         f.write(body)
     try:
-        await asyncio.to_thread(play_clip, a.go2rtc.api, cam_id, path, a.talk_codec.get(cam_id))
+        if c.talk == "reolink":
+            await _bc_clip(c, path)
+        else:
+            await asyncio.to_thread(play_clip, a.go2rtc.api, cam_id, path, a.talk_codec.get(cam_id))
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e))
     finally:
