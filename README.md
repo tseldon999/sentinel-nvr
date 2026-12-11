@@ -23,7 +23,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/tseldon999/sentinel-nvr/
 | Option | Effect |
 | --- | --- |
 | `--update <ctid>` | Update that container in place |
-| `--branch <name>` or `--version v2.0.0` | Install a branch or tag |
+| `--branch <name>` or `--version v2.7.0` | Install a branch or tag |
 | `--repo <user/repo>` | Pull from another repo |
 | `--local <file.tar.gz>` | Use a local bundle instead of downloading |
 
