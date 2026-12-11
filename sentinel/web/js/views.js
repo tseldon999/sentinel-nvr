@@ -700,16 +700,18 @@ function openPresets(camId, anchor, onChange) {
   function render() {
     const p = st.features.ptz || {};
     const presets = p.presets || [];
-    fill(body, 
+    const lim = st.via === "baichuan";
+    fill(body,
+      st.note && h("p", { class: "muted", style: { fontSize: "13px" } }, st.note),
       h("div", { class: "field" }, h("label", {}, "Save where the camera is pointing now"),
         h("div", { class: "row", style: { gap: "8px" } }, nameIn,
           h("button", { class: "pill primary", icon: "plus", onclick: () => { ptzApi({ action: "preset_save", name: nameIn.value.trim() }, "Preset saved"); nameIn.value = ""; } }, "Save"))),
       h("h6", { class: "pp-h" }, `Presets (${presets.length})`),
       presets.length ? h("div", { class: "pp-list" }, ...presets.map((pr) => h("div", { class: "pp-row" },
         h("button", { class: "pp-go", title: "Go there", onclick: () => ptzApi({ action: "preset_goto", id: pr.id }) }, iconEl("pin", "ic sm"), h("span", {}, pr.name)),
-        h("button", { class: "icon-btn sm", title: "Rename", html: icon("edit"), onclick: async () => {
+        !lim && h("button", { class: "icon-btn sm", title: "Rename", html: icon("edit"), onclick: async () => {
           const n = await prompt2("Rename preset", pr.name); if (n) ptzApi({ action: "preset_rename", id: pr.id, name: n }, "Renamed"); } }),
-        h("button", { class: "icon-btn sm", title: "Delete", html: icon("trash"), onclick: async () => {
+        !lim && h("button", { class: "icon-btn sm", title: "Delete", html: icon("trash"), onclick: async () => {
           if (await confirmBox(`Delete the preset "${pr.name}"?`)) ptzApi({ action: "preset_delete", id: pr.id }, "Preset deleted"); } }))))
         : h("p", { class: "muted" }, "No presets yet. Point the camera, name the position above and save it."),
       p.patrols !== undefined && h("h6", { class: "pp-h" }, "Patrols"),

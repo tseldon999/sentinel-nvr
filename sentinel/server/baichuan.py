@@ -63,7 +63,8 @@ def endpoints(t: dict) -> dict:
     {"control": (host, http_port, https, bc_port, channel, direct), "talk": same-or-None}."""
     bc_port = int(t.get("bc_port") or 9000)
     direct = (t.get("direct") or "").strip()
-    nvr = (t["host"], int(t.get("port") or 80), bool(t.get("https")), bc_port, int(t.get("channel") or 0), False)
+    # _bc_only: the HTTP API was refused, so let reolink_aio work over Baichuan alone.
+    nvr = (t["host"], int(t.get("port") or 80), bool(t.get("https")), bc_port, int(t.get("channel") or 0), bool(t.get("_bc_only")))
     if direct:
         d = (direct, 80, False, bc_port, 0, True)
         return {"control": d, "talk": d}
@@ -117,7 +118,7 @@ async def _set(ep, user, pw, feature, value):
     elif feature == "ir":
         await h.set_ir_lights(ch, str(value).lower() not in ("off", "0", "false"))
     elif feature == "status_led":
-        await h.set_status_led(ch, value if isinstance(value, bool) else str(value))
+        await h.set_status_led(ch, value if isinstance(value, bool) else str(value) in ("On", "on", "1", "true", "True"))
     elif feature == "doorbell_light":
         await h.set_status_led(ch, str(value), doorbell=True)
     elif feature == "siren":
@@ -369,3 +370,106 @@ async def talk_pcm(s: TalkSession, pcm: bytes, flush=False):
 
 async def close_talk(s: TalkSession):
     await run_async(s.close(), timeout=40)
+
+
+# ---------------------------------------------------------------------------------------------- PTZ + state
+# For cameras whose HTTP API is turned off (new Reolink firmware ships that way): presets and moves over Baichuan,
+# as neolink does. 18 = PtzControl, 19 = PtzPreset set/goto, 190 = PtzPreset list.
+PTZ_CONTROL, PTZ_PRESET, GET_PTZ_PRESET = 18, 19, 190
+
+
+async def _xml_cmd(ep, user, pw, cmd: int, inner: str = "") -> str:
+    h = await _host(ep, user, pw, full=False)
+    ch = ep[4]
+    body = f'<?xml version="1.0" encoding="UTF-8" ?>\n<body>\n{inner}\n</body>\n' if inner else ""
+    return await h.baichuan.send(cmd, extension=_EXT.format(ch=ch), body=body, ch_id=ch + 1, retry=1)
+
+
+def _preset_xml(ch, pid, command, name=None):
+    n = f"<name>{_esc(name)}</name>\n" if name is not None else ""
+    return (f'<PtzPreset version="1.1">\n<channelId>{ch}</channelId>\n<presetList>\n<preset>\n<id>{int(pid)}</id>\n'
+            f"{n}<command>{command}</command>\n</preset>\n</presetList>\n</PtzPreset>")
+
+
+def _esc(s: str) -> str:
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")[:31]
+
+
+def parse_presets(xml: str) -> list[dict]:
+    out = []
+    for m in re.finditer(r"<preset>(.*?)</preset>", xml or "", re.S):
+        pid, name = _x(m.group(1), "id"), _x(m.group(1), "name")
+        if pid is not None and (name or "").strip():
+            out.append({"id": int(pid), "name": name})
+    return out
+
+
+def _call(t, coro_fn, *args, timeout=20):
+    ep = endpoints(t)["control"]
+    try:
+        return run(coro_fn(ep, t["username"], t["password"], *args), timeout=timeout)
+    except Exception as e:
+        raise RuntimeError(f"Reolink protocol: {err_text(e)}") from e
+
+
+async def _presets(ep, user, pw):
+    return parse_presets(await _xml_cmd(ep, user, pw, GET_PTZ_PRESET))
+
+
+async def _preset(ep, user, pw, pid, command, name):
+    await _xml_cmd(ep, user, pw, PTZ_PRESET, _preset_xml(ep[4], pid, command, name))
+
+
+async def _move(ep, user, pw, command, speed):
+    await _xml_cmd(ep, user, pw, PTZ_CONTROL,
+                   f'<PtzControl version="1.1">\n<channelId>{ep[4]}</channelId>\n<speed>{int(speed)}</speed>\n'
+                   f"<command>{command}</command>\n</PtzControl>")
+
+
+def presets(t) -> list[dict]:
+    return _call(t, _presets)
+
+
+def preset_set(t, pid: int, name: str):
+    _call(t, _preset, pid, "setPos", name)
+
+
+def preset_goto(t, pid: int):
+    _call(t, _preset, pid, "toPos", None)
+
+
+def ptz_move(t, command: str, speed: int = 32):
+    """command: left, right, up, down, leftUp, leftDown, rightUp, rightDown, zoomInc, zoomDec, stop"""
+    _call(t, _move, command, speed, timeout=8)
+
+
+async def _state(ep, user, pw):
+    ch = ep[4]
+    f: dict = {}
+    try:
+        h = await _host(ep, user, pw)
+    except Exception as e:  # noqa: BLE001 - the capability scan can fail on odd firmware; presets may still work
+        log.info("Reolink protocol capability scan on %s failed: %s", ep[0], err_text(e))
+        h = None
+        await _host(ep, user, pw, full=False)  # raises if we can't even log in
+    if h is None:
+        pass
+    elif h.supported(ch, "floodLight"):
+        f["floodlight"] = {"on": bool(h.whiteled_state(ch)), "brightness": h.whiteled_brightness(ch), "mode": h.whiteled_mode(ch)}
+    if h and h.supported(ch, "ir_lights"):
+        f["ir"] = {"value": "Auto" if h.ir_enabled(ch) else "Off", "options": ["Auto", "Off"]}
+    if h and h.supported(ch, "status_led"):
+        f["status_led"] = {"value": "On" if h.status_led_enabled(ch) else "Off", "options": ["On", "Off"], "key": "state"}
+    if h and (h.supported(ch, "siren_play") or h.supported(ch, "siren")):
+        f["siren"] = {}
+    try:
+        ps = parse_presets(await _xml_cmd(ep, user, pw, GET_PTZ_PRESET))
+        if ps or (h and h.supported(ch, "ptz_presets")) or not h:
+            f["ptz"] = {"presets": ps, "limited": True}
+    except Exception as e:  # noqa: BLE001
+        log.debug("presets over Baichuan: %s", e)
+    return f
+
+
+def state(t) -> dict:
+    return _call(t, _state, timeout=40)

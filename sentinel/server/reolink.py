@@ -148,6 +148,9 @@ class ReolinkCamera:
         self.chn: dict = {}
         self.probed = 0.0
         self.answers: dict = {}
+        self.bc_mode = False  # True when the HTTP API is off and we're using Reolink's own protocol
+        self.bc_features: dict = {}
+        self.http_error = ""
 
     # ------------------------------------------------------------------ reading
     GETS = ["GetWhiteLed", "GetIrLights", "GetPowerLed", "GetIsp", "GetAiCfg", "GetAudioCfg", "GetMask",
@@ -158,6 +161,31 @@ class ReolinkCamera:
     ACTION = {"GetZoomFocus": 1}  # action 1 also returns the value ranges
 
     def refresh(self) -> dict:
+        try:
+            out = self._refresh_http()
+            self.bc_mode = False
+            self.t.pop("_bc_only", None)
+            return out
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            # HTTP API off or blocked (newer Reolink firmware ships with it off). Use Reolink's own protocol on
+            # port 9000 instead, like the Reolink app and camera.ui. Fewer controls, but lights, siren and presets work.
+            from . import baichuan
+            self.http_error = f"{self.t['host']}:{self.s.port} refused ({e.__class__.__name__})"
+            if not baichuan.AVAILABLE:
+                raise RuntimeError(f"The camera's HTTP API at {self.http_error}. Turn on HTTP or HTTPS in the Reolink app "
+                                   "(Settings → Network → Advanced → Server settings) or update Sentinel for Reolink-protocol support.") from e
+            self.t["_bc_only"] = True
+            try:
+                self.bc_features = baichuan.state(self.t)
+            except Exception as be:  # noqa: BLE001
+                raise RuntimeError(f"The camera's HTTP API at {self.http_error}, and Reolink's protocol on port "
+                                   f"{self.t.get('bc_port') or 9000} didn't work either: {be}. Turn on HTTP in the Reolink app "
+                                   "(Settings → Network → Advanced → Server settings) or check the address.") from be
+            self.bc_mode = True
+            self.probed = time.time()
+            return self.state()
+
+    def _refresh_http(self) -> dict:
         if not self.ability:
             ab = self.s.one("GetAbility", {"User": {"userName": self.t["username"]}}).get("Ability", {})
             chs = ab.get("abilityChn") or [{}]
@@ -199,6 +227,10 @@ class ReolinkCamera:
         return None
 
     def state(self) -> dict:
+        if getattr(self, "bc_mode", False):
+            f = dict(self.bc_features or {})
+            return {"features": f, "channel": self.ch, "host": self.t["host"], "updated": self.probed, "via": "baichuan",
+                    "note": f"HTTP API off ({self.http_error}); using Reolink's protocol, so only some controls are available."}
         r, chn = self.raw, self.chn
         f: dict = {}
         wl = (r.get("GetWhiteLed") or {}).get("WhiteLed")
@@ -327,9 +359,10 @@ class ReolinkCamera:
                 return
             except Exception as e:  # noqa: BLE001
                 log.info("Baichuan %s on %s failed (%s); trying the HTTP API", feature, self.t.get("direct") or self.t["host"], e)
-                if self.t.get("protocol") == "baichuan":
+                if self.t.get("protocol") == "baichuan" or self.bc_mode:
                     raise RuntimeError(f"Reolink protocol: {e}") from e
         self.last_via = "http"
+        self._bc_unsupported("This control")
         if feature == "floodlight":
             v = value if isinstance(value, dict) else {"on": bool(value)}
             p = {"channel": ch}
@@ -426,29 +459,46 @@ class ReolinkCamera:
         used = {p["id"] for p in self.state()["features"].get("ptz", {}).get("presets", [])}
         if pid is None:
             pid = next(i for i in range(1, 65) if i not in used)
+        if getattr(self, "bc_mode", False):
+            from . import baichuan
+            baichuan.preset_set(self.t, int(pid), (name or f"Preset {pid}")[:31])
+            return pid
         self._set("SetPtzPreset", {"PtzPreset": {"channel": self.ch, "enable": 1, "id": int(pid), "name": (name or f"Preset {pid}")[:31]}})
         return pid
 
     def preset_rename(self, pid: int, name: str):
+        self._bc_unsupported("Renaming presets")
         self._set("SetPtzPreset", {"PtzPreset": {"channel": self.ch, "enable": 1, "id": int(pid), "name": name[:31]}})
         # Note: on most Reolinks, SetPtzPreset with an existing id also re-saves the current position.
 
+    def _bc_unsupported(self, what: str):
+        if getattr(self, "bc_mode", False):
+            raise RuntimeError(f"{what} needs the camera's HTTP API, which is off. Turn on HTTP in the Reolink app "
+                               "(Settings → Network → Advanced → Server settings).")
+
     def preset_delete(self, pid: int):
+        self._bc_unsupported("Deleting presets")
         self._set("SetPtzPreset", {"PtzPreset": {"channel": self.ch, "enable": 0, "id": int(pid), "name": ""}})
 
     def preset_goto(self, pid: int, speed: int = 32):
+        if getattr(self, "bc_mode", False):
+            from . import baichuan
+            return baichuan.preset_goto(self.t, int(pid))
         self._set("PtzCtrl", {"channel": self.ch, "op": "ToPos", "id": int(pid), "speed": int(speed)})
 
     def patrol(self, pid: int, run: bool):
+        self._bc_unsupported("Patrols")
         self._set("PtzCtrl", {"channel": self.ch, "op": "StartPatrol" if run else "StopPatrol", "id": int(pid)})
 
     def patrol_save(self, pid: int, name: str, presets: list[dict]):
+        self._bc_unsupported("Patrols")
         pts = [{"id": int(p["id"]), "dwellTime": max(1, min(60, int(p.get("dwell", 10)))), "speed": max(1, min(64, int(p.get("speed", 32))))}
                for p in presets][:16]
         self._set("SetPtzPatrol", {"PtzPatrol": {"channel": self.ch, "enable": 1 if pts else 0, "id": int(pid),
                                                   "running": 0, "name": (name or f"Patrol {pid + 1}")[:31], "preset": pts}})
 
     def guard(self, action: str, timeout: int | None = None):
+        self._bc_unsupported("The guard position")
         p: dict = {"channel": self.ch}
         if action == "set":
             p.update(cmdStr="setPos", bSaveCurrentPos=1, benable=1)
@@ -461,6 +511,7 @@ class ReolinkCamera:
         self._set("SetPtzGuard", {"PtzGuard": p})
 
     def calibrate(self):
+        self._bc_unsupported("Calibration")
         self._set("PtzCheck", {"channel": self.ch})
 
 

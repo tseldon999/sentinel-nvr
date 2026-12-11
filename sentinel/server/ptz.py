@@ -35,7 +35,11 @@ def make_ptz(cam_cfg) -> "PTZ | None":
     user = _expand_env(p.get("username") or user or "")
     pw = _expand_env(p.get("password") or pw or "")
     if p["type"] == "reolink":
-        return ReolinkPTZ(host, user, pw, int(p.get("port") or 80), p.get("https", False), int(p.get("channel", 0)))
+        r = ReolinkPTZ(host, user, pw, int(p.get("port") or 80), p.get("https", False), int(p.get("channel", 0)))
+        rl = getattr(cam_cfg, "reolink", None) or {}
+        r.t["bc_port"] = p.get("bc_port") or rl.get("bc_port") or 9000
+        r.t["direct"] = rl.get("direct") or ""
+        return r
     return OnvifPTZ(host, int(p.get("port") or 8000), user, pw)
 
 
@@ -60,6 +64,8 @@ class ReolinkPTZ(PTZ):
     def __init__(self, host, user, pw, port=80, https=False, channel=0):
         self.base = f"{'https' if https else 'http'}://{host}:{port}/cgi-bin/api.cgi"
         self.user, self.pw, self.channel = user, pw, channel
+        self.t = {"host": host, "port": port, "https": https, "channel": channel, "username": user, "password": pw, "_bc_only": True}
+        self.bc = False  # HTTP API off: send moves over Reolink's own protocol (port 9000)
         self.token, self.token_exp = None, 0.0
         self.lock = threading.Lock()  # guards the token only - never held during a PTZ request
         # One kept-alive client: no TCP/TLS setup per command, and a stop can go out while a move is in flight.
@@ -74,21 +80,59 @@ class ReolinkPTZ(PTZ):
         tok = data["value"]["Token"]
         self.token, self.token_exp = tok["name"], time.time() + int(tok.get("leaseTime", 3600)) - 60
 
-    def _token(self) -> str:
-        with self.lock:
-            if not self.token or time.time() > self.token_exp:
-                self._login()
-            return self.token
+    def _bc_cmd(self, cmd: str, param: dict):
+        from . import baichuan
+        op = param.get("op", "")
+        if cmd == "PtzCtrl" and op == "ToPos":
+            return baichuan.preset_goto(self.t, int(param["id"]))
+        if cmd == "PtzCtrl":
+            name = op[0].lower() + op[1:] if op else "stop"
+            return baichuan.ptz_move(self.t, name, int(param.get("speed") or 32))
+        if cmd == "GetPtzPreset":
+            return {"PtzPreset": [dict(p, enable=1) for p in baichuan.presets(self.t)]}
+        raise RuntimeError(f"{cmd} needs the camera's HTTP API, which is off")
 
     def _cmd(self, cmd: str, param: dict, retry: bool = True):
-        r = self.http.post(f"{self.base}?cmd={cmd}&token={self._token()}", json=[{"cmd": cmd, "param": param}])
+        if self.bc:
+            return self._bc_cmd(cmd, param)
+        try:
+            return self._http_cmd(cmd, param, retry)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            from . import baichuan
+            if not baichuan.AVAILABLE:
+                raise
+            log.info("Reolink PTZ %s: HTTP refused, using Reolink's protocol", self.t["host"])
+            self.bc = True
+            return self._bc_cmd(cmd, param)
+
+    def _token(self) -> str:
+        if self.bc:
+            return ""
+        with self.lock:
+            if not self.token or time.time() > self.token_exp:
+                try:
+                    self._login()
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    from . import baichuan
+                    if not baichuan.AVAILABLE:
+                        raise
+                    log.info("Reolink PTZ %s: HTTP refused, using Reolink's protocol", self.t["host"])
+                    self.bc = True
+                    return ""
+            return self.token
+
+    def _http_cmd(self, cmd: str, param: dict, retry: bool = True):
+        tok = self._token()
+        if self.bc:
+            return self._bc_cmd(cmd, param)
+        r = self.http.post(f"{self.base}?cmd={cmd}&token={tok}", json=[{"cmd": cmd, "param": param}])
         data = r.json()[0]
         if data.get("code") != 0:
             if "token" in str(data).lower() or "login" in str(data).lower():
                 with self.lock:
                     self.token = None
                 if retry:
-                    return self._cmd(cmd, param, False)
+                    return self._http_cmd(cmd, param, False)
             raise RuntimeError(f"Reolink {cmd} failed: {data.get('error', data)}")
         return data.get("value", {})
 
