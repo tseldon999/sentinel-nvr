@@ -162,7 +162,10 @@ input[type=range] { accent-color: var(--accent); }
 .det .th img { width: 100%; height: 100%; object-fit: cover; }
 .det .th .new { position: absolute; top: 8px; left: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgb(0 0 0 / .4); }
 .det .th .lb { position: absolute; bottom: 6px; left: 6px; transform: scale(.88); transform-origin: left bottom; }
-.det .tm { text-align: center; color: var(--muted); margin-top: 6px; font-size: 13px; }
+.det .tm { display: flex; align-items: center; justify-content: center; gap: 5px; color: var(--muted); margin-top: 6px; font-size: 13px; }
+.det .tm .tk { display: inline-flex; color: var(--text-2); }
+.det .tm .tk svg { width: 15px; height: 15px; }
+.det .tm .k-person { color: var(--person); } .det .tm .k-vehicle { color: var(--vehicle); } .det .tm .k-animal { color: var(--animal); } .det .tm .k-package { color: var(--package); }
 
 .rec-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
 .rec { position: relative; aspect-ratio: 1; border-radius: 14px; overflow: hidden; background: var(--panel-2); cursor: pointer; }

@@ -48,7 +48,8 @@ const WIDGETS = {
       el.append(...(o.title ? [h("div", { class: "wtitle" }, o.title)] : []), strip);
       const ok = (ev) => (!o.cameras?.length || o.cameras.includes(ev.camera)) && (!o.labels?.length || o.labels.includes(ev.label));
       const item = (ev, fresh) => h("div", { class: "det", onclick: () => openEvent(ev.id) }, h("div", { class: "th" },
-        h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }), (fresh || !ev.end) && h("span", { class: "new" })), h("div", { class: "tm" }, fmtTime(ev.start)));
+        h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }), (fresh || !ev.end) && h("span", { class: "new" })),
+        h("div", { class: "tm", title: ev.sub_label || ev.label }, h("span", { class: `tk k-${kindOf(ev.label)}`, html: icon(kindIcon(ev.label), "ic sm") }), h("span", {}, fmtTime(ev.start))));
       const p = new URLSearchParams({ limit: 30 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
       api(`api/events?${p}`).then((evs) => fill(strip, ...(evs.length ? evs.map((e) => item(e)) : [h("div", { class: "empty" }, "No detections yet")])));
       return on((m) => { if (m.type === "event_new" && ok(m.event)) { $(".empty", strip)?.remove(); strip.prepend(item(m.event, true)); } });
