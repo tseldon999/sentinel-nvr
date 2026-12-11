@@ -41,7 +41,7 @@ const optCams = () => S.config.cameras.map((c) => [c.id, c.name]);
 const optLabels = () => S.config.labels.map((l) => [l, title(l)]);
 const optGroups = () => [["", "All groups"], ...[...new Set(S.config.cameras.map((c) => c.group || "Default"))].map((g) => [g, g])];
 const WIDGETS = {
-  detections: { name: "Recent detections", desc: "Latest event thumbnails", icon: "gallery", w: 12, h: 4,
+  detections: { name: "Recent detections", desc: "Latest event thumbnails", icon: "gallery", w: 12, h: 3,
     opts: [{ k: "cameras", l: "Cameras", t: "multi", o: optCams }, { k: "labels", l: "Objects", t: "multi", o: optLabels }, { k: "title", l: "Title", t: "text" }],
     render(el, o) {
       const strip = h("div", { class: "det-strip" });
