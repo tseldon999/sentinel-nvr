@@ -1355,7 +1355,7 @@ SECTIONS = [k for k in DEFAULTS]
 
 
 MASK = "••••••••"
-SECRET_KEYS = ("password", "api_key", "expo_access_token")
+SECRET_KEYS = ("password", "direct_password", "api_key", "expo_access_token")
 
 
 def _mask(d):

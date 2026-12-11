@@ -72,32 +72,62 @@ def endpoints(t: dict) -> dict:
     return {"control": nvr, "talk": nvr}
 
 
+def creds(t: dict, ep: tuple) -> tuple[str, str]:
+    """Username/password for an endpoint. A camera reached on its own IP has its own login, which is often not
+    the NVR's: use direct_username/direct_password when set."""
+    if t.get("direct") and ep[0] == t["direct"].strip():
+        from .config import _expand_env
+        return (_expand_env(t.get("direct_username") or "") or t["username"],
+                _expand_env(t.get("direct_password") or "") or t["password"])
+    return t["username"], t["password"]
+
+
+_bad_login: dict[tuple, float] = {}
+LOCKOUT_WAIT = 120  # Reolink cameras lock the account for a while after ~5 wrong passwords in a row
+
+
 async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
     if not AVAILABLE:
         raise RuntimeError("Baichuan support needs the reolink_aio package (pip install reolink_aio)")
     host, port, https, bc_port, _ch, direct = ep
     key = (host, port, bc_port, user)
+    bad = _bad_login.get((key, pw))
+    if bad and time.time() - bad < LOCKOUT_WAIT:
+        raise RuntimeError(f"the camera rejected the username or password a moment ago (user \"{user}\"). Not trying again "
+                           f"for {int(LOCKOUT_WAIT - (time.time() - bad))} s so the camera doesn't lock the account")
     lock = _host_locks.setdefault(key, asyncio.Lock())
     async with lock:
+        h = _hosts.get(key)
+        if h is not None and getattr(h, "_sentinel_pw", pw) != pw:  # password changed in settings
+            _hosts.pop(key, None); _ready.pop(key, None)
+            try:
+                await h.logout()
+            except Exception:  # noqa: BLE001
+                pass
         h = _hosts.get(key)
         if h is None:
             # A camera on its own IP: start on Baichuan only (like camera.ui), reolink_aio switches to HTTP by
             # itself if the camera has it turned on. Through an NVR: HTTP + Baichuan.
             h = Host(host, user, pw, port=None if direct else port, use_https=None if direct else https,
                      bc_port=bc_port, bc_only=direct, timeout=15)
+            h._sentinel_pw = pw
             _hosts[key] = h
         if not full:  # talk only needs a logged-in Baichuan session, not the full capability scan
             try:
                 await h.baichuan.login()
-            except Exception:
+            except Exception as e:
                 _hosts.pop(key, None)
                 _ready.pop(key, None)
+                if _is_cred_error(e):
+                    _bad_login[(key, pw)] = time.time()
                 raise
             return h
         if time.time() - _ready.get(key, 0) > 600:  # (re)read capabilities every 10 minutes
             try:
                 await h.get_host_data()
-            except Exception:
+            except Exception as e:
+                if _is_cred_error(e):
+                    _bad_login[(key, pw)] = time.time()
                 _hosts.pop(key, None)
                 _ready.pop(key, None)
                 try:
@@ -137,7 +167,18 @@ BC_FEATURES = {"floodlight", "ir", "status_led", "doorbell_light", "siren"}
 _down: dict[tuple, float] = {}  # endpoint → time it last failed to connect (skip it for a while)
 
 
+def _is_cred_error(e: BaseException) -> bool:
+    return type(e).__name__ in ("CredentialsInvalidError", "LoginAccountDeviceError") or "401" in str(e) or "Invalid credentials" in str(e)
+
+
 def err_text(e: BaseException) -> str:
+    name = type(e).__name__
+    if name == "LoginAccountDeviceError":
+        return ("the camera is set up as an 'account device' in the Reolink app, which blocks local logins. "
+                "Switch it back to a local device (Reolink: Introduction to Local Device and Account Device)")
+    if _is_cred_error(e):
+        return ("the camera rejected the username or password. A camera on its own IP has its own login, often different "
+                "from the NVR's: fill in Camera username/password for direct connection")
     s = str(e).strip()
     if isinstance(e, (TimeoutError, asyncio.TimeoutError)) or not s:
         return "no answer (is port 9000 reachable, and the camera online?)" if not s else s
@@ -150,7 +191,7 @@ def set_feature(t: dict, feature: str, value) -> None:
     if time.time() - _down.get(ep, 0) < 300 and t.get("protocol") != "baichuan":
         raise RuntimeError("skipped: it didn't answer a moment ago")
     try:
-        run(_set(ep, t["username"], t["password"], feature, value), timeout=20)
+        run(_set(ep, *creds(t, ep), feature, value), timeout=20)
     except KeyError:
         raise
     except Exception as e:
@@ -344,7 +385,7 @@ async def check_talk(t: dict) -> dict:
     """{"supported": bool, "detail": str, "rate": int} for the camera's talk endpoint."""
     ep = talk_target(t)
     try:
-        a = await run_async(_ability(ep, t["username"], t["password"]), timeout=15)
+        a = await run_async(_ability(ep, *creds(t, ep)), timeout=15)
     except Exception as e:
         where = f"the camera at {ep[0]}:{ep[3]}" if ep[5] else f"{ep[0]}:{ep[3]} (channel {ep[4] + 1})"
         return {"supported": False, "detail": f"Couldn't ask {where} about talk over Reolink's protocol: {err_text(e)}"}
@@ -359,7 +400,7 @@ async def check_talk(t: dict) -> dict:
 
 async def open_talk(t: dict) -> TalkSession:
     try:
-        return await run_async(_open(talk_target(t), t["username"], t["password"]), timeout=15)
+        return await run_async(_open(talk_target(t), *creds(t, talk_target(t))), timeout=15)
     except Exception as e:
         raise RuntimeError(err_text(e)) from e
 
@@ -407,7 +448,7 @@ def parse_presets(xml: str) -> list[dict]:
 def _call(t, coro_fn, *args, timeout=20):
     ep = endpoints(t)["control"]
     try:
-        return run(coro_fn(ep, t["username"], t["password"], *args), timeout=timeout)
+        return run(coro_fn(ep, *creds(t, ep), *args), timeout=timeout)
     except Exception as e:
         raise RuntimeError(f"Reolink protocol: {err_text(e)}") from e
 
