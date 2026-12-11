@@ -22,6 +22,8 @@ from .ptz import creds_from_url
 
 log = logging.getLogger("sentinel.reolink")
 
+CHIME_TONES = {0: "Citybird", 1: "Original tune", 2: "Piano key", 3: "Loop", 4: "Attraction", 5: "Hop hop",
+               6: "Good day", 7: "Operetta", 8: "Moonlight", 9: "Way back home"}
 FLOOD_MODES = {0: "Off", 1: "Night, on motion", 2: "Always on at night", 3: "Schedule", 4: "Adaptive (auto)", 5: "Adaptive"}
 LED_STATES = {"On": "On", "Off": "Off", "KeepOn": "Always on", "KeepOff": "Always off", "Always": "Always"}
 
@@ -45,16 +47,29 @@ class Session:
             return s
 
     def __init__(self, host, port, https, user, pw):
+        self.host, self.port, self.https = host, port, https
         self.base = f"{'https' if https else 'http'}://{host}:{port}/cgi-bin/api.cgi"
         self.user, self.pw = user, pw
         self.token, self.exp = None, 0.0
         self.lock = threading.Lock()
         self.http = httpx.Client(timeout=8, verify=False, limits=httpx.Limits(max_connections=4))
 
+    def _post(self, url_tail: str, body):
+        try:
+            return self.http.post(f"{self.base}{url_tail}", json=body)
+        except httpx.ConnectError:
+            # Newer Reolink firmware turns HTTP off and leaves only HTTPS on 443: switch over once.
+            if self.https or self.port != 80:
+                raise
+            self.https, self.port = True, 443
+            self.base = f"https://{self.host}:443/cgi-bin/api.cgi"
+            log.info("Reolink %s: HTTP refused, using HTTPS", self.host)
+            return self.http.post(f"{self.base}{url_tail}", json=body)
+
     def _token(self) -> str:
         with self.lock:
             if not self.token or time.time() > self.exp:
-                r = self.http.post(f"{self.base}?cmd=Login", json=[{"cmd": "Login", "param": {
+                r = self._post("?cmd=Login", [{"cmd": "Login", "param": {
                     "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
                 d = r.json()[0]
                 if d.get("code") != 0:
@@ -68,7 +83,7 @@ class Session:
         if not cmds:
             return []
         body = [{"action": 0, **c} for c in cmds]
-        r = self.http.post(f"{self.base}?cmd={cmds[0]['cmd']}&token={self._token()}", json=body)
+        r = self._post(f"?cmd={cmds[0]['cmd']}&token={self._token()}", body)
         try:
             out = r.json()
         except ValueError:
@@ -132,22 +147,47 @@ class ReolinkCamera:
         self.ability: dict = {}
         self.chn: dict = {}
         self.probed = 0.0
+        self.answers: dict = {}
 
     # ------------------------------------------------------------------ reading
     GETS = ["GetWhiteLed", "GetIrLights", "GetPowerLed", "GetIsp", "GetAiCfg", "GetAudioCfg", "GetMask",
             "GetPushV20", "GetRecV20", "GetEmailV20", "GetFtpV20", "GetAudioAlarmV20",
             "GetPush", "GetRec", "GetEmail", "GetFtp", "GetAudioAlarm",
-            "GetPtzPreset", "GetPtzPatrol", "GetPtzGuard"]
+            "GetPtzPreset", "GetPtzPatrol", "GetPtzGuard",
+            "GetAutoFocus", "GetZoomFocus", "GetAudioFileList", "GetAutoReply", "GetDingDongList"]
+    ACTION = {"GetZoomFocus": 1}  # action 1 also returns the value ranges
 
     def refresh(self) -> dict:
         if not self.ability:
             ab = self.s.one("GetAbility", {"User": {"userName": self.t["username"]}}).get("Ability", {})
             chs = ab.get("abilityChn") or [{}]
             self.ability, self.chn = ab, (chs[self.ch] if self.ch < len(chs) else {})
-        res = self.s.batch([{"cmd": c, "param": {"channel": self.ch}} for c in self.GETS])
+        res = self.s.batch([{"cmd": c, "action": self.ACTION.get(c, 0), "param": {"channel": self.ch}} for c in self.GETS])
+        self.answers = {c: r for c, r in zip(self.GETS, res)}
         self.raw = {c: (r.get("value") or {}) for c, r in zip(self.GETS, res) if r.get("code") == 0}
+        for c, r in zip(self.GETS, res):
+            if c == "GetZoomFocus" and r.get("code") == 0 and r.get("range"):
+                self.raw["GetZoomFocusRange"] = r["range"]
+        # Each paired chime's own settings (volume, LED)
+        chimes = ((self.raw.get("GetDingDongList") or {}).get("DingDongList") or {}).get("pairedlist") or []
+        if chimes:
+            opt = self.s.batch([{"cmd": "DingDongOpt", "param": {"DingDong": {"channel": self.ch, "id": c["deviceId"], "option": 2}}} for c in chimes])
+            self.raw["chimes"] = {c["deviceId"]: (o.get("value") or {}).get("DingDong", {}) for c, o in zip(chimes, opt) if o.get("code") == 0}
         self.probed = time.time()
         return self.state()
+
+    def debug(self) -> dict:
+        """What the camera answered to each command, for the Details view."""
+        self.refresh()
+        out = {}
+        for c, r in self.answers.items():
+            if r.get("code") == 0:
+                out[c] = "ok"
+            else:
+                e = r.get("error") or {}
+                out[c] = f"{e.get('detail') or 'error'} ({e.get('rspCode', r.get('code'))})"
+        out["_ability"] = {k: v for k, v in self.chn.items() if isinstance(v, dict) and v.get("ver")}
+        return out
 
     def _sched(self, name: str) -> tuple[str, dict] | None:
         """(command, settings) for Push/Rec/Email/Ftp/AudioAlarm, preferring the V20 API."""
@@ -170,10 +210,14 @@ class ReolinkCamera:
             f["ir"] = {"value": ir.get("state", "Auto"), "options": ["Auto", "On", "Off"] if _ver(chn, "supportIrOn") else ["Auto", "Off"]}
         pl = (r.get("GetPowerLed") or {}).get("PowerLed")
         if pl:
-            key = "eDoorbellLightState" if "eDoorbellLightState" in pl and "state" not in pl else "state"
-            val = pl.get(key)
-            opts = ["On", "Off"] if val in ("On", "Off") else list(LED_STATES)
-            f["status_led"] = {"value": val, "options": opts, "key": key}
+            if "state" in pl:
+                val = pl.get("state")
+                f["status_led"] = {"value": val, "options": ["On", "Off"] if val in ("On", "Off") else list(LED_STATES), "key": "state"}
+            if "eDoorbellLightState" in pl:
+                # The doorbell button's ring light
+                f["doorbell_light"] = {"value": pl["eDoorbellLightState"], "key": "eDoorbellLightState",
+                                       "options": ["KeepOff", "Off", "On", "KeepOn"],
+                                       "labels": {"KeepOff": "Off", "Off": "Auto", "On": "On at night", "KeepOn": "Always on", "Always": "Always on"}}
         isp = (r.get("GetIsp") or {}).get("Isp")
         if isp:
             if "dayNight" in isp:
@@ -186,8 +230,31 @@ class ReolinkCamera:
         au = (r.get("GetAudioCfg") or {}).get("AudioCfg")
         if au and "volume" in au:
             f["volume"] = {"value": au.get("volume")}
-            if "talkAndReplyVolume" in au:
-                f["talk_volume"] = {"value": au.get("talkAndReplyVolume")}
+        if au and "talkAndReplyVolume" in au:
+            f["talk_volume"] = {"value": au.get("talkAndReplyVolume")}
+        if au and "visitorVolume" in au:
+            f["ring_volume"] = {"value": au.get("visitorVolume")}
+        if au and "visitorLoudspeaker" in au:
+            f["button_sound"] = {"on": bool(au.get("visitorLoudspeaker"))}
+        af = (r.get("GetAutoFocus") or {}).get("AutoFocus")
+        if af is not None and "disable" in af:
+            f["autofocus"] = {"on": af.get("disable") == 0}
+        zf = (r.get("GetZoomFocus") or {}).get("ZoomFocus")
+        if zf and isinstance(zf.get("focus"), dict):
+            rng = ((r.get("GetZoomFocusRange") or {}).get("ZoomFocus") or {}).get("focus", {}).get("pos", {})
+            f["focus"] = {"value": zf["focus"].get("pos"), "min": rng.get("min", 0), "max": rng.get("max", 256)}
+        files = (r.get("GetAudioFileList") or {}).get("AudioFileList")
+        ar = (r.get("GetAutoReply") or {}).get("AutoReply")
+        if files is not None or ar is not None:
+            f["quick_reply"] = {"files": [{"id": x.get("id"), "name": x.get("fileName") or f"Message {x.get('id')}"} for x in (files or [])],
+                                "auto": {"on": bool((ar or {}).get("enable")) and (ar or {}).get("fileId", -1) >= 0,
+                                         "file_id": (ar or {}).get("fileId", -1), "timeout": (ar or {}).get("timeout", 10)}}
+        dl = ((r.get("GetDingDongList") or {}).get("DingDongList") or {}).get("pairedlist")
+        if dl:
+            cs = r.get("chimes") or {}
+            f["chimes"] = [{"id": c["deviceId"], "name": (cs.get(c["deviceId"]) or {}).get("name") or c.get("deviceName") or f"Chime {c['deviceId']}",
+                            "online": c.get("netState", 1) == 1, "volume": (cs.get(c["deviceId"]) or {}).get("volLevel"),
+                            "led": (cs.get(c["deviceId"]) or {}).get("ledState") == 1} for c in dl]
         mask = (r.get("GetMask") or {}).get("Mask")
         if mask and "enable" in mask:
             f["privacy_mask"] = {"on": bool(mask["enable"])}
@@ -221,6 +288,8 @@ class ReolinkCamera:
             ptz["calibrate"] = True
         if ptz:
             f["ptz"] = ptz
+        if "chimes" in f:
+            f["chime_tones"] = CHIME_TONES
         f["reboot"] = {}
         return {"features": f, "channel": self.ch, "host": self.t["host"], "updated": self.probed}
 
@@ -261,8 +330,51 @@ class ReolinkCamera:
         elif feature == "ir":
             self._set("SetIrLights", {"IrLights": {"channel": ch, "state": str(value)}})
         elif feature == "status_led":
-            key = (self.state()["features"].get("status_led") or {}).get("key", "state")
-            self._set("SetPowerLed", {"PowerLed": {"channel": ch, key: str(value)}})
+            self._set("SetPowerLed", {"PowerLed": {"channel": ch, "state": str(value)}})
+        elif feature == "doorbell_light":
+            self._set("SetPowerLed", {"PowerLed": {"channel": ch, "eDoorbellLightState": str(value)}})
+        elif feature in ("ring_volume", "button_sound"):
+            p = {"channel": ch}
+            if feature == "ring_volume":
+                p["visitorVolume"] = max(0, min(100, int(value)))
+            else:
+                p["visitorLoudspeaker"] = 1 if value else 0
+            self._set("SetAudioCfg", {"AudioCfg": p})
+        elif feature == "autofocus":
+            self._set("SetAutoFocus", {"AutoFocus": {"channel": ch, "disable": 0 if value else 1}})
+        elif feature == "refocus":
+            # Re-engaging autofocus makes the camera focus again from scratch.
+            self._set("SetAutoFocus", {"AutoFocus": {"channel": ch, "disable": 1}})
+            time.sleep(0.4)
+            self._set("SetAutoFocus", {"AutoFocus": {"channel": ch, "disable": 0}})
+        elif feature == "focus":
+            self._set("StartZoomFocus", {"ZoomFocus": {"channel": ch, "op": "FocusPos", "pos": int(value)}})
+        elif feature == "focus_step":
+            self._set("PtzCtrl", {"channel": ch, "op": "FocusInc" if int(value) > 0 else "FocusDec", "speed": 32})
+            time.sleep(0.25)
+            self._set("PtzCtrl", {"channel": ch, "op": "Stop"})
+        elif feature == "auto_reply":
+            v = value if isinstance(value, dict) else {"on": bool(value)}
+            cur = (self.raw.get("GetAutoReply") or {}).get("AutoReply") or {}
+            fid = int(v.get("file_id", cur.get("fileId", -1)))
+            p = {"channel": ch, "enable": 1 if v.get("on", True) and fid >= 0 else 0}
+            if fid >= 0:
+                p["fileId"] = fid
+            if v.get("timeout") is not None:
+                p["timeout"] = int(v["timeout"])
+            self._set("SetAutoReply", {"AutoReply": p})
+        elif feature == "quick_reply_play":
+            self._set("QuickReplyPlay", {"id": int(value), "channel": ch})
+        elif feature == "chime":
+            # {"id", "volume"?: 0-4, "led"?: bool}  |  {"id", "ring": tone 0-9}
+            v = dict(value)
+            cur = (self.raw.get("chimes") or {}).get(v["id"]) or {}
+            if "ring" in v:
+                self._set("DingDongOpt", {"DingDong": {"channel": ch, "id": v["id"], "option": 4, "musicId": int(v["ring"])}})
+            else:
+                self._set("DingDongOpt", {"DingDong": {"channel": ch, "id": v["id"], "option": 3, "name": cur.get("name", ""),
+                                                        "volLevel": int(v.get("volume", cur.get("volLevel", 2))),
+                                                        "ledState": 1 if v.get("led", cur.get("ledState", 1) == 1) else 0}})
         elif feature in ("daynight", "hdr"):
             isp = copy.deepcopy((self.raw.get("GetIsp") or {}).get("Isp") or {"channel": ch})
             isp["dayNight" if feature == "daynight" else "hdr"] = value if feature == "daynight" else int(value)

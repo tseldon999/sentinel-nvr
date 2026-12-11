@@ -965,6 +965,17 @@ async def reolink_state(cam_id: str, fresh: int = 0):
         raise HTTPException(502, f"Couldn't talk to the camera: {e}")
 
 
+@api.get("/api/cameras/{cam_id}/reolink/debug")
+async def reolink_debug(cam_id: str):
+    """Per-command answers from the camera/NVR, to see why a control is missing or failing."""
+    rc = reolink_for(cam_id)
+    try:
+        d = await asyncio.to_thread(rc.debug)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Couldn't talk to the camera: {e}")
+    return {"target": {k: v for k, v in rc.t.items() if k != "password"}, "answers": d}
+
+
 @api.post("/api/cameras/{cam_id}/reolink")
 async def reolink_set(cam_id: str, request: Request):
     """{"feature": "floodlight", "value": true | {"on", "brightness", "mode"}} - see server/reolink.py for features."""

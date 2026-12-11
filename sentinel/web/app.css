@@ -461,3 +461,8 @@ input[type=range] { accent-color: var(--accent); }
 .ctl select.in.sm { width: auto; max-width: 190px; }
 .modal select.in.sm { width: auto; }
 .modal .row > label.row { white-space: nowrap; }
+.ctl-chime { border-bottom: 1px solid var(--line); padding-bottom: 4px; } .ctl-chime:last-child { border-bottom: 0; } .ctl-chime .ctl-row { border-bottom: 0; padding: 5px 2px; }
+/* controls drawer: full window height, over the right-hand panel */
+.ctl { position: fixed; top: 76px; right: 20px; bottom: 20px; width: 360px; z-index: 40; }
+.app.embed .ctl { top: 8px; }
+@media (max-width: 700px) { .ctl { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 78vh; } }

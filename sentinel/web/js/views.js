@@ -589,7 +589,7 @@ function openControls(stage, camId, onClose) {
   const set = async (feature, value, label) => {
     if (busy) return; busy = true; el.classList.add("busy");
     try { st = await api(`api/cameras/${camId}/reolink`, { json: { feature, value } }); if (feature !== "reboot") render(); if (label) note(label); }
-    catch (e) { errToast(e); render(); }
+    catch (e) { note(`Camera said no: ${feature.replace(/_/g, " ")}`, String(e.message || e)); render(); }
     busy = false; el.classList.remove("busy");
   };
   const sw = (on, fn) => { const i = h("input", { type: "checkbox" }); i.checked = !!on; i.onchange = () => fn(i.checked); return h("label", { class: "switch" }, i, h("span")); };
@@ -625,6 +625,37 @@ function openControls(stage, camId, onClose) {
         f.volume && row("speaker", "Speaker volume", slider(f.volume.value, (v) => set("volume", v))),
         f.talk_volume && row("mic", "Talk volume", slider(f.talk_volume.value, (v) => set("talk_volume", v))),
         f.siren_on_alarm && row("siren", "Siren on alarm", sw(f.siren_on_alarm.on, (v) => set("siren_on_alarm", v)), "The camera sounds its siren on its own detections")),
+      sec("Focus",
+        f.autofocus && row("eye", "Autofocus", sw(f.autofocus.on, (v) => set("autofocus", v))),
+        (f.autofocus || f.focus) && row("search", "Focus", h("div", { class: "row", style: { gap: "6px" } },
+          f.focus && h("button", { class: "pill sm", title: "Focus nearer", onclick: () => set("focus_step", -1) }, "Near"),
+          f.focus && h("button", { class: "pill sm", title: "Focus further", onclick: () => set("focus_step", 1) }, "Far"),
+          f.autofocus && h("button", { class: "pill sm primary", title: "Make the camera focus again by itself", onclick: () => set("refocus", true, "Refocusing") }, "Auto focus"))),
+        f.focus && row("search", "Focus position", slider(Math.round(100 * (f.focus.value - f.focus.min) / Math.max(1, f.focus.max - f.focus.min)),
+          (v) => set("focus", Math.round(f.focus.min + v / 100 * (f.focus.max - f.focus.min)))), "Moving this turns autofocus off")),
+      sec("Doorbell",
+        f.doorbell_light && row("bulb", "Button light", seg(f.doorbell_light.value, f.doorbell_light.options.map((o) => [o, f.doorbell_light.labels[o] || o]), (v) => set("doorbell_light", v))),
+        f.ring_volume && row("bell", "Ring volume", slider(f.ring_volume.value, (v) => set("ring_volume", v)), "How loud the doorbell itself rings"),
+        f.button_sound && row("speaker", "Sound when pressed", sw(f.button_sound.on, (v) => set("button_sound", v)), "The tone visitors hear when they press the button")),
+      f.quick_reply && sec("Quick replies",
+        f.quick_reply.files.length ? row("speaker", "Play a message", (() => {
+          const sel = h("select", { class: "in sm" }, ...f.quick_reply.files.map((x) => h("option", { value: x.id }, x.name)));
+          return h("div", { class: "row", style: { gap: "6px" } }, sel, h("button", { class: "pill sm primary", onclick: () => set("quick_reply_play", +sel.value, "Playing message") }, "Play"));
+        })(), "Messages are recorded in the Reolink app") : row("speaker", "Messages", h("span", { class: "muted", style: { fontSize: "13px" } }, "None yet"), "Record quick-reply messages in the Reolink app"),
+        f.quick_reply.files.length ? row("clock", "Auto reply", sw(f.quick_reply.auto.on, (v) => set("auto_reply", { on: v, file_id: f.quick_reply.auto.file_id >= 0 ? f.quick_reply.auto.file_id : f.quick_reply.files[0].id })),
+          "Plays a message if nobody answers the doorbell") : null,
+        f.quick_reply.auto.on && row("speaker", "Auto reply message", h("select", { class: "in sm", onchange: (e) => set("auto_reply", { on: true, file_id: +e.target.value }) },
+          ...f.quick_reply.files.map((x) => h("option", { value: x.id, selected: x.id === f.quick_reply.auto.file_id }, x.name)))),
+        f.quick_reply.auto.on && row("clock", "Reply after", h("select", { class: "in sm", onchange: (e) => set("auto_reply", { on: true, timeout: +e.target.value }) },
+          ...[5, 10, 15, 20, 30, 45, 60].map((v) => h("option", { value: v, selected: v === f.quick_reply.auto.timeout }, `${v} s`))))),
+      f.chimes && sec("Chimes", ...f.chimes.map((c) => h("div", { class: "ctl-chime" },
+        row("bell", c.name, c.online ? h("span", { class: "muted", style: { fontSize: "12.5px" } }, "Online") : h("span", { style: { color: "var(--bad)", fontSize: "12.5px" } }, "Offline")),
+        c.volume != null && row("speaker", "Volume", seg(c.volume, [[0, "Off"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]], (v) => set("chime", { id: c.id, volume: +v }))),
+        c.led != null && row("bulb", "Chime light", sw(c.led, (v) => set("chime", { id: c.id, led: v }))),
+        row("play", "Test ring", (() => {
+          const sel = h("select", { class: "in sm" }, ...Object.entries(f.chime_tones).map(([k, l]) => h("option", { value: k }, l)));
+          return h("div", { class: "row", style: { gap: "6px" } }, sel, h("button", { class: "pill sm", onclick: () => set("chime", { id: c.id, ring: +sel.value }, "Ringing chime") }, "Ring"));
+        })())))),
       sec("Tracking",
         f.auto_track && row("joystick", "Auto-tracking", sw(f.auto_track.on, (v) => set("auto_track", v)), "Follows people and vehicles")),
       sec("The camera's own features",
@@ -634,7 +665,19 @@ function openControls(stage, camId, onClose) {
         f.ftp && row("upload", "FTP upload", sw(f.ftp.on, (v) => set("ftp", v)))),
       sec("Maintenance",
         row("power", "Restart camera", h("button", { class: "pill sm", onclick: async () => { if (await confirmBox(`Restart ${C.name}? It's offline for about a minute.`, "Restart")) set("reboot", true, "Restarting camera"); } }, "Restart"))),
-      h("p", { class: "muted ctl-foot" }, st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`));
+      h("p", { class: "muted ctl-foot" }, st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`, " · ",
+        h("a", { href: "#", style: { color: "var(--accent)" }, onclick: (e) => { e.preventDefault(); showDetails(); } }, "Details")));
+  }
+  async function showDetails() {
+    const box = h("pre", { class: "mono", style: { fontSize: "12px", whiteSpace: "pre-wrap", maxHeight: "60vh", overflow: "auto", margin: 0 } }, "Asking the camera…");
+    modal("What the camera answers", h("div", {}, h("p", { class: "muted", style: { margin: "0 0 10px" } },
+      "Each command Sentinel sends and the camera's (or NVR's) answer. A control only shows when its Get command answers ok. Copy this if something doesn't work."), box), { width: "620px" });
+    try {
+      const d = await api(`api/cameras/${camId}/reolink/debug`);
+      box.textContent = `Target: ${d.target.https ? "https" : "http"}://${d.target.host}:${d.target.port}  channel ${d.target.channel}  user ${d.target.username}\n\n` +
+        Object.entries(d.answers).filter(([k]) => k !== "_ability").map(([k, v]) => `${k.padEnd(20)} ${v}`).join("\n") +
+        `\n\nAbilities: ${Object.keys(d.answers._ability || {}).join(", ") || "none reported"}`;
+    } catch (e) { box.textContent = String(e.message || e); }
   }
   async function load(fresh) {
     try { st = await api(`api/cameras/${camId}/reolink${fresh ? "?fresh=1" : ""}`); render(); }
