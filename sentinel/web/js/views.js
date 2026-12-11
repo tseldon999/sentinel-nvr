@@ -689,12 +689,12 @@ function openControls(stage, camId, onClose) {
 }
 
 /** Reolink PTZ presets, patrols, guard position and calibration. */
-function openPresets(camId, anchor) {
+function openPresets(camId, anchor, onChange) {
   let st = null;
   const body = h("div", {}, h("div", { class: "row", style: { gap: "12px", padding: "20px 0" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Loading presets…"));
   const m = modal("Presets & patrols", body, { width: "560px" });
   const ptzApi = async (json, label) => {
-    try { st = await api(`api/cameras/${camId}/reolink/ptz`, { json }); render(); if (label) note(label); } catch (e) { errToast(e); }
+    try { st = await api(`api/cameras/${camId}/reolink/ptz`, { json }); render(); onChange?.(); if (label) note(label); } catch (e) { errToast(e); }
   };
   const nameIn = h("input", { class: "in", placeholder: "Name for this position, e.g. Gate", maxlength: 31 });
   function render() {
@@ -824,12 +824,27 @@ function CameraView(root, parts, q) {
     };
     const hold = (dir) => control(h("button", { class: dir[0], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") }), dir[1], dir[2], 0);
     const zoom = (dir) => control(h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") }), 0, 0, dir);
-    const presets = C.reolink
-      ? h("button", { class: "ptz-speed", title: "Presets, patrols and guard position", html: icon("pin", "ic sm"), onclick: () => openPresets(camId, presets) })
-      : h("select", { title: "Presets", onchange: (e) => { if (e.target.value) send({ action: "preset", preset: e.target.value }); e.target.value = ""; } }, h("option", { value: "" }, "Presets"));
-    if (!C.reolink) api(`api/cameras/${camId}/ptz/presets`).then((ps) => presets.append(...ps.map((p) => h("option", { value: p.id }, p.name)))).catch(() => (presets.hidden = true));
-    ptzEl = h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, speedBtn, zoom(1), zoom(-1), presets),
-      h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" })));
+    // Saved positions as one-tap buttons, plus "Save position" and "Manage" (Reolink).
+    const strip = h("div", { class: "ptz-presets" });
+    const drawStrip = async () => {
+      let list = [];
+      try {
+        if (C.reolink) list = ((await api(`api/cameras/${camId}/reolink`)).features.ptz?.presets || []).map((p) => ({ id: p.id, name: p.name }));
+        else list = await api(`api/cameras/${camId}/ptz/presets`);
+      } catch {}
+      const goTo = (p) => C.reolink ? api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_goto", id: p.id } }).catch(errToast)
+        : send({ action: "preset", preset: p.id });
+      fill(strip, list.map((p) => h("button", { class: "pp-chip", title: `Go to ${p.name}`, onclick: () => goTo(p) }, iconEl("pin", "ic sm"), h("span", {}, p.name))),
+        C.reolink && h("button", { class: "pp-chip add", title: "Save where the camera is pointing now", onclick: async () => {
+          const name = await prompt2("Save this position", `Preset ${list.length + 1}`); if (!name) return;
+          try { await api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_save", name } }); note(`Saved "${name}"`); drawStrip(); } catch (e) { errToast(e); } } },
+          iconEl("plus", "ic sm"), h("span", {}, "Save position")),
+        C.reolink && h("button", { class: "pp-chip", title: "Rename, delete, patrols, guard position", onclick: () => openPresets(camId, strip, drawStrip) }, h("span", {}, "Manage")));
+    };
+    drawStrip();
+
+    ptzEl = h("div", { class: "ptz-wrap" }, strip, h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, speedBtn, zoom(1), zoom(-1)),
+      h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" }))));
     stage.append(ptzEl);
   }
   // ---- camera controls drawer (Reolink)

@@ -508,3 +508,13 @@ input[type=range] { accent-color: var(--accent); }
 .nt-all:hover { background: var(--panel-3); color: var(--text); }
 .bell-btn.muted .ic { opacity: .45; }
 @media (max-width: 700px) { .nt-popover { width: auto; } }
+/* ---- PTZ panel with preset buttons */
+.ptz-wrap { position: absolute; right: 18px; bottom: 18px; z-index: 9; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; max-width: calc(100% - 36px); }
+.ptz-wrap .ptz { position: static; }
+.ptz-presets { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 460px; }
+.pp-chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px; border: 0; border-radius: 99px;
+  background: rgb(0 0 0 / .55); backdrop-filter: blur(10px); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
+.pp-chip:hover { background: rgb(0 0 0 / .72); }
+.pp-chip:active { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.pp-chip.add { background: color-mix(in srgb, var(--accent) 70%, transparent); }
+.pp-chip .ic svg { width: 15px; height: 15px; }
