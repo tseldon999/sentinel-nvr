@@ -23,7 +23,7 @@ function camTile(c, { live = false, sub = true, onclick, editing, onRemove, show
     el.classList.toggle("motion", s.objects.some((o) => !o.stationary));
     const counts = {};
     s.objects.forEach((o) => { const k = o.sub_label || o.label; (counts[k] ||= { n: 0, l: o.label }).n++; });
-    chips.replaceChildren(...Object.entries(counts).map(([k, v]) => h("span", { class: `tag l-${kindOf(v.l)}` }, `${title(k)}${v.n > 1 ? " ×" + v.n : ""}`)));
+    fill(chips, ...Object.entries(counts).map(([k, v]) => h("span", { class: `tag l-${kindOf(v.l)}` }, `${title(k)}${v.n > 1 ? " ×" + v.n : ""}`)));
   };
   el._update(st);
   el._stop = stop;
@@ -50,7 +50,7 @@ const WIDGETS = {
       const item = (ev, fresh) => h("div", { class: "det", onclick: () => openEvent(ev.id) }, h("div", { class: "th" },
         h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }), (fresh || !ev.end) && h("span", { class: "new" })), h("div", { class: "tm" }, fmtTime(ev.start)));
       const p = new URLSearchParams({ limit: 30 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
-      api(`api/events?${p}`).then((evs) => strip.replaceChildren(...(evs.length ? evs.map((e) => item(e)) : [h("div", { class: "empty" }, "No detections yet")])));
+      api(`api/events?${p}`).then((evs) => fill(strip, ...(evs.length ? evs.map((e) => item(e)) : [h("div", { class: "empty" }, "No detections yet")])));
       return on((m) => { if (m.type === "event_new" && ok(m.event)) { $(".empty", strip)?.remove(); strip.prepend(item(m.event, true)); } });
     } },
   cameras: { name: "Cameras", desc: "Live grid of your cameras", icon: "grid", w: 12, h: 9,
@@ -88,7 +88,7 @@ const WIDGETS = {
       const row = (ev) => h("div", { class: "er", onclick: () => openEvent(ev.id) }, h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }),
         h("div", {}, h("b", {}, `${title(ev.sub_label || ev.label)} · ${camName(ev.camera)}`), h("div", {}, `${fmtTime(ev.start)} · ${fmtDay(ev.start)}`)));
       const p = new URLSearchParams({ limit: 40 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
-      api(`api/events?${p}`).then((evs) => list.replaceChildren(...evs.map(row)));
+      api(`api/events?${p}`).then((evs) => fill(list, ...evs.map(row)));
       return on((m) => { if (m.type === "event_new" && (!o.cameras?.length || o.cameras.includes(m.event.camera))) list.prepend(row(m.event)); });
     } },
   clock: { name: "Clock", desc: "Time and date", icon: "clock", w: 4, h: 3, boxed: true, opts: [],
@@ -105,7 +105,7 @@ const WIDGETS = {
       const m = (l, v, pct) => h("div", { class: "metric" }, h("div", { class: "lb" }, h("span", {}, l), h("span", {}, v)), h("div", { class: "bar" }, h("i", { style: { width: `${Math.min(100, pct)}%` } })));
       return statusLoop((s) => {
         const sy = s.system || {}, st = s.storage || {};
-        body.replaceChildren(
+        fill(body, 
           m("CPU load", `${(sy.load?.[0] || 0).toFixed(2)} / ${sy.cpus}`, (sy.load?.[0] || 0) / (sy.cpus || 1) * 100),
           m("Memory", `${fmtBytes(sy.mem_used || 0)} / ${fmtBytes(sy.mem_total || 1)}`, (sy.mem_used || 0) / (sy.mem_total || 1) * 100),
           m("Storage", `${fmtBytes(st.free || 0)} free`, (st.used || 0) / (st.total || 1) * 100),
@@ -121,7 +121,7 @@ const WIDGETS = {
         const p = new URLSearchParams({ after: d / 1000, limit: 500 }); if (o.cameras?.length) p.set("camera", o.cameras.join(","));
         const evs = await api(`api/events?${p}`).catch(() => []);
         const c = {}; evs.forEach((e) => (c[e.label] = (c[e.label] || 0) + 1));
-        body.replaceChildren(...(Object.keys(c).length ? Object.entries(c).sort((a, b) => b[1] - a[1]).map(([l, n]) =>
+        fill(body, ...(Object.keys(c).length ? Object.entries(c).sort((a, b) => b[1] - a[1]).map(([l, n]) =>
           h("div", { class: "count", style: { cursor: "pointer" }, onclick: () => go(`#/detections?label=${l}`) }, h("b", { style: { color: colorOf(l) } }, n), h("span", {}, title(l)))) : [h("div", { class: "muted" }, "Quiet so far")]));
       };
       load(); const iv = setInterval(load, 30000);
@@ -194,7 +194,7 @@ function HomeView(root, parts, q) {
       const name = await prompt2("New dashboard", "", "e.g. Outside"); if (!name) return;
       const d = { id: uid(), name, widgets: [] }; S.ui.dashboards.push(d); dash = d; saveUI(); renderAll(); startEdit();
     } });
-    head.replaceChildren(tabs, add, h("div", { class: "spacer" }), ...(editing ? [
+    fill(head, tabs, add, h("div", { class: "spacer" }), ...(editing ? [
       h("button", { class: "pill", icon: "plus", onclick: openPicker }, "Widgets"),
       h("button", { class: "pill", onclick: () => { dash.widgets = snapshot; editing = false; renderAll(); } }, "Cancel"),
       h("button", { class: "pill primary", onclick: () => { editing = false; saveUI(); renderAll(); } }, "Done")] : [
@@ -355,7 +355,7 @@ function CamviewView(root, parts, q) {
       }
       return t;
     });
-    grid.replaceChildren(...(tiles.length ? tiles : [h("div", { class: "empty" }, "No cameras in this group")]));
+    fill(grid, ...(tiles.length ? tiles : [h("div", { class: "empty" }, "No cameras in this group")]));
     stop = statusLoop((s) => tiles.forEach((t, i) => t._update(s.cameras.find((x) => x.id === cams[i]?.id))));
   };
   const groupTabs = h("div", { class: "tabs" }, ...["", ...groups].map((g) => h("button", { class: g === group ? "on" : "", onclick: (e) => {
@@ -429,16 +429,16 @@ function SearchView(root, parts, q) {
   const run = async () => {
     const query = inp.value.trim(); if (!query) return;
     history.replaceState(null, "", `#/search?q=${encodeURIComponent(query)}`);
-    info.replaceChildren(h("span", { class: "muted" }, "Searching…")); results.replaceChildren();
+    fill(info, h("span", { class: "muted" }, "Searching…")); results.replaceChildren();
     try {
       const r = await api("api/search", { json: { q: query, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
       const f = r.filters;
-      info.replaceChildren(h("span", { class: "tag" }, iconEl(r.method === "semantic" ? "sparkle" : "search", "ic xs"), r.method === "semantic" ? "AI semantic match" : r.method === "keyword" ? "Keyword match" : "Filters only"),
+      fill(info, h("span", { class: "tag" }, iconEl(r.method === "semantic" ? "sparkle" : "search", "ic xs"), r.method === "semantic" ? "AI semantic match" : r.method === "keyword" ? "Keyword match" : "Filters only"),
         ...(f.cameras || []).map((c) => h("span", { class: "tag" }, camName(c))), ...(f.labels || []).map((l) => labelTag(l)),
         f.after && h("span", { class: "tag" }, `after ${fmtDay(f.after)} ${fmtTime(f.after)}`), f.before && h("span", { class: "tag" }, `before ${fmtDay(f.before)} ${fmtTime(f.before)}`),
         f.who && h("span", { class: "tag who" }, f.who), f.text && h("span", { class: "tag" }, `“${f.text}”`), h("span", { class: "muted", style: { marginLeft: "6px" } }, `${r.results.length} results`));
-      results.replaceChildren(...(r.results.length ? r.results.map((ev) => recCard(ev)) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "Nothing matched. Try different words or a wider time range.")]));
-    } catch (e) { info.replaceChildren(h("span", { class: "tag bad" }, e.message)); }
+      fill(results, ...(r.results.length ? r.results.map((ev) => recCard(ev)) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "Nothing matched. Try different words or a wider time range.")]));
+    } catch (e) { fill(info, h("span", { class: "tag bad" }, e.message)); }
   };
   inp.addEventListener("keydown", (e) => e.key === "Enter" && run());
   root.append(h("div", { class: "page", style: { maxWidth: "1500px", margin: "0 auto" } },
@@ -608,7 +608,7 @@ function openControls(stage, camId, onClose) {
       fl && h("button", { class: "ctl-big" + (fl.on ? " on" : ""), onclick: () => set("floodlight", { on: !fl.on }, fl.on ? "Floodlight off" : "Floodlight on") }, iconEl("bulb"), h("span", {}, fl.on ? "Floodlight on" : "Floodlight")),
       sir && h("button", { class: "ctl-big warn", onclick: () => set("siren", { action: "play", times: 1 }, "Siren sounded") }, iconEl("siren"), h("span", {}, "Sound siren")),
       sir && h("button", { class: "ctl-big", title: "Siren on until you stop it", onclick: () => set("siren", { action: "off" }, "Siren stopped") }, iconEl("mute"), h("span", {}, "Stop siren")));
-    body.replaceChildren(
+    fill(body,
       (fl || sir) ? quick : null,
       sec("Lights",
         fl && row("bulb", "Floodlight", sw(fl.on, (v) => set("floodlight", { on: v }))),
@@ -681,7 +681,7 @@ function openControls(stage, camId, onClose) {
   }
   async function load(fresh) {
     try { st = await api(`api/cameras/${camId}/reolink${fresh ? "?fresh=1" : ""}`); render(); }
-    catch (e) { body.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, String(e.message || e))); }
+    catch (e) { fill(body, h("div", { class: "test-result", style: { color: "var(--bad)" } }, String(e.message || e))); }
   }
   load(true);
   const poll = setInterval(() => !busy && document.visibilityState === "visible" && load(false), 15000);
@@ -700,7 +700,7 @@ function openPresets(camId, anchor) {
   function render() {
     const p = st.features.ptz || {};
     const presets = p.presets || [];
-    body.replaceChildren(
+    fill(body, 
       h("div", { class: "field" }, h("label", {}, "Save where the camera is pointing now"),
         h("div", { class: "row", style: { gap: "8px" } }, nameIn,
           h("button", { class: "pill primary", icon: "plus", onclick: () => { ptzApi({ action: "preset_save", name: nameIn.value.trim() }, "Preset saved"); nameIn.value = ""; } }, "Save"))),
@@ -734,7 +734,7 @@ function openPresets(camId, anchor) {
     const stops = pa.presets.map((x) => ({ ...x }));
     const nm = h("input", { class: "in", value: pa.name, maxlength: 31 });
     const list = h("div", { class: "pp-list" });
-    const draw = () => list.replaceChildren(...stops.map((x, i) => h("div", { class: "pp-row" },
+    const draw = () => fill(list, ...stops.map((x, i) => h("div", { class: "pp-row" },
       h("select", { class: "in sm", style: { flex: 1 }, onchange: (e) => (x.id = +e.target.value) }, ...presets.map((pr) => h("option", { value: pr.id, selected: pr.id === x.id }, pr.name))),
       h("select", { class: "in sm", title: "Stay for", onchange: (e) => (x.dwell = +e.target.value) }, ...[3, 5, 10, 15, 30, 60].map((d) => h("option", { value: d, selected: d === x.dwell }, `${d}s`))),
       h("button", { class: "icon-btn sm", html: icon("trash"), onclick: () => { stops.splice(i, 1); draw(); } }))),
@@ -745,7 +745,7 @@ function openPresets(camId, anchor) {
       presets.length ? h("button", { class: "pill sm", icon: "plus", style: { marginTop: "8px" }, onclick: () => { stops.push({ id: presets[0].id, dwell: 10, speed: 32 }); draw(); } }, "Add stop") : null,
       h("div", { class: "actions", style: { marginTop: "16px" } }, h("button", { class: "pill primary", onclick: () => { pm.close(); ptzApi({ action: "patrol_save", id: pa.id, name: nm.value, presets: stops }, "Patrol saved"); } }, "Save"))), { width: "480px" });
   }
-  api(`api/cameras/${camId}/reolink?fresh=1`).then((r) => { st = r; render(); }).catch((e) => body.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)));
+  api(`api/cameras/${camId}/reolink?fresh=1`).then((r) => { st = r; render(); }).catch((e) => fill(body, h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)));
 }
 
 function CameraView(root, parts, q) {
@@ -773,7 +773,7 @@ function CameraView(root, parts, q) {
     } });
   const boxes = new BoxOverlay(stage, camId);
   onCleanup(() => { player.destroy(); live?.destroy(); boxes.destroy(); vt.destroy(); });
-  const setBadge = () => badge.replaceChildren(mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
+  const setBadge = () => fill(badge, mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
 
   // ---- bar
   const statusDot = h("span", { class: "dot live" });
@@ -933,7 +933,7 @@ function CameraView(root, parts, q) {
       h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, fmtTime(ev.start, true)), h("div", { class: "d" }, ev.end ? fmtDur(ev.end - ev.start) : "In progress"),
         h("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } }, labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)), ev.loitering && h("span", { class: "tag bad" }, "Loitering"), ...ev.zones.map((z) => h("span", { class: "tag" }, title(z)))),
         ev.description && h("div", { class: "desc" }, ev.description))); r._ev = ev; return r; });
-    detList.replaceChildren(...(rowEls.length ? rowEls : [h("div", { class: "empty" }, `No detections on ${fmtDay(vt.t)}`)]));
+    fill(detList, ...(rowEls.length ? rowEls : [h("div", { class: "empty" }, `No detections on ${fmtDay(vt.t)}`)]));
   }
   function highlight(t) {
     for (const r of rowEls) { const cur = t >= r._ev.start - pre && t <= (r._ev.end || now()) + 2; if (cur !== r.classList.contains("cur")) r.classList.toggle("cur", cur); }
@@ -946,15 +946,15 @@ function CameraView(root, parts, q) {
     h("label", { class: "row muted", style: { fontSize: "13px", marginTop: "8px", gap: "8px" } }, allCams, "Search all cameras")), findRes);
   findIn.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter" || !findIn.value.trim()) return;
-    findRes.replaceChildren(h("div", { class: "muted", style: { padding: "10px" } }, "Searching…"));
+    fill(findRes, h("div", { class: "muted", style: { padding: "10px" } }, "Searching…"));
     try {
       const qq = allCams.checked ? findIn.value : `${findIn.value} on ${C.name}`;
       const r = await api("api/search", { json: { q: qq, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
       const res = allCams.checked ? r.results : r.results.filter((x) => x.camera === camId);
-      findRes.replaceChildren(...(res.length ? res.map((ev) => h("div", { class: "det-row", onclick: () => ev.camera === camId ? enterPlayback(ev.start - pre) : go(`#/camera/${ev.camera}?t=${Math.floor(ev.start - pre)}`) },
+      fill(findRes, ...(res.length ? res.map((ev) => h("div", { class: "det-row", onclick: () => ev.camera === camId ? enterPlayback(ev.start - pre) : go(`#/camera/${ev.camera}?t=${Math.floor(ev.start - pre)}`) },
         h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }), h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, `${fmtTime(ev.start)} · ${fmtDay(ev.start)}`),
           h("div", { class: "d" }, `${camName(ev.camera)} · ${title(ev.sub_label || ev.label)}`), ev.description && h("div", { class: "desc" }, ev.description)))) : [h("div", { class: "empty" }, "No matches")]));
-    } catch (ex) { findRes.replaceChildren(h("div", { class: "empty" }, ex.message)); }
+    } catch (ex) { fill(findRes, h("div", { class: "empty" }, ex.message)); }
   });
 
   // ---- drawer
@@ -964,13 +964,13 @@ function CameraView(root, parts, q) {
   async function showRecs() {
     stopCams?.(); stopCams = null;
     const grid = h("div", { class: "rec-cards" });
-    dbody.replaceChildren(grid);
+    fill(dbody, grid);
     const evs = await api(`api/events?camera=${camId}&limit=60`).catch(() => []);
-    grid.replaceChildren(...(evs.length ? evs.map((ev) => recCard(ev, { onclick: () => enterPlayback(ev.start - pre) })) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "No recordings with detections yet")]));
+    fill(grid, ...(evs.length ? evs.map((ev) => recCard(ev, { onclick: () => enterPlayback(ev.start - pre) })) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "No recordings with detections yet")]));
   }
   function showCams() {
     const tiles = cams.filter((c) => c.id !== camId).map((c) => camTile(c, { live: false }));
-    dbody.replaceChildren(h("div", { class: "cam-tiles", style: { "--tile-min": "240px" } }, ...tiles));
+    fill(dbody, h("div", { class: "cam-tiles", style: { "--tile-min": "240px" } }, ...tiles));
     stopCams = () => tiles.forEach((t) => t._stop());
   }
   onCleanup(() => stopCams?.());
@@ -1047,16 +1047,34 @@ async function FacesView(root) {
       for (const f of e.target.files) { const fd = new FormData(); fd.append("file", f); await api(`api/faces/${encodeURIComponent(name)}`, { method: "POST", body: fd }).catch(errToast); }
       render(); } });
     const upload = (n) => { file.dataset.name = n || ""; file.value = ""; file.click(); };
-    body.replaceChildren(h("div", { class: "row", style: { marginBottom: "22px" } }, nameIn, h("button", { class: "pill primary", icon: "upload", onclick: () => upload() }, "Add photos"), file),
-      h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" } }, ...Object.entries(data.people).map(([n, files]) =>
-        h("div", { class: "card" }, h("div", { class: "row", style: { marginBottom: "12px" } }, h("b", { style: { fontSize: "17px" } }, title(n)), h("span", { class: "muted" }, `${files.length} photos`), h("div", { class: "spacer" }),
-          h("button", { class: "icon-btn", html: icon("plus"), onclick: () => upload(n) })),
-          h("div", { class: "row", style: { flexWrap: "wrap", gap: "6px" } }, ...files.map((f) => h("img", { src: `api/faces/image/${n}/${f}`, title: "Click to remove", style: { width: "64px", height: "64px", borderRadius: "10px", objectFit: "cover", cursor: "pointer" },
-            onclick: async () => { if (await confirmBox("Remove this photo?", "Remove")) { await api(`api/faces/${n}/${f}`, { method: "DELETE" }); render(); } } })))))),
-      h("div", { class: "h2", style: { marginTop: "34px" } }, `Unknown faces (${data.unknown.length})`),
+    const photo = (src, label, onRemove) => h("div", { class: "face-ph" }, h("img", { src, alt: "" }),
+      h("button", { class: "face-x", title: label, "aria-label": label, html: icon("x", "ic sm"), onclick: (e) => { e.stopPropagation(); onRemove(); } }));
+    const personMenu = (n, files) => h("button", { class: "icon-btn sm", title: "More", html: icon("more"), onclick: (e) => menu(e.currentTarget, [
+      ["upload", "Add photos", () => upload(n)],
+      ["edit", "Rename", async () => {
+        const nn = await prompt2(`Rename ${title(n)}`, title(n)); if (!nn) return;
+        try { await api(`api/faces/${encodeURIComponent(n)}/rename`, { json: { name: nn } }); note("Renamed"); render(); } catch (e) { errToast(e); } }],
+      ["trash", "Delete person", async () => {
+        if (!(await confirmBox(`Forget ${title(n)}? All ${files.length} photo${files.length === 1 ? "" : "s"} are deleted, and new detections won't be named ${title(n)}. Past events keep their name.`, "Delete person"))) return;
+        try { await api(`api/faces/${encodeURIComponent(n)}`, { method: "DELETE" }); note(`${title(n)} removed`); render(); } catch (e) { errToast(e); } }],
+    ]) });
+    const people = Object.entries(data.people);
+    fill(body, h("div", { class: "row", style: { marginBottom: "22px", flexWrap: "wrap" } }, nameIn, h("button", { class: "pill primary", icon: "upload", onclick: () => upload() }, "Add photos"), file),
+      people.length ? null : h("p", { class: "muted" }, "Nobody yet. Enter a name and add a few clear photos of their face, or name someone from the unknown faces below."),
+      h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" } }, ...people.map(([n, files]) =>
+        h("div", { class: "card" }, h("div", { class: "row", style: { marginBottom: "12px" } }, h("b", { style: { fontSize: "17px" } }, title(n)), h("span", { class: "muted" }, `${files.length} photo${files.length === 1 ? "" : "s"}`), h("div", { class: "spacer" }),
+          h("button", { class: "icon-btn sm", title: "Add photos", html: icon("plus"), onclick: () => upload(n) }), personMenu(n, files)),
+          h("div", { class: "face-grid" }, ...files.map((f) => photo(`api/faces/image/${n}/${f}`, "Remove this photo", async () => {
+            if (files.length === 1 && !(await confirmBox(`This is ${title(n)}'s last photo. Removing it forgets ${title(n)}.`, "Remove"))) return;
+            await api(`api/faces/${n}/${f}`, { method: "DELETE" }).catch(errToast); render(); })))))),
+      h("div", { class: "row", style: { marginTop: "34px", marginBottom: "12px", flexWrap: "wrap" } }, h("div", { class: "h2", style: { margin: 0 } }, `Unknown faces (${data.unknown_total ?? data.unknown.length})`),
+        (data.unknown_total ?? 0) > data.unknown.length ? h("span", { class: "muted", style: { fontSize: "13px" } }, `showing the newest ${data.unknown.length}`) : null, h("div", { class: "spacer" }),
+        data.unknown.length ? h("button", { class: "pill sm", icon: "trash", onclick: async () => {
+          if (await confirmBox(`Delete all ${data.unknown_total ?? data.unknown.length} unknown faces?`, "Delete all")) { await api("api/faces/_unknown", { method: "DELETE" }).catch(errToast); note("Unknown faces cleared"); render(); } } }, "Delete all") : null),
+      data.unknown.length ? null : h("p", { class: "muted" }, "Faces Sentinel sees but doesn't recognise show up here, so you can name them."),
       h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))" } }, ...data.unknown.map((f) => {
         const inp = h("input", { class: "in", placeholder: "Who is this?", list: "people", style: { minHeight: "38px" } });
-        return h("div", { class: "card", style: { padding: "8px" } }, h("img", { src: `api/faces/image/_unknown/${f}`, style: { width: "100%", aspectRatio: 1, objectFit: "cover", borderRadius: "12px" } }),
+        return h("div", { class: "card", style: { padding: "8px" } }, photo(`api/faces/image/_unknown/${f}`, "Delete this face", async () => { await api(`api/faces/_unknown/${f}`, { method: "DELETE" }).catch(errToast); render(); }),
           h("form", { style: { marginTop: "8px" }, onsubmit: async (e) => { e.preventDefault(); if (!inp.value.trim()) return; await api(`api/faces/unknown/${f}/assign`, { json: { name: inp.value.trim() } }).catch(errToast); render(); } }, inp));
       })), h("datalist", { id: "people" }, ...Object.keys(data.people).map((n) => h("option", { value: n }))));
   };
@@ -1071,7 +1089,7 @@ function SystemView(root) {
   const stat = (l, v, sub) => h("div", { class: "card" }, h("div", { class: "muted", style: { fontSize: "13.5px" } }, l), h("div", { style: { fontSize: "26px", fontWeight: 700, margin: "4px 0" } }, v), sub && h("div", { class: "muted", style: { fontSize: "13px" } }, sub));
   onCleanup(statusLoop((s) => {
     const st = s.storage || {}, sy = s.system || {};
-    body.replaceChildren(
+    fill(body, 
       h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", marginBottom: "22px" } },
         stat("Storage free", fmtBytes(st.free || 0), `${fmtBytes(st.used || 0)} of ${fmtBytes(st.total || 0)} used`),
         stat("Detector", s.detector?.error ? "Error" : `${(s.detector?.inference_ms || 0).toFixed(0)} ms`, s.detector?.error || (s.detector?.providers || []).join(", ")),

@@ -84,12 +84,12 @@ async function AccountPage(body) {
   const tokList = h("div", {}), sessList = h("div", {});
   const load = async () => {
     const t = await api("api/auth/tokens");
-    tokList.replaceChildren(...(t.api.length ? [h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Last used"), h("th"))),
+    fill(tokList, ...(t.api.length ? [h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Last used"), h("th"))),
       h("tbody", {}, ...t.api.map((k) => h("tr", {}, h("td", {}, h("div", { class: "row" }, iconEl("key", "ic sm"), h("div", {}, h("b", {}, k.name), h("div", { class: "mono muted", style: { fontSize: "12.5px" } }, `${k.prefix}…`)))),
         h("td", { class: "muted" }, k.last_used ? fmtAgo(k.last_used) : "never"),
         h("td", { style: { textAlign: "right" } }, h("button", { class: "icon-btn", html: icon("trash", "ic sm"), onclick: async () => { if (await confirmBox(`Revoke "${k.name}"? Anything using it stops working.`, "Revoke")) { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); load(); } } }))))))] :
       [h("div", { class: "muted" }, "No tokens yet.")]));
-    sessList.replaceChildren(...t.sessions.map((k) => h("div", { class: "list-row" }, iconEl(/iphone|android|mobile|sentinel app/i.test(k.name) ? "phone" : "globe"),
+    fill(sessList, ...t.sessions.map((k) => h("div", { class: "list-row" }, iconEl(/iphone|android|mobile|sentinel app/i.test(k.name) ? "phone" : "globe"),
       h("div", { style: { flex: 1, minWidth: 0 } }, h("b", { style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, k.name), h("span", { class: "muted", style: { fontSize: "13px" } }, `Signed in ${fmtAgo(k.created)} · active ${k.last_used ? fmtAgo(k.last_used) : "—"}`)),
       h("button", { class: "pill sm", onclick: async () => { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); load(); } }, "Sign out"))));
   };
@@ -138,7 +138,7 @@ async function NotificationsPage(body) {
   const devBox = h("div", {});
   const load = async () => {
     const r = await api("api/push/devices");
-    devBox.replaceChildren(...(r.devices.length ? r.devices.map((d) => {
+    fill(devBox, ...(r.devices.length ? r.devices.map((d) => {
       const f = d.filters || {};
       const en = h("input", { type: "checkbox", onchange: (e) => api("api/push/devices", { method: "PUT", json: { token: d.token, enabled: e.target.checked } }) }); en.checked = d.enabled;
       const draft = deep(f);
@@ -214,10 +214,10 @@ function CameraEditor(body, id) {
     const btn = h("button", { class: "pill sm", onclick: async () => {
       const url = k.split(".").reduce((o, x) => o?.[x], d);
       if (!url) return errToast(new Error("Enter a URL first"));
-      btn.disabled = true; out.replaceChildren(h("div", { class: "muted", style: { marginTop: "8px" } }, "Connecting…"));
+      btn.disabled = true; fill(out, h("div", { class: "muted", style: { marginTop: "8px" } }, "Connecting…"));
       const r = await api("api/test-stream", { json: { url } }).catch((e) => ({ ok: false, error: e.message }));
       btn.disabled = false;
-      out.replaceChildren(r.ok ? h("div", { class: "test-result" }, r.snapshot && h("img", { src: `data:image/jpeg;base64,${r.snapshot}` }),
+      fill(out, r.ok ? h("div", { class: "test-result" }, r.snapshot && h("img", { src: `data:image/jpeg;base64,${r.snapshot}` }),
         h("div", {}, h("b", { style: { color: "var(--good)" } }, "Connected"), h("div", {}, `${(r.codec || "").toUpperCase()} · ${r.width}×${r.height} · ${r.fps} fps`),
           !r.browser_playable && h("div", { class: "muted", style: { fontSize: "13px" } }, "H.265: recordings play in Safari and in Chrome with hardware HEVC; live view is converted by go2rtc."))) :
         h("div", { class: "test-result", style: { color: "var(--bad)" } }, r.error || "Failed"));
@@ -247,7 +247,7 @@ function CameraEditor(body, id) {
   const form = h("div");
   body.append(form);
   const rerender = () => {
-    form.replaceChildren(
+    fill(form, 
       secBlock("General", h("div", { class: "grid2" }, formField({ k: "name", l: "Name", t: "text", p: "Front Door" }, d),
         isNew ? formField({ k: "id", l: "ID (used in URLs and Home Assistant)", t: "text", p: "front_door" }, d) : null,
         formField({ k: "group", l: "Group / room", t: "text", p: "Outside" }, d)),
@@ -360,13 +360,13 @@ function openScan(mode = "scan") {
     if (nvr && !host.value.trim()) { host.focus(); return; }
     if (nvr) localStorage.setItem("nvrHost", host.value.trim());
     btn.disabled = true;
-    out.replaceChildren(h("div", { class: "row", style: { gap: "14px", padding: "20px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }),
+    fill(out, h("div", { class: "row", style: { gap: "14px", padding: "20px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }),
       nvr ? "Reading cameras from the NVR…" : "Scanning… usually 5–20 seconds"));
     let r;
     try {
       r = nvr ? await api("api/discover/nvr", { json: { host: host.value.trim(), username: user.value, password: pass.value } })
         : await api("api/discover", { json: { username: user.value, password: pass.value, subnets: nets.value.split(",").map((x) => x.trim()).filter(Boolean), sweep: sweep.checked } });
-    } catch (e) { btn.disabled = false; out.replaceChildren(h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)); return; }
+    } catch (e) { btn.disabled = false; fill(out, h("div", { class: "test-result", style: { color: "var(--bad)" } }, e.message)); return; }
     btn.disabled = false;
     const fresh = r.cameras.filter((c) => !c.already_added && c.suggested);
     const taken = new Set(Object.keys(SETTINGS.cameras));
@@ -376,7 +376,7 @@ function openScan(mode = "scan") {
     const summary = nvr
       ? [r.nvr?.nvr_kind && `Reolink ${r.nvr.nvr_kind}`, r.nvr?.model, r.nvr?.name !== r.nvr?.model && r.nvr?.name, r.nvr?.firmware && `fw ${r.nvr.firmware}`, `${r.seconds}s`].filter(Boolean).join(" · ")
       : `${r.seconds}s · ${r.onvif_responses} ONVIF replies · ${r.hosts_swept} hosts with camera ports · ${r.subnets.join(", ") || "no subnet"}`;
-    out.replaceChildren(
+    fill(out, 
       h("div", { class: "row", style: { margin: "18px 0 8px", flexWrap: "wrap" } },
         h("b", {}, r.cameras.length ? `Found ${r.cameras.length} camera${r.cameras.length === 1 ? "" : "s"}` : "No cameras found"),
         h("span", { class: "muted", style: { fontSize: "13px" } }, summary),
@@ -426,7 +426,7 @@ function scanRow(c, close) {
   addBtn.onclick = add;
   if (c.suggested) {  // live check + thumbnail from the sub stream
     api("api/test-stream", { json: { url: c.suggested.detect_url } }).then((t) => {
-      if (t.ok && t.snapshot) thumb.replaceChildren(h("img", { src: `data:image/jpeg;base64,${t.snapshot}`, style: { width: "100%", height: "100%", objectFit: "cover" } }));
+      if (t.ok && t.snapshot) fill(thumb, h("img", { src: `data:image/jpeg;base64,${t.snapshot}`, style: { width: "100%", height: "100%", objectFit: "cover" } }));
       else thumb.textContent = "No picture";
     }).catch(() => (thumb.textContent = "No picture"));
   }
@@ -518,7 +518,7 @@ function AIPage(body) {
   } }, "Test");
   const taskBlock = (task, heading, desc) => {
     const box = h("div");
-    const draw = () => box.replaceChildren(h("div", { class: "grid2" },
+    const draw = () => fill(box, h("div", { class: "grid2" },
       formField({ k: `${task}.provider`, l: "Provider", t: "select", o: task === "embed" ? provOpts.filter(([v]) => v !== "anthropic") : provOpts }, draft, draw),
       formField({ k: `${task}.model`, l: "Model", t: "text", p: hints[task][draft[task]?.provider] || "" }, draft)), h("div", { class: "actions" }, test(task)));
     draw();

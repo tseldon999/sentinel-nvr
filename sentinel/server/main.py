@@ -742,8 +742,8 @@ def faces_or_404():
 @api.get("/api/faces")
 def faces():
     f = faces_or_404()
-    unknown = sorted(os.listdir(f.unknown_dir), reverse=True)[:100]
-    return {"people": f.people(), "unknown": unknown}
+    allu = sorted(os.listdir(f.unknown_dir), reverse=True)
+    return {"people": f.people(), "unknown": allu[:100], "unknown_total": len(allu)}
 
 
 @api.get("/api/faces/image/{name}/{file}")
@@ -778,12 +778,64 @@ async def assign_face(file: str, request: Request):
 
 @api.delete("/api/faces/{name}/{file}")
 def delete_face(name: str, file: str):
+    """Remove one photo of a person, or one unknown face (name "_unknown")."""
     f = faces_or_404()
     p = os.path.join(f.dir, os.path.basename(name), os.path.basename(file))
     if os.path.exists(p):
         os.remove(p)
-        f.reload()
+        if name != "_unknown":
+            d = os.path.dirname(p)
+            if not os.listdir(d):
+                os.rmdir(d)  # last photo gone: the person goes too
+            f.reload()
     return {"ok": True}
+
+
+@api.delete("/api/faces/{name}")
+def delete_person(name: str):
+    """Forget a person (all their photos). "_unknown" clears every unknown face."""
+    import shutil
+    f = faces_or_404()
+    name = os.path.basename(name)
+    d = os.path.join(f.dir, name)
+    if name == "_unknown":
+        for x in os.listdir(f.unknown_dir):
+            try:
+                os.remove(os.path.join(f.unknown_dir, x))
+            except OSError:
+                pass
+        return {"ok": True}
+    if not name or not os.path.isdir(d):
+        raise HTTPException(404, "No such person")
+    shutil.rmtree(d)
+    f.reload()
+    return {"ok": True}
+
+
+@api.post("/api/faces/{name}/rename")
+async def rename_person(name: str, request: Request):
+    """{"name": "New name"} - merges into that person if they already exist."""
+    import shutil
+    f = faces_or_404()
+    old = os.path.join(f.dir, os.path.basename(name))
+    new_name = slugify((await request.json()).get("name", ""))
+    if not os.path.isdir(old) or name == "_unknown":
+        raise HTTPException(404, "No such person")
+    if not new_name or new_name == "_unknown":
+        raise HTTPException(400, "Enter a name")
+    new = os.path.join(f.dir, new_name)
+    if os.path.abspath(new) != os.path.abspath(old):
+        if os.path.isdir(new):
+            for x in os.listdir(old):
+                dst = os.path.join(new, x)
+                if os.path.exists(dst):
+                    dst = os.path.join(new, f"{int(time.time() * 1000)}-{x}")
+                shutil.move(os.path.join(old, x), dst)
+            os.rmdir(old)
+        else:
+            os.rename(old, new)
+    await asyncio.to_thread(f.reload)
+    return {"ok": True, "name": new_name}
 
 
 # ------------------------------------------------------------------ auth

@@ -65,7 +65,8 @@ class LivePlayer {
             sb = ms.addSourceBuffer(msg.value);
             sb.mode = "segments";
             sb.addEventListener("updateend", () => {
-              const b = sb.buffered;
+              let b;
+              try { b = sb.buffered; } catch { return; }  // player closed while a segment was finishing
               if (b.length) {
                 const end = b.end(b.length - 1);
                 if (end - this.video.currentTime > 1.5) this.video.currentTime = end - 0.3;  // stay near live edge
@@ -285,7 +286,7 @@ async function openEvent(id) {
   const render = () => {
     descEl.textContent = ev.description || "";
     descEl.hidden = !ev.description;
-    tags.replaceChildren(labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)),
+    fill(tags, labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)),
       h("span", { class: "tag" }, `${Math.round(ev.score * 100)}%`), h("span", { class: "tag" + (ev.end ? "" : " live-badge") }, ev.end ? fmtDur(ev.end - ev.start) : "Live"),
       ev.loitering && h("span", { class: "tag bad" }, "Loitering"), ...ev.zones.map((z) => h("span", { class: "tag" }, title(z))));
   };
@@ -374,7 +375,7 @@ function openZoneEditor(camId) {
   img.onload = draw;
   const ro = new ResizeObserver(draw); ro.observe(wrap);
   const addZone = () => { zones.push({ name: `zone_${zones.length + 1}`, points: [], objects: [], loiter_seconds: 0 }); sel = zones.length - 1; renderList(); draw(); };
-  const renderList = () => list.replaceChildren(...zones.map((z, i) => h("div", { class: "zone-item" + (i === sel ? " sel" : ""), onclick: () => { sel = i; renderList(); draw(); } },
+  const renderList = () => fill(list, ...zones.map((z, i) => h("div", { class: "zone-item" + (i === sel ? " sel" : ""), onclick: () => { sel = i; renderList(); draw(); } },
     h("div", { class: "row" }, h("span", { class: "dot", style: { background: palette[i % palette.length] } }),
       h("input", { class: "in", value: z.name, style: { minHeight: "38px" }, oninput: (e) => { z.name = e.target.value; draw(); } }),
       h("button", { class: "icon-btn", html: icon("trash", "ic sm"), onclick: (e) => { e.stopPropagation(); zones.splice(i, 1); sel = Math.min(sel, zones.length - 1); renderList(); draw(); } })),

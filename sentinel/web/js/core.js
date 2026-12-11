@@ -214,6 +214,8 @@ function popover(anchor, content, cls = "") {
   setTimeout(() => document.addEventListener("pointerdown", off, true));
   return p;
 }
+/** replaceChildren that skips null/false (the DOM would print them as text). */
+function fill(el, ...kids) { el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false)); return el; }
 function menu(anchor, items) {
   const p = popover(anchor, h("div", {}, ...items.filter(Boolean).map(([ic, label, fn]) =>
     h("button", { onclick: () => { p.remove(); fn(); } }, iconEl(ic, "ic sm"), label))), "menu");
@@ -290,7 +292,7 @@ function openNotifications(anchor) {
   const list = h("div", { class: "ev-list", style: { padding: "4px 10px 12px" } });
   const p = popover(anchor, h("div", {}, h("div", { class: "ph" }, "Notifications", h("div", { class: "spacer" }),
     h("button", { class: "pill sm", onclick: () => { p.remove(); go("#/detections"); } }, "View all")), list));
-  api("api/events?limit=25").then((evs) => list.replaceChildren(...(evs.length ? evs.map((ev) =>
+  api("api/events?limit=25").then((evs) => fill(list, ...(evs.length ? evs.map((ev) =>
     h("div", { class: "er", onclick: () => { p.remove(); openEvent(ev.id); } }, h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }),
       h("div", {}, h("b", {}, `${title(ev.sub_label || ev.label)} · ${camName(ev.camera)}`), h("div", {}, `${fmtTime(ev.start)} · ${fmtAgo(ev.start)}`)))) :
     [h("div", { class: "empty" }, "Nothing yet")])));
@@ -361,7 +363,7 @@ async function boot() {
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
   if (!$(".app")) renderShell();
   connectStream();
-  window.addEventListener("hashchange", route);
+  window.addEventListener("hashchange", () => { document.querySelectorAll(".modal-bg").forEach((m) => m.remove()); route(); });
   if (!location.hash) location.hash = "#/home"; else route();
 }
 document.addEventListener("DOMContentLoaded", boot);
