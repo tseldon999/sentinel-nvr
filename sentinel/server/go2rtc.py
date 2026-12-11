@@ -28,6 +28,7 @@ class Go2RTC:
         self.cfg = cfg
         self.g = cfg.go2rtc
         self.path = self.g.get("path") or shutil.which("go2rtc") or "/opt/sentinel/bin/go2rtc"
+        self.storage = storage
         self.conf_path = os.path.join(storage, "go2rtc.yaml")
         self.proc: subprocess.Popen | None = None
         self.running = False
@@ -48,14 +49,23 @@ class Go2RTC:
         for cid, c in self.cfg.cameras.items():
             if not c.enabled:
                 continue
-            main = [_tag(c.live_url or c.record_url, "#backchannel=0")]
+            flv = reolink_flv(c, self.storage)
+            main = []
+            if flv and flv["main"]:
+                main.append(f"ffmpeg:{flv['main']}#video=copy#audio=copy")  # most reliable for Reolink (H.264 <= 5MP)
+            main.append(_tag(c.live_url or c.record_url, "#backchannel=0"))  # RTSP (and fallback if FLV fails)
             if c.talk == "rtsp":
-                main.append(c.talk_url or c.record_url)  # source go2rtc negotiates the RTSP backchannel on
+                # A separate RTSP connection used only for two-way audio; go2rtc opens it while you talk.
+                main.append(c.talk_url or _sub_variant(c.record_url))
             elif c.talk == "exec" and c.talk_exec:
                 main.append(f"exec:{c.talk_exec}#backchannel=1")
             main.append(f"ffmpeg:{cid}#audio=opus")  # browser-friendly audio for WebRTC
             streams[cid] = main
-            streams[f"{cid}_sub"] = [_tag(c.detect_url, "#backchannel=0")]
+            sub = []
+            if flv and flv["sub"]:
+                sub.append(f"ffmpeg:{flv['sub']}#video=copy")
+            sub.append(_tag(c.detect_url, "#backchannel=0"))
+            streams[f"{cid}_sub"] = sub
         conf = {
             "api": {"listen": f"127.0.0.1:{self.g['api_port']}", "origin": "*"},
             "rtsp": {"listen": f"127.0.0.1:{self.g['rtsp_port']}"},
@@ -124,6 +134,62 @@ class Go2RTC:
             except httpx.HTTPError:
                 self.healthy = False
             time.sleep(5 if self.healthy else 0.2)
+
+
+def _sub_variant(url: str) -> str:
+    """Reolink talk works on the light sub stream: Preview_NN_main -> Preview_NN_sub."""
+    return url.replace("_main", "_sub") if url and "Preview_" in url else url
+
+
+def _reolink_codecs(t: dict, cache_path: str) -> dict:
+    """Main-stream codec and size for a Reolink camera/NVR channel (asked once, then cached)."""
+    import json
+    key = f"{t['host']}:{t['port']}:{t['channel']}"
+    try:
+        cache = json.load(open(cache_path))
+    except (OSError, ValueError):
+        cache = {}
+    if key in cache:
+        return cache[key]
+    info = {}
+    try:
+        from .reolink import Session
+        s = Session.get(t["host"], t["port"], t.get("https", False), t["username"], t["password"])
+        s.http.timeout = 4
+        enc = s.one("GetEnc", {"channel": t["channel"]}).get("Enc", {}).get("mainStream", {})
+        w, _, hgt = str(enc.get("size", "")).partition("*")
+        info = {"codec": (enc.get("vType") or "").lower(), "width": int(w or 0), "height": int(hgt or 0)}
+        cache[key] = info
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        json.dump(cache, open(cache_path, "w"))
+    except Exception as e:  # noqa: BLE001 - unknown: stay on RTSP for the main stream
+        log.info("Reolink %s: couldn't read stream codec (%s); main stream stays on RTSP", key, e)
+    return info
+
+
+def reolink_flv(c, storage: str) -> dict | None:
+    """HTTP-FLV URLs for a Reolink camera or NVR channel (more reliable than Reolink's RTSP).
+    stream_type: auto (sub always FLV, main FLV when H.264 <= 5MP), flv (both), rtsp (off)."""
+    from urllib.parse import quote
+    mode = (getattr(c, "stream_type", None) or "auto").lower()
+    if mode == "rtsp":
+        return None
+    try:
+        from .reolink import target_for
+        t = target_for(c)
+    except Exception:  # noqa: BLE001
+        t = None
+    if not t or "Preview_" not in (c.record_url or "") + (c.detect_url or ""):
+        return None
+    scheme = "https" if t.get("https") else "http"
+    port = "" if (t["port"] == 80 and scheme == "http") or (t["port"] == 443 and scheme == "https") else f":{t['port']}"
+    base = (f"{scheme}://{t['host']}{port}/flv?port=1935&app=bcs&user={quote(t['username'], safe='')}"
+            f"&password={quote(t['password'], safe='')}&stream=channel{t['channel']}_")
+    use_main = mode == "flv"
+    if mode == "auto":
+        info = _reolink_codecs(t, os.path.join(storage, "reolink-streams.json"))
+        use_main = info.get("codec") == "h264" and 0 < info.get("width", 0) * info.get("height", 0) <= 5_100_000
+    return {"main": base + "main.bcs" if use_main else None, "sub": base + "ext.bcs"}
 
 
 def _tag(url: str, tag: str) -> str:

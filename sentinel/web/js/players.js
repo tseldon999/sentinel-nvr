@@ -54,7 +54,17 @@ class LivePlayer {
       try { sb.appendBuffer(queue.shift()); } catch (e) { queue = []; }
     };
     ws.onopen = () => ws.send(JSON.stringify({ type: "mse", value: codecs }));
+    // Watchdog: a stream that stops sending (camera or NVR hiccup) reconnects instead of freezing.
+    let lastData = Date.now();
+    clearInterval(this.stallTimer);
+    this.stallTimer = setInterval(() => {
+      if (!this.alive || this.talking || ws !== this.ws) return clearInterval(this.stallTimer);
+      if (document.visibilityState === "visible" && Date.now() - lastData > 6000) {
+        clearInterval(this.stallTimer); try { ws.close(); } catch {}  // onclose reconnects
+      }
+    }, 2000);
     ws.onmessage = (m) => {
+      lastData = Date.now();
       if (typeof m.data === "string") {
         const msg = JSON.parse(m.data);
         if (msg.type === "mse") {
@@ -126,7 +136,7 @@ class LivePlayer {
     return v && v.videoWidth ? v : (!this.img.hidden ? this.img : null);
   }
   destroy() {
-    this.alive = false; this.stopTalk(); this.stopPoll?.(); this.ws?.close();
+    this.alive = false; clearInterval(this.stallTimer); this.stopTalk(); this.stopPoll?.(); this.ws?.close();
     this.video.removeAttribute("src"); this.video.load(); this.video.remove(); this.img.remove();
   }
 }

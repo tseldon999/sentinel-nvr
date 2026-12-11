@@ -129,6 +129,7 @@ class CameraConfig:
     talk_exec: str | None = None
     ptz: dict = field(default_factory=dict)  # {type: reolink|onvif, host, port, username, password, channel}
     reolink: dict = field(default_factory=dict)  # optional {host, port, https, channel, username, password, enabled}
+    stream_type: str = "auto"  # Reolink: auto | flv | rtsp
 
 
 class Config:
@@ -215,6 +216,7 @@ class Config:
                 talk_url=c.get("talk_url"),
                 talk_exec=c.get("talk_exec"),
                 reolink=dict(c.get("reolink") or {}),
+                stream_type=str(c.get("stream_type") or "auto"),
                 ptz=dict(c.get("ptz") or {}),
             )
 
