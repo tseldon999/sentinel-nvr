@@ -3,10 +3,11 @@ import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View
 import { router } from "expo-router";
 import { api, Config, getSession, saveSession, webUrl } from "../../lib/api";
 import { registerForPush } from "../../lib/push";
+import * as Linking from "expo-linking";
 import { authenticate, getLockPrefs, LockPrefs, lockSupport, saveLockPrefs } from "../../lib/lock";
 import { C, title } from "../../lib/theme";
 
-type Filters = { cameras?: string[]; labels?: string[]; zones_only?: boolean; quiet?: { from?: string; to?: string; allow?: string[] } };
+type Filters = { cameras?: string[]; labels?: string[]; zones_only?: boolean; system?: boolean; quiet?: { from?: string; to?: string; allow?: string[] } };
 
 export default function Settings() {
   const s = getSession();
@@ -15,10 +16,15 @@ export default function Settings() {
   const [enabled, setEnabled] = useState(true);
   const [f, setF] = useState<Filters>({});
   const [msg, setMsg] = useState("");
+  const [setup, setSetup] = useState<string | null>(null);
+  const tryRegister = async () => {
+    setSetup(null);
+    return registerForPush().catch((e) => { if (e?.setup) setSetup(e.message); else setMsg(e.message); return null; });
+  };
   useEffect(() => {
     api<Config>("api/config").then(setCfg).catch(() => {});
     (async () => {
-      const t = token ?? (await registerForPush().catch((e) => { setMsg(e.message); return null; }));
+      const t = token ?? (await tryRegister());
       setToken(t);
       if (!t) return;
       const r = await api("api/push/devices").catch(() => null);
@@ -89,7 +95,16 @@ export default function Settings() {
       <Text style={st.sec}>NOTIFICATIONS</Text>
       <View style={st.card}>
         <View style={st.row}><Text style={st.l}>Push notifications</Text><Switch value={enabled} disabled={!token} onValueChange={(v) => { setEnabled(v); save({ enabled: v }); }} trackColor={{ true: C.accent }} /></View>
-        {!token && <Text style={st.m}>{msg || "Allow notifications for Sentinel in your phone's settings."}</Text>}
+        {!token && setup && (
+          <View style={st.warn}>
+            <Text style={st.warnT}>Notifications aren't set up in this app build</Text>
+            <Text style={st.m}>{setup} Add the EXPO_PROJECT_ID and GOOGLE_SERVICES_JSON secrets to the sentinel-nvr repo on GitHub, rebuild the app, and install the new version. The Sentinel documentation has the steps.</Text>
+            <Pressable style={[st.btn, { marginTop: 4 }]} onPress={() => Linking.openURL("https://github.com/tseldon999/sentinel-nvr/settings/secrets/actions")}><Text style={st.btnT}>Open GitHub secrets</Text></Pressable>
+          </View>)}
+        {!token && !setup && <Text style={st.m}>{msg || "Allow notifications for Sentinel in your phone's settings."}</Text>}
+        {!token && !setup && <Pressable style={st.btn} onPress={async () => { const t = await tryRegister(); if (t) { setToken(t); setMsg("Notifications on"); } }}><Text style={st.btnT}>Try again</Text></Pressable>}
+        <View style={st.row}><Text style={st.l}>Camera and system alerts</Text><Switch value={f.system !== false} disabled={!token} onValueChange={(v) => { const nf = { ...f, system: v }; setF(nf); save({ filters: nf }); }} trackColor={{ true: C.accent }} /></View>
+        <Text style={st.m}>Camera offline or back online, storage almost full, Sentinel updated.</Text>
         <Text style={st.l2}>Cameras <Text style={st.m}>(none = all)</Text></Text>
         <View style={st.chips}>{cfg?.cameras.map((c) => <Chip key={c.id} on={!!f.cameras?.includes(c.id)} label={c.name} onPress={() => toggle("cameras", c.id)} />)}</View>
         <Text style={st.l2}>Objects <Text style={st.m}>(none = all)</Text></Text>
@@ -122,6 +137,8 @@ const st = StyleSheet.create({
   chip: { paddingHorizontal: 13, height: 34, borderRadius: 99, backgroundColor: C.panel2, justifyContent: "center", borderWidth: 1.5, borderColor: "transparent" },
   chipOn: { borderColor: C.accent, backgroundColor: "#2a1318" }, chipT: { color: C.text2, fontWeight: "600", fontSize: 13 },
   in: { flex: 1, backgroundColor: "#121213", borderRadius: 12, color: C.text, height: 44, paddingHorizontal: 12, borderWidth: 1, borderColor: C.line },
+  warn: { backgroundColor: "#2a2113", borderRadius: 12, padding: 12, gap: 6, borderWidth: 1, borderColor: "#5a4520" },
+  warnT: { color: "#f5c46a", fontWeight: "700", fontSize: 14.5 },
   btn: { backgroundColor: C.panel2, height: 48, borderRadius: 99, alignItems: "center", justifyContent: "center", marginTop: 6 },
   btnT: { color: C.text, fontWeight: "700" },
 });

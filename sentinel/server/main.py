@@ -109,6 +109,8 @@ class App:
         self.go2rtc = Go2RTC(cfg, self.storage) if cfg.go2rtc.get("enabled", True) else None
         self.ai = AI(self)
         self.push = Push(self)
+        from .notices import Notices
+        self.notices = Notices(self)
         self.ptz_cache: dict = {}
         self.talk_codec: dict = {}
         from .reolink import Registry
@@ -125,6 +127,7 @@ class App:
         for cam in self.cameras.values():
             cam.start()
         threading.Thread(target=self._maintenance, name="maintenance", daemon=True).start()
+        self.notices.startup(sentinel_version())
         if self.mqtt:
             threading.Thread(target=self._reolink_mqtt_loop, name="reolink-mqtt", daemon=True).start()
 
@@ -270,7 +273,9 @@ class App:
     def notify_event(self, kind: str, ev: dict):
         if self.mqtt:
             self.mqtt.event(kind, ev)
-        self.push.on_event(kind, ev)
+        if not self.notices.muted():
+            self.push.on_event(kind, ev)
+        self.notices.on_event(kind, ev)
         self.broadcast({"type": f"event_{kind}", "event": ev})
 
     def broadcast(self, msg: dict):
@@ -427,6 +432,13 @@ def cam_or_404(cam_id: str):
 
 
 # ------------------------------------------------------------------ config / status
+def sentinel_version() -> str:
+    try:
+        return open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION")).read().strip()
+    except OSError:
+        return "dev"
+
+
 def _is_reolink(c) -> bool:
     from .reolink import target_for
     try:
@@ -730,6 +742,35 @@ async def event_stream(request: Request):
             A().subscribers.discard(q)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ notification centre
+@api.get("/api/notifications")
+def notifications(limit: int = 50, before: float | None = None, kinds: str = ""):
+    return A().notices.list(limit, before, [k for k in kinds.split(",") if k] or None)
+
+
+@api.post("/api/notifications/read")
+async def notifications_read(request: Request):
+    """{"ids": [1, 2]} or {} for all."""
+    b = await request.json() if (await request.body()) else {}
+    A().notices.mark_read([int(i) for i in b.get("ids") or []] or None)
+    return {"ok": True}
+
+
+@api.delete("/api/notifications")
+async def notifications_clear(request: Request):
+    """Body {"ids": [...]} deletes some; no body deletes all."""
+    b = await request.json() if (await request.body()) else {}
+    A().notices.clear([int(i) for i in b.get("ids") or []] or None)
+    return {"ok": True}
+
+
+@api.post("/api/notifications/mute")
+async def notifications_mute(request: Request):
+    """{"minutes": 60} pauses pop-ups and phone pushes; 0 unmutes."""
+    b = await request.json()
+    return {"muted_until": A().notices.mute(float(b.get("minutes") or 0))}
 
 
 # ------------------------------------------------------------------ faces

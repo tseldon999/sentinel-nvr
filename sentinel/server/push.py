@@ -61,6 +61,39 @@ class Push:
             except queue.Full:
                 pass
 
+    def on_notice(self, n: dict):
+        """System notices (camera offline/online, storage, detector, updates) for phones that want them."""
+        if not self.cfg.get("enabled", True):
+            return
+        try:
+            self.q.put_nowait(("notice", dict(n)))
+        except queue.Full:
+            pass
+
+    def _send_notice(self, n: dict):
+        devs = [d for d in self.devices() if d["enabled"] and d["filters"].get("system", True) is not False]
+        if not devs:
+            return
+        msgs = [{"to": d["token"], "title": n["title"], "body": n["body"], "sound": "default", "priority": "high",
+                 "channelId": "system", "data": {"notice_id": n["id"], "kind": n["kind"], "camera": n.get("camera")}} for d in devs]
+        self._post(msgs)
+
+    def _post(self, msgs: list[dict]):
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self.cfg.get("expo_access_token"):
+            headers["Authorization"] = f"Bearer {self.cfg['expo_access_token']}"
+        for i in range(0, len(msgs), 100):
+            r = self.client.post(EXPO_URL, json=msgs[i:i + 100], headers=headers)
+            data = r.json().get("data", [])
+            for msg, res in zip(msgs[i:i + 100], data):
+                if res.get("status") == "error":
+                    if (res.get("details") or {}).get("error") == "DeviceNotRegistered":
+                        self.remove(msg["to"])
+                    self.stats["last_error"] = res.get("message", "")[:300]
+                    self.stats["errors"] += 1
+                else:
+                    self.stats["sent"] += 1
+
     def _matches(self, dev: dict, kind: str, ev: dict) -> bool:
         f = dev["filters"]
         if f.get("cameras") and ev["camera"] not in f["cameras"]:
@@ -86,7 +119,10 @@ class Push:
         while True:
             kind, ev = self.q.get()
             try:
-                self._send(kind, ev)
+                if kind == "notice":
+                    self._send_notice(ev)
+                else:
+                    self._send(kind, ev)
             except Exception as e:  # noqa: BLE001
                 self.stats["errors"] += 1
                 self.stats["last_error"] = str(e)[:300]
@@ -118,20 +154,7 @@ class Push:
             if base:
                 m["data"]["image"] = f"{base}/api/events/{ev['id']}/thumb.jpg"
             msgs.append(m)
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        if self.cfg.get("expo_access_token"):
-            headers["Authorization"] = f"Bearer {self.cfg['expo_access_token']}"
-        for i in range(0, len(msgs), 100):
-            r = self.client.post(EXPO_URL, json=msgs[i:i + 100], headers=headers)
-            data = r.json().get("data", [])
-            for msg, res in zip(msgs[i:i + 100], data):
-                if res.get("status") == "error":
-                    if (res.get("details") or {}).get("error") == "DeviceNotRegistered":
-                        self.remove(msg["to"])
-                    self.stats["last_error"] = res.get("message", "")[:300]
-                    self.stats["errors"] += 1
-                else:
-                    self.stats["sent"] += 1
+        self._post(msgs)
 
     def test(self, token: str):
         self.client.post(EXPO_URL, json=[{"to": token, "title": "Sentinel", "body": "Test notification ✔",

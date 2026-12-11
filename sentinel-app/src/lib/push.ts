@@ -10,6 +10,9 @@ Notifications.setNotificationHandler({
   handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
 });
 
+/** The app build is missing the Expo project ID or Firebase config (set as GitHub secrets for the build). */
+export class PushSetupError extends Error { setup = true; }
+
 /** Ask permission, get this phone's Expo push token and register it with Sentinel. */
 export async function registerForPush(): Promise<string | null> {
   if (Platform.OS === "android") {
@@ -17,14 +20,26 @@ export async function registerForPush(): Promise<string | null> {
       name: "Camera events", importance: Notifications.AndroidImportance.MAX, vibrationPattern: [0, 200, 120, 200],
       lightColor: C.accent, sound: "default", lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     });
+    await Notifications.setNotificationChannelAsync("system", {
+      name: "Camera and system alerts", importance: Notifications.AndroidImportance.HIGH, sound: "default",
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
   }
   if (!Device.isDevice) return null; // simulators can't receive push
   let { status } = await Notifications.getPermissionsAsync();
   if (status !== "granted") ({ status } = await Notifications.requestPermissionsAsync());
   if (status !== "granted") return null;
   const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-  if (!projectId) throw new Error("Missing EAS projectId — run `npx eas-cli init` in the app folder first.");
-  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  if (!projectId) throw new PushSetupError("This copy of the app was built without an Expo project ID, so it can't receive notifications yet.");
+  let token: string;
+  try {
+    token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  } catch (e: any) {
+    const m = String(e?.message ?? e);
+    if (/firebase|FCM|google-services|FirebaseApp/i.test(m))
+      throw new PushSetupError("This copy of the app was built without Firebase, which Android needs for notifications.");
+    throw new Error(`Couldn't get a notification address from Expo: ${m}`);
+  }
   await api("api/push/register", { json: { token, name: Device.deviceName ?? "Phone", platform: `${Platform.OS} ${Device.osVersion ?? ""}`.trim() } });
   const s = getSession();
   if (s && s.pushToken !== token) await saveSession({ ...s, pushToken: token });

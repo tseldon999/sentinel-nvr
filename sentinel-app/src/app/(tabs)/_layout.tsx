@@ -2,7 +2,10 @@ import { Tabs } from "expo-router/js-tabs";
 import { Ionicons } from "@expo/vector-icons";
 import { C } from "../../lib/theme";
 
-const icon = (name: keyof typeof Ionicons.glyphMap) => ({ color, size }: { color: any; size: number }) => <Ionicons name={name} color={color as string} size={size} />;
+// Icon style C: outline normally, solid for the tab you're on.
+type IconName = keyof typeof Ionicons.glyphMap;
+const icon = (name: IconName) => ({ color, size, focused }: { color: any; size: number; focused: boolean }) =>
+  <Ionicons name={(focused ? name : `${name}-outline`) as IconName} color={color as string} size={size} />;
 export default function TabsLayout() {
   return (
     <Tabs screenOptions={{
