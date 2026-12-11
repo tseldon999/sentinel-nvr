@@ -514,3 +514,63 @@ async def _state(ep, user, pw):
 
 def state(t) -> dict:
     return _call(t, _state, timeout=40)
+
+
+# ---------------------------------------------------------------------------------------------- chimes
+CHIME_EVENTS = {"visitor": "Doorbell pressed", "people": "Person", "md": "Motion", "other": "Motion", "vehicle": "Vehicle",
+                "package": "Package", "dog_cat": "Animal", "face": "Face"}
+
+
+def _chime_dict(c) -> dict:
+    return {"id": c.dev_id, "name": c.name, "online": c.connect_state == 2, "state": c.connect_state,
+            "volume": c.volume, "led": c.led_state, "version": c.sw_version, "silent": c.silent_time or 0,
+            "tones": [{"event": e, "label": CHIME_EVENTS.get(e, e.replace("_", " ").title()), "tone": c.tone(e)} for e in c.chime_event_types]}
+
+
+async def _chimes(ep, user, pw, refresh=True):
+    h = await _host(ep, user, pw)
+    ch = ep[4]
+    if refresh:
+        try:
+            await h.get_state("GetDingDongList")
+        except Exception as e:  # noqa: BLE001
+            log.debug("GetDingDongList: %s", e)
+        for cmd in ("GetDingDongCfg", "DingDongOpt"):
+            try:
+                await h.get_state(cmd)
+            except Exception as e:  # noqa: BLE001
+                log.debug("%s: %s", cmd, e)
+    mine = [c for c in h.chime_list if c.channel in (ch, None) or ep[5]]
+    try:
+        bell = bool(h.is_doorbell(ch))
+    except Exception:  # noqa: BLE001
+        bell = None
+    return {"chimes": [_chime_dict(c) for c in mine], "doorbell": bell}
+
+
+def chimes(t) -> dict:
+    return _call(t, _chimes, timeout=40)
+
+
+async def _chime_set(ep, user, pw, chime_id: int, v: dict):
+    h = await _host(ep, user, pw)
+    c = h.chime(chime_id) if hasattr(h, "chime") else next((x for x in h.chime_list if x.dev_id == chime_id), None)
+    if c is None:
+        await _chimes(ep, user, pw)
+        c = next((x for x in h.chime_list if x.dev_id == chime_id), None)
+    if c is None:
+        raise RuntimeError(f"chime {chime_id} not found")
+    if "volume" in v or "led" in v:
+        await c.set_option(volume=int(v["volume"]) if "volume" in v else None, led=bool(v["led"]) if "led" in v else None)
+    if "tone" in v:
+        await c.set_tone(str(v["event"]), int(v["tone"]))
+    if "silent" in v:  # minutes; 0 = ring again
+        await c.set_silent_time(int(float(v["silent"]) * 60))
+        c.silent_time = int(float(v["silent"]) * 60)
+    if "ring" in v:
+        await c.play(int(v["ring"]))
+    return _chime_dict(c)
+
+
+def chime_set(t, chime_id: int, v: dict) -> dict:
+    return _call(t, _chime_set, int(chime_id), dict(v), timeout=30)

@@ -4,7 +4,7 @@ import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as Notifications from "expo-notifications";
 import { loadSession, onSession, Session } from "../lib/api";
-import { registerForPush } from "../lib/push";
+import { registerForPush, snoozeCamera } from "../lib/push";
 import { C } from "../lib/theme";
 import { LockGate } from "../lib/lock";
 
@@ -18,10 +18,15 @@ export default function RootLayout() {
     return onSession(setSession);
   }, []);
 
-  // Tapping a notification opens that event.
+  // Tapping a notification opens that event; its buttons open live view or snooze the camera.
   useEffect(() => {
-    const id = response?.notification.request.content.data?.event_id;
-    if (ready && session && typeof id === "string") router.push({ pathname: "/event/[id]", params: { id } });
+    if (!ready || !session || !response) return;
+    const data = response.notification.request.content.data || {};
+    const action = response.actionIdentifier;
+    if (action === "snooze") { snoozeCamera(String(data.camera ?? "")).catch(() => {}); return; }
+    if (action === "live" && typeof data.camera === "string") { router.push({ pathname: "/camera/[id]", params: { id: data.camera } }); return; }
+    if (typeof data.event_id === "string") router.push({ pathname: "/event/[id]", params: { id: data.event_id } });
+    else if (typeof data.camera === "string") router.push({ pathname: "/camera/[id]", params: { id: data.camera } });
   }, [response, ready, session]);
 
   if (!ready) return <View style={{ flex: 1, backgroundColor: C.bg, justifyContent: "center" }}><ActivityIndicator color={C.accent} /></View>;

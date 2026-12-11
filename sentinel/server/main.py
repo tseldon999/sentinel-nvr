@@ -108,6 +108,8 @@ class App:
         self.auth = Auth(self.db, cfg)
         self.go2rtc = Go2RTC(cfg, self.storage) if cfg.go2rtc.get("enabled", True) else None
         self.ai = AI(self)
+        from .episodes import Episodes
+        self.episodes = Episodes(self)
         self.push = Push(self)
         from .notices import Notices
         self.notices = Notices(self)
@@ -414,7 +416,8 @@ PUBLIC = ("/api/auth/login", "/api/auth/status")
 async def auth_mw(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in PUBLIC and app_state is not None:
-        if not app_state.auth.request_ok(request.headers, request.cookies, request.query_params):
+        signable = path.startswith("/api/events/") and path.endswith(("/thumb.jpg", "/snap.jpg"))
+        if not app_state.auth.request_ok(request.headers, request.cookies, request.query_params, path if signable else None):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
     return await call_next(request)
 
@@ -680,6 +683,32 @@ def get_event(event_id: str):
     if not ev:
         raise HTTPException(404)
     return ev
+
+
+@api.get("/api/episodes")
+def list_episodes(after: float | None = None, before: float | None = None, camera: str | None = None, limit: int = 50):
+    return A().episodes.list(after, before, camera, max(1, min(limit, 200)))
+
+
+@api.get("/api/episodes/{ep_id}")
+def get_episode(ep_id: str):
+    ep = A().episodes.get(ep_id)
+    if not ep:
+        raise HTTPException(404)
+    return ep
+
+
+@api.post("/api/episodes/{ep_id}/summarize")
+async def summarize_episode(ep_id: str):
+    try:
+        ep = await asyncio.to_thread(A().episodes.summarize, ep_id)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"AI: {e}")
+    if not ep:
+        raise HTTPException(404)
+    return ep
 
 
 @api.get("/api/events/{event_id}/{kind}.jpg")
@@ -1121,6 +1150,64 @@ async def reolink_ptz(cam_id: str, request: Request):
 
 
 # ------------------------------------------------------------------ two-way audio
+@api.get("/api/cameras/{cam_id}/chimes")
+async def camera_chimes(cam_id: str):
+    """The doorbell's paired Reolink chimes with their settings (volume, light, ringtone per event, silent mode)."""
+    from . import baichuan
+    c = cam_or_404(cam_id).cfg
+    from .reolink import target_for
+    t = target_for(c)
+    if not t:
+        raise HTTPException(400, "Not a Reolink camera")
+    if baichuan.AVAILABLE and time.time() - _CHIME_BC_FAIL.get(cam_id, (0, ""))[0] > 300:
+        try:
+            r = await asyncio.to_thread(baichuan.chimes, t)
+            _CHIME_BC_FAIL.pop(cam_id, None)
+            return {**r, "tones": CHIME_TONE_NAMES, "via": "reolink_aio"}
+        except Exception as e:  # noqa: BLE001
+            log.info("chimes over reolink_aio failed on %s: %s", cam_id, e)
+            err = str(e)
+            _CHIME_BC_FAIL[cam_id] = (time.time(), err)
+    elif baichuan.AVAILABLE:
+        err = _CHIME_BC_FAIL[cam_id][1]
+    else:
+        err = "reolink_aio not installed"
+    # Fallback: what the plain HTTP API reports (volume, light, no per-event ringtones)
+    rc = A().reolink.get(cam_id, c)
+    st = await asyncio.to_thread(rc.refresh) if rc else {}
+    ch = [dict(x, tones=[], version=None, silent=0) for x in (st.get("features", {}).get("chimes") or [])]
+    return {"chimes": ch, "doorbell": bool(st.get("features", {}).get("doorbell_light") or st.get("features", {}).get("quick_reply")) or None,
+            "tones": CHIME_TONE_NAMES, "via": "http", "note": err}
+
+
+@api.post("/api/cameras/{cam_id}/chimes/{chime_id}")
+async def camera_chime_set(cam_id: str, chime_id: int, request: Request):
+    from . import baichuan
+    from .reolink import target_for
+    c = cam_or_404(cam_id).cfg
+    t = target_for(c)
+    if not t:
+        raise HTTPException(400, "Not a Reolink camera")
+    v = await request.json()
+    try:
+        if baichuan.AVAILABLE and cam_id not in _CHIME_BC_FAIL:
+            return await asyncio.to_thread(baichuan.chime_set, t, chime_id, v)
+        # HTTP fallback covers volume, light and test ring
+        cam_r = A().reolink.get(cam_id, c)
+        if "ring" in v:
+            await asyncio.to_thread(cam_r.set, "chime", {"id": chime_id, "ring": v["ring"]})
+        else:
+            await asyncio.to_thread(cam_r.set, "chime", {"id": chime_id, **{k: v[k] for k in ("volume", "led") if k in v}})
+        return {"ok": True}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+_CHIME_BC_FAIL: dict[str, tuple[float, str]] = {}
+CHIME_TONE_NAMES = {-1: "Off", 0: "Citybird", 1: "Original tune", 2: "Piano key", 3: "Loop", 4: "Attraction", 5: "Hop hop",
+                    6: "Good day", 7: "Operetta", 8: "Moonlight", 9: "Way back home"}
+
+
 @api.get("/api/cameras/{cam_id}/talk/check")
 async def talk_check(cam_id: str):
     """Ask the camera whether it accepts audio back (RTSP/ONVIF backchannel)."""
@@ -1322,7 +1409,16 @@ async def push_register(request: Request):
     token = str(b.get("token", ""))
     if not token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
         raise HTTPException(400, "expected an Expo push token")
-    A().push.register(token, str(b.get("name") or "Phone")[:80], str(b.get("platform") or ""))
+    base = str(b.get("base_url") or "").strip()[:200]
+    A().push.register(token, str(b.get("name") or "Phone")[:80], str(b.get("platform") or ""), base if base.startswith(("http://", "https://")) else "")
+    return {"ok": True}
+
+
+@api.post("/api/push/snooze")
+async def push_snooze(request: Request):
+    """From a notification's "Snooze 1 h" button: no pushes from that camera to that phone for a while."""
+    b = await request.json()
+    A().push.snooze(str(b["token"]), str(b["camera"]), float(b.get("minutes") or 60))
     return {"ok": True}
 
 
@@ -1536,6 +1632,31 @@ def _ui_path() -> str:
     return os.path.join(A().storage, "ui.json")
 
 
+@api.get("/api/logs")
+def get_logs(level: str | None = None, source: str | None = None, q: str | None = None, since: float | None = None,
+             after: int | None = None, limit: int = 500):
+    from . import logbuf
+    return logbuf.query(level, source, q, since, after, max(1, min(limit, 2000)))
+
+
+@api.get("/api/logs/download")
+def download_logs():
+    from . import logbuf
+    import io
+    buf = io.BytesIO()
+    for fn in logbuf.files():
+        try:
+            with open(fn, "rb") as f:
+                buf.write(f.read())
+        except OSError:
+            pass
+    if not buf.getbuffer().nbytes:  # no log file (e.g. storage not writable): the in-memory lines
+        for r in reversed(logbuf.query(limit=5000)["lines"]):
+            buf.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['ts']))} {r['level']:<7} {r['source']}: {r['msg']}\n".encode())
+    name = f"sentinel-logs-{time.strftime('%Y%m%d-%H%M')}.log"
+    return Response(buf.getvalue(), media_type="text/plain; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @api.get("/api/ui")
 def get_ui():
     try:
@@ -1627,6 +1748,8 @@ def run():
     logging.basicConfig(level=os.environ.get("SENTINEL_LOG", "INFO"),
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    from . import logbuf
+    logbuf.install(cfg.storage["path"], logging.getLogger().level)
     host, port = cfg.server["host"], int(cfg.server["port"])
     https_port = int(cfg.server.get("https_port") or 0)
     servers = [uvicorn.Server(uvicorn.Config(api, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5))]

@@ -2,11 +2,11 @@
 "use strict";
 
 const SETTINGS_NAV = [
-  ["PERSONAL"],
+  ["Personal"],
   ["account", "user", "Account", "Manage account settings, API tokens & sessions."],
   ["appearance", "palette", "Appearance", "Manage app appearance & interface."],
   ["notifications", "bell", "Notifications", "Mobile app devices, rules and quiet hours."],
-  ["SYSTEM"],
+  ["System"],
   ["cameras", "cctv", "Cameras", "Add cameras, streams, PTZ and two-way talk."],
   ["detection", "eye", "Detection", "Object model, thresholds and tracking."],
   ["recording", "disk", "Recording & storage", "Retention, disk space and hardware decoding."],
@@ -14,15 +14,17 @@ const SETTINGS_NAV = [
   ["ai", "robot", "AI", "Describe events and search with Ollama, OpenAI, Claude or Gemini."],
   ["faces", "face", "Faces & plates", "Face recognition and licence plates."],
   ["mqtt", "mqtt", "MQTT & Home Assistant", "Broker connection and discovery."],
-  ["backup", "backup", "Backup", "Download, restore and restart."],
+  ["Maintenance"],
+  ["logs", "logs", "Logs", "What Sentinel and its parts are doing. Kept for 7 days."],
+  ["backup", "backup", "Backup & restore", "Download, restore and restart."],
 ];
 let SETTINGS = null;
 
 async function SettingsView(root, parts) {
   const sec = parts[1] || (innerWidth > 760 ? "account" : null);
   const wrap = h("div", { class: "settings" + (sec ? " detail" : "") });
-  const nav = h("div", { class: "s-nav" }, ...SETTINGS_NAV.map((n) => n.length === 1 ? h("h6", {}, n[0]) :
-    h("div", { class: "s-item" + (n[0] === sec ? " on" : ""), onclick: () => go(`#/settings/${n[0]}`) }, iconEl(n[1]), h("div", {}, h("b", {}, n[2]), h("span", {}, n[3])))));
+  const nav = h("nav", { class: "s-nav", "aria-label": "Settings" }, ...SETTINGS_NAV.map((n) => n.length === 1 ? h("h6", {}, n[0]) :
+    h("a", { class: "s-item" + (n[0] === sec ? " on" : ""), href: `#/settings/${n[0]}`, title: n[3] }, iconEl(n[1]), h("div", {}, h("b", {}, n[2]), h("span", {}, n[3])))));
   const body = h("div", { class: "s-body" });
   wrap.append(nav, body);
   root.append(wrap);
@@ -32,9 +34,12 @@ async function SettingsView(root, parts) {
   try { SETTINGS = await api("api/settings"); } catch (e) { body.append(h("div", { class: "empty" }, e.message)); return; }
   const back = innerWidth <= 760 ? h("button", { class: "pill sm", icon: "back", style: { margin: "0 0 12px 8px" }, onclick: () => go("#/settings") }, "Settings") : null;
   const fn = { account: AccountPage, appearance: AppearancePage, notifications: NotificationsPage, cameras: CamerasPage, detection: DetectionPage,
-    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage }[sec];
+    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, logs: LogsPage }[sec];
   if (back) body.append(back);
   fn ? fn(body, parts.slice(2)) : body.append(h("div", { class: "empty" }, "Not found"));
+  // Page header: the title each page adds, with its one-line description underneath.
+  const h1 = $(":scope > h1, :scope > .s-head", body), meta = SETTINGS_NAV.find((n) => n[0] === sec);
+  if (h1 && meta && !parts[2] && !h1.nextElementSibling?.classList.contains("s-desc")) h1.after(h("p", { class: "s-desc" }, meta[3]));
 }
 
 const secBlock = (heading, ...kids) => h("div", { class: "s-sec" }, heading && h("h6", {}, heading), h("div", { class: "s-card" }, ...kids));
@@ -46,9 +51,20 @@ function sectionPage(body, heading, section, groups, { extra, note: noteText } =
   body.append(h("h1", {}, heading));
   for (const g of groups) body.append(secBlock(g.title, g.desc && h("p", {}, g.desc), h("div", { class: g.cols ? "grid2" : "" }, ...g.fields.map((f) => formField(f, draft)))));
   extra?.(body, draft);
-  body.append(h("div", { class: "actions", style: { padding: "0 12px" } }, noteText && h("span", { class: "muted", style: { marginRight: "auto", alignSelf: "center" } }, noteText),
-    h("button", { class: "pill primary", icon: "check", onclick: () => saveSection(section, draft) }, "Save changes")));
+  saveBar(body, () => saveSection(section, draft), noteText);
   return draft;
+}
+/** "Unsaved changes · Discard · Save" bar, pinned to the bottom of the page, shown once something changes. */
+function saveBar(body, onSave, noteText) {
+  const bar = h("div", { class: "s-save", hidden: true }, h("i", { class: "dot", style: { background: "var(--warn)" } }), h("span", {}, "You have unsaved changes"),
+    noteText && h("span", { class: "muted" }, `· ${noteText}`), h("div", { class: "spacer" }),
+    h("button", { class: "pill sm", onclick: () => route() }, "Discard"),
+    h("button", { class: "pill sm primary", onclick: async () => { await onSave(); bar.hidden = true; } }, "Save changes"));
+  const show = (e) => { if (!bar.contains(e.target)) bar.hidden = false; };
+  body.addEventListener("input", show); body.addEventListener("change", show);
+  body.addEventListener("click", (e) => { if (e.target.closest(".chip, .swatch")) bar.hidden = false; });
+  body.append(bar);
+  return bar;
 }
 async function saveSection(section, draft) {
   try {
@@ -90,7 +106,7 @@ async function AccountPage(body) {
         h("td", { style: { textAlign: "right" } }, h("button", { class: "icon-btn", html: icon("trash", "ic sm"), onclick: async () => { if (await confirmBox(`Revoke "${k.name}"? Anything using it stops working.`, "Revoke")) { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); load(); } } }))))))] :
       [h("div", { class: "muted" }, "No tokens yet.")]));
     fill(sessList, ...t.sessions.map((k) => h("div", { class: "list-row" }, iconEl(/iphone|android|mobile|sentinel app/i.test(k.name) ? "phone" : "globe"),
-      h("div", { style: { flex: 1, minWidth: 0 } }, h("b", { style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, k.name), h("span", { class: "muted", style: { fontSize: "13px" } }, `Signed in ${fmtAgo(k.created)} · active ${k.last_used ? fmtAgo(k.last_used) : "—"}`)),
+      h("div", { style: { flex: 1, minWidth: 0 } }, h("b", { title: k.name, style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, deviceName(k.name)), h("span", { class: "muted", style: { fontSize: "13px" } }, `Signed in ${fmtAgo(k.created)} · active ${k.last_used ? fmtAgo(k.last_used) : "—"}`)),
       h("button", { class: "pill sm", onclick: async () => { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); load(); } }, "Sign out"))));
   };
   body.append(secBlock("API tokens", h("p", {}, "For external integrations like Home Assistant. Send as “Authorization: Bearer <token>” or ?token=. Tokens have full access and stay valid until revoked."), tokList,
@@ -178,23 +194,50 @@ async function NotificationsPage(body) {
 // ============================================================================ cameras
 function CamerasPage(body, rest) {
   if (rest[0]) return CameraEditor(body, rest[0]);
-  body.append(h("h1", {}, "Cameras"));
-  const list = h("div", {});
-  const raw = SETTINGS.cameras;
-  for (const [id, c] of Object.entries(raw)) {
-    const st = S.status?.cameras?.find((x) => x.id === id);
-    list.append(h("div", { class: "list-row", style: { cursor: "pointer" }, onclick: () => go(`#/settings/cameras/${id}`) },
-      h("img", { src: `api/cameras/${id}/latest.jpg?h=180`, onerror: (e) => (e.target.style.visibility = "hidden") }),
-      h("div", { style: { flex: 1 } }, h("b", { style: { fontSize: "16px" } }, c.name || title(id)), h("div", { class: "muted", style: { fontSize: "13.5px" } },
-        [c.group || "Default", c.ptz?.type && c.ptz.type !== "none" ? "PTZ" : null, c.talk && c.talk !== "off" ? "Two-way talk" : null, c.enabled === false ? "Disabled" : null].filter(Boolean).join(" · "))),
-      st && h("span", { class: "dot " + (st.status === "online" ? "ok" : "bad") }), iconEl("right", "ic sm")));
-  }
-  if (!Object.keys(raw).length) list.append(h("div", { class: "muted" }, "No cameras yet."));
-  body.append(secBlock(null, list, h("div", { class: "actions" },
-    h("button", { class: "pill", icon: "search", onclick: () => openScan() }, "Scan network"),
-    h("button", { class: "pill", icon: "grid", onclick: () => openScan("nvr") }, "Import from NVR"),
-    h("button", { class: "pill primary", icon: "plus", onclick: () => go("#/settings/cameras/new") }, "Add camera"))));
-  if (!Object.keys(raw).length) setTimeout(() => openScan(), 300);  // first run: offer the scan straight away
+  const raw = SETTINGS.cameras, ids = Object.keys(raw);
+  const groups = [...new Set(ids.map((id) => raw[id].group || "Default"))];
+  body.append(h("div", { class: "s-head" }, h("h1", {}, "Cameras"), h("div", { class: "spacer" }),
+    h("button", { class: "pill sm", icon: "search", onclick: () => openScan() }, "Scan network"),
+    h("button", { class: "pill sm", icon: "grid", onclick: () => openScan("nvr") }, "Import from NVR"),
+    h("button", { class: "pill sm primary", icon: "plus", onclick: () => go("#/settings/cameras/new") }, "Add camera")));
+  const summary = h("p", { class: "s-desc" }, `${ids.length} camera${ids.length === 1 ? "" : "s"}`);
+  body.append(summary);
+  let filter = "", group = "";
+  const filterIn = h("input", { class: "in", placeholder: "Filter cameras", oninput: () => { filter = filterIn.value.toLowerCase(); draw(); } });
+  const chips = h("div", { class: "row", style: { gap: "6px" } });
+  const drawChips = () => fill(chips, ...["", ...groups].map((g) => h("span", { class: "chip" + (g === group ? " on" : ""), onclick: () => { group = g; drawChips(); draw(); } }, g || "All groups")));
+  body.append(h("div", { class: "s-tools" }, h("div", { class: "s-filter" }, iconEl("search", "ic sm"), filterIn), groups.length > 1 && chips));
+  const tbody = h("tbody", {});
+  body.append(h("div", { class: "s-tablewrap" }, h("table", { class: "tbl s-tbl" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Camera"), h("th", {}, "Status"), h("th", {}, "Stream"), h("th", {}, "Detects"), h("th", {}, "Features"), h("th"))), tbody)));
+  let status = {};
+  const draw = () => {
+    const rows = ids.filter((id) => (!group || (raw[id].group || "Default") === group) && (!filter || `${raw[id].name || id} ${raw[id].group || ""}`.toLowerCase().includes(filter)));
+    fill(tbody, ...rows.map((id) => {
+      const c = raw[id], st = status[id], cc = cam(id) || {};
+      const on = c.enabled === false ? ["Disabled", "var(--muted)"] : !st ? ["…", "var(--muted)"] : st.status === "online" ? ["Recording", "var(--good)"] : ["Offline", "var(--bad)"];
+      const feats = [c.ptz?.type && c.ptz.type !== "none" && "PTZ", c.talk && c.talk !== "off" && "Talk", cc.reolink && "Reolink controls", c.notify === false && "Muted"].filter(Boolean);
+      const objs = Array.isArray(c.objects) ? c.objects : (c.objects?.track || ["person", "car", "dog", "cat", "package"]);
+      const kinds = [...new Set(objs.map((o) => ({ person: "People", car: "Vehicles", truck: "Vehicles", bus: "Vehicles", motorcycle: "Vehicles", bicycle: "Bikes", dog: "Animals", cat: "Animals", bird: "Animals", package: "Packages" })[o] || title(o)))];
+      const det = kinds.slice(0, 3).join(", ") + (kinds.length > 3 ? ` +${kinds.length - 3}` : "");
+      return h("tr", { class: "click", onclick: () => go(`#/settings/cameras/${id}`) },
+        h("td", {}, h("div", { class: "row", style: { gap: "12px" } }, h("img", { class: "s-thumb", src: `api/cameras/${id}/latest.jpg?h=120`, loading: "lazy", onerror: (e) => (e.target.style.visibility = "hidden") }),
+          h("div", {}, h("b", {}, c.name || title(id)), h("div", { class: "muted sm" }, c.group || "Default")))),
+        h("td", {}, h("span", { class: "st", style: { color: on[1] } }, h("i", { style: { background: on[1] } }), on[0])),
+        h("td", { class: "muted tnum" }, cc.width ? `${cc.width}×${cc.height}${st?.codec ? " · " + st.codec.toUpperCase() : ""}` : "—"),
+        h("td", { class: "muted" }, det || "—"),
+        h("td", {}, h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...feats.map((f) => h("span", { class: "s-badge" }, f)))),
+        h("td", { style: { textAlign: "right" } }, iconEl("chev-right", "ic sm muted")));
+    }), ...(rows.length ? [] : [h("tr", {}, h("td", { colspan: 6, class: "muted", style: { padding: "24px 0" } }, ids.length ? "No cameras match." : "No cameras yet."))]));
+  };
+  drawChips(); draw();
+  api("api/status").then((r) => {
+    for (const c of r.cameras || []) status[c.id] = c;
+    const online = (r.cameras || []).filter((c) => c.status === "online").length;
+    summary.textContent = `${ids.length} camera${ids.length === 1 ? "" : "s"} · ${online} online`;
+    draw();
+  }).catch(() => {});
+  if (!ids.length) setTimeout(() => openScan(), 300);  // first run: offer the scan straight away
 }
 
 function CameraEditor(body, id) {
@@ -296,6 +339,23 @@ function CameraEditor(body, id) {
         formField({ k: "reolink.enabled", l: "Show Reolink controls", t: "bool" }, Object.assign(d, { reolink: { enabled: true, ...d.reolink } })),
         formField({ k: "stream_type", l: "Stream type", t: "select", o: [["auto", "Automatic (recommended)"], ["flv", "HTTP-FLV (H.264 cameras up to 5MP)"], ["rtsp", "RTSP only"]],
           h: "Reolink's HTTP-FLV stream drops less often than its RTSP. Automatic uses it for the detection stream, and for the main stream when the camera is H.264 at 5MP or less; RTSP stays as the fallback. Needs HTTP turned on in the camera or NVR." }, Object.assign(d, { stream_type: d.stream_type || "auto" }))),
+      id !== "new" && cam(id)?.reolink ? secBlock("Doorbell chime", h("p", {}, "Reolink chimes paired with this doorbell. Changes apply straight away."), chimePanel(id)) : null,
+      secBlock("Phone notifications", h("p", {}, "What this camera sends to your phones. Each phone can narrow it further under Settings → Notifications. Pictures need the phone to reach Sentinel (on your Wi-Fi, or set a Public URL)."),
+        formField({ k: "notify.enabled", l: "Send notifications", t: "bool" }, Object.assign(d, { notify: { enabled: true, snapshot: true, people: "any", priority: "high", ...d.notify } })),
+        formField({ k: "notify.labels", l: "Only for", t: "multi", h: "Nothing selected = everything this camera detects", o: () => (d.objects?.track || SETTINGS.objects_available || ["person", "car", "dog", "cat", "package"]).map((l) => [l, title(l)]) }, d),
+        formField({ k: "notify.zones", l: "Only in these zones", t: "multi", h: "Nothing selected = anywhere in the picture", o: () => (cam(id)?.zones || []).map((z) => [z.name, title(z.name)]), empty: "No zones drawn yet. Draw them from the camera page (⋯ → Edit zones)." }, d),
+        formField({ k: "notify.people", l: "People", t: "select", o: [["any", "Anyone"], ["unknown", "Only people it doesn't recognise"], ["known", "Only people it recognises"]], h: "Uses face recognition" }, d),
+        formField({ k: "notify.priority", l: "Priority", t: "select", o: [["urgent", "Urgent (breaks through Do Not Disturb on iPhone, loudest on Android)"], ["high", "Normal, with sound"], ["normal", "Quiet (no sound)"]] }, d),
+        formField({ k: "notify.snapshot", l: "Include a picture", t: "bool", h: "The full snapshot of the moment, shown in the notification" }, d),
+        formField({ k: "notify.describe", l: "Say what happened (AI)", t: "bool", h: "Waits up to 8 seconds for the AI description, e.g. “A courier leaves a box at the door”. Needs AI turned on." }, d),
+        formField({ k: "notify.cooldown", l: "Wait between notifications (s)", t: "number", p: String(SETTINGS.sections.push?.cooldown ?? 30), h: "Same camera and object" }, d),
+        h("div", { class: "field" }, h("label", {}, "Quiet hours"), h("div", { class: "row", style: { gap: "8px" } },
+          h("input", { class: "in", type: "time", value: d.notify?.quiet?.from || "", oninput: (e) => { d.notify.quiet = { ...(d.notify.quiet || {}), from: e.target.value }; } }),
+          h("span", { class: "muted" }, "to"),
+          h("input", { class: "in", type: "time", value: d.notify?.quiet?.to || "", oninput: (e) => { d.notify.quiet = { ...(d.notify.quiet || {}), to: e.target.value }; } })),
+          h("div", { class: "help" }, "No notifications from this camera between these times. Leave empty for none.")),
+        formField({ k: "notify.loitering", l: "Loitering alerts", t: "bool" }, Object.assign(d.notify, { loitering: d.notify.loitering ?? true })),
+        formField({ k: "notify.package_removed", l: "Package picked up alerts", t: "bool" }, Object.assign(d.notify, { package_removed: d.notify.package_removed ?? true }))),
       secBlock("Recording", formField({ k: "record.enabled", l: "Record 24/7", t: "bool" }, Object.assign(d, { record: { enabled: true, ...d.record } })),
         formField({ k: "record.audio", l: "Record audio", t: "bool" }, d),
         formField({ k: "record.retain_days", l: "Keep footage for (days)", t: "number", h: "Leave empty to use the global setting" }, d)),
@@ -588,4 +648,53 @@ function BackupPage(body) {
     secBlock("Restore", h("p", {}, "Upload a backup zip from Sentinel."), h("div", { class: "actions" }, file, h("button", { class: "pill", icon: "upload", onclick: () => file.click() }, "Restore from file"))),
     secBlock("Restart", h("p", {}, "Restart all camera, detection and live processes."), h("div", { class: "actions" },
       h("button", { class: "pill", icon: "power", onclick: async () => { if (await confirmBox("Restart Sentinel now?", "Restart")) { await api("api/system/restart", { method: "POST" }); await waitRestart(); } } }, "Restart Sentinel"))));
+}
+
+// ============================================================================ logs
+function LogsPage(body) {
+  body.append(h("div", { class: "s-head" }, h("h1", {}, "Logs"), h("div", { class: "spacer" }),
+    h("a", { class: "pill sm", href: "api/logs/download", download: "" }, iconEl("download", "ic sm"), "Download")));
+  let level = "", source = "", q = "", follow = true, lastId = 0, timer = null, rows = [];
+  const counts = { WARNING: h("span", { class: "lc warn" }), ERROR: h("span", { class: "lc bad" }) };
+  const lvBtns = [["", "All"], ["=INFO", "Info"], ["WARNING", "Warnings", counts.WARNING], ["ERROR", "Errors", counts.ERROR]].map(([v, l, c]) =>
+    h("button", { class: v === level ? "on" : "", onclick: (e) => { level = v; lvBtns.forEach((b) => b.classList.toggle("on", b === e.currentTarget)); reload(); } }, l, c ? " " : null, c));
+  const srcSel = h("select", { class: "in", onchange: () => { source = srcSel.value; reload(); } }, h("option", { value: "" }, "All sources"));
+  const qIn = h("input", { class: "in", placeholder: "Search messages", oninput: debounce(() => { q = qIn.value.trim(); reload(); }, 250) });
+  const followDot = h("i", { class: "live-dot" });
+  const followLbl = h("span", {}, "Following live");
+  const pauseBtn = h("button", { class: "pill sm", onclick: () => { follow = !follow; pauseBtn.textContent = follow ? "Pause" : "Resume";
+    followLbl.textContent = follow ? "Following live" : "Paused"; followDot.classList.toggle("off", !follow); if (follow) poll(); } }, "Pause");
+  body.append(h("div", { class: "s-tools wrap" }, h("div", { class: "s-filter" }, iconEl("search", "ic sm"), qIn),
+    h("div", { class: "seg s-seg" }, ...lvBtns), srcSel, h("div", { class: "spacer" }), h("span", { class: "row muted", style: { gap: "8px" } }, followDot, followLbl), pauseBtn));
+  const list = h("div", { class: "log-list" });
+  body.append(h("div", { class: "log-box" }, h("div", { class: "log-head" }, h("span", {}, "Time"), h("span", {}, "Level"), h("span", {}, "Source"), h("span", {}, "Message")), list));
+  const fmt = (ts) => { const d = new Date(ts * 1000); return d.toLocaleTimeString([], { hour12: false }) + "." + String(d.getMilliseconds()).padStart(3, "0"); };
+  const row = (r) => h("div", { class: `log-row l-${r.level.toLowerCase()}` }, h("span", { class: "t", title: new Date(r.ts * 1000).toLocaleString() }, fmt(r.ts)),
+    h("span", { class: "lv" }, r.level === "WARNING" ? "WARN" : r.level), h("span", { class: "src" }, r.source), h("span", { class: "m" }, r.msg));
+  const params = (extra = {}) => new URLSearchParams(Object.entries({ level, source, q, limit: 800, ...extra }).filter(([, v]) => v !== "" && v != null));
+  const setMeta = (r) => {
+    counts.WARNING.textContent = r.counts.WARNING || ""; counts.ERROR.textContent = r.counts.ERROR || "";
+    const cur = srcSel.value; fill(srcSel, h("option", { value: "" }, "All sources"), ...r.sources.map((x) => h("option", { value: x, selected: x === cur }, x)));
+  };
+  async function reload() {
+    try {
+      const r = await api(`api/logs?${params()}`);
+      rows = r.lines; lastId = r.last_id; setMeta(r);
+      fill(list, ...(rows.length ? rows.map(row) : [h("div", { class: "empty" }, "Nothing matches.")]));
+    } catch (e) { fill(list, h("div", { class: "empty" }, e.message)); }
+  }
+  async function poll() {
+    clearTimeout(timer);
+    if (!body.isConnected) return;
+    if (follow && lastId) {
+      try {
+        const r = await api(`api/logs?${params({ after: lastId })}`);
+        if (r.lines.length) { $(".empty", list)?.remove(); list.prepend(...r.lines.map(row)); while (list.children.length > 1500) list.lastChild.remove(); }
+        lastId = r.last_id; setMeta(r);
+      } catch {}
+    }
+    if (follow) timer = setTimeout(poll, 2000);
+  }
+  onCleanup(() => clearTimeout(timer));
+  reload().then(poll);
 }

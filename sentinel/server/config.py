@@ -118,6 +118,7 @@ class CameraConfig:
     motion_mask: list[list[list[float]]] = field(default_factory=list)
     snapshot_url: str | None = None     # optional hi-res HTTP snapshot for faces/plates
     faces: bool = True
+    notify: dict = field(default_factory=dict)  # phone notification rules for this camera (see push.py)
     plates: bool = True
     input_args: list[str] = field(default_factory=list)
     hwaccel_args: list[str] | None = None
@@ -206,6 +207,7 @@ class Config:
                 motion_mask=(c.get("motion", {}) or {}).get("mask", []) or [],
                 snapshot_url=c.get("snapshot_url"),
                 faces=c.get("faces", True),
+                notify=dict(c.get("notify") or {}),
                 plates=c.get("plates", True),
                 input_args=list(c.get("input_args", []) or []),
                 hwaccel_args=c.get("hwaccel_args"),

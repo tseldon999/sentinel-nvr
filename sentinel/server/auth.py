@@ -64,8 +64,37 @@ class Auth:
         return self.db.query("SELECT id,name,prefix,created,last_used,expires FROM tokens WHERE kind=? "
                              "ORDER BY created DESC", (kind,))
 
-    def request_ok(self, headers, cookies, query) -> bool:
+    # ------------------------------------------------------------ signed links
+    def _secret(self) -> bytes:
+        if not getattr(self, "_sec", None):
+            row = self.db.query("SELECT hash FROM tokens WHERE kind='link_secret' LIMIT 1")
+            if row:
+                self._sec = row[0]["hash"].encode()
+            else:
+                sec = secrets.token_hex(32)
+                self.db.execute("INSERT INTO tokens(name,kind,hash,prefix,created) VALUES ('link signing','link_secret',?,'-',?)", (sec, time.time()))
+                self._sec = sec.encode()
+        return self._sec
+
+    def sign(self, path: str, ttl: int = 86400) -> str:
+        """path → path?exp=…&sig=… valid for ttl seconds, for exactly that path."""
+        import hmac
+        exp = int(time.time() + ttl)
+        sig = hmac.new(self._secret(), f"{path}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+        return f"{path}{'&' if '?' in path else '?'}exp={exp}&sig={sig}"
+
+    def signed_ok(self, path: str, query) -> bool:
+        import hmac
+        sig, exp = query.get("sig"), query.get("exp")
+        if not sig or not exp or not str(exp).isdigit() or int(exp) < time.time():
+            return False
+        want = hmac.new(self._secret(), f"{path}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+        return hmac.compare_digest(want, str(sig))
+
+    def request_ok(self, headers, cookies, query, path: str | None = None) -> bool:
         if not self.enabled:
+            return True
+        if path and self.signed_ok(path, query):
             return True
         h = headers.get("authorization", "")
         if h.lower().startswith("bearer ") and self.validate(h[7:].strip()):

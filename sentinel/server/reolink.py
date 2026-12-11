@@ -285,7 +285,7 @@ class ReolinkCamera:
         if dl:
             cs = r.get("chimes") or {}
             f["chimes"] = [{"id": c["deviceId"], "name": (cs.get(c["deviceId"]) or {}).get("name") or c.get("deviceName") or f"Chime {c['deviceId']}",
-                            "online": c.get("netState", 1) == 1, "volume": (cs.get(c["deviceId"]) or {}).get("volLevel"),
+                            "online": c.get("netState", 2) in (1, 2), "volume": (cs.get(c["deviceId"]) or {}).get("volLevel"),
                             "led": (cs.get(c["deviceId"]) or {}).get("ledState") == 1} for c in dl]
         mask = (r.get("GetMask") or {}).get("Mask")
         if mask and "enable" in mask:

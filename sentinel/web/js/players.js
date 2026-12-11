@@ -286,10 +286,11 @@ class BoxOverlay {
     const W = this.stage.clientWidth, H = this.stage.clientHeight, dpr = devicePixelRatio || 1, c = this.canvas.getContext("2d");
     this.canvas.width = W * dpr; this.canvas.height = H * dpr; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
     if (!this.on) return;
-    const C = cam(this.cam), ar = C.width / C.height;
-    let vw = W, vh = W / ar; if (vh > H) { vh = H; vw = H * ar; }
+    const C = cam(this.cam), ar = C.width / C.height, fit = this.stage.dataset.fit || "contain";
+    let vw = W, vh = W / ar;
+    if (fit === "fill") { vw = W; vh = H; } else if (fit === "cover" ? vh < H : vh > H) { vh = H; vw = H * ar; }
     const ox = (W - vw) / 2, oy = (H - vh) / 2;
-    for (const z of C.zones || []) {
+    for (const z of this.zones === false ? [] : (C.zones || [])) {
       c.beginPath(); z.points.forEach(([x, y], i) => (i ? c.lineTo(ox + x * vw, oy + y * vh) : c.moveTo(ox + x * vw, oy + y * vh))); c.closePath();
       c.fillStyle = "rgba(255,255,255,.06)"; c.fill(); c.strokeStyle = "rgba(255,255,255,.5)"; c.setLineDash([5, 4]); c.stroke(); c.setLineDash([]);
     }

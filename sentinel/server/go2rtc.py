@@ -123,8 +123,12 @@ class Go2RTC:
     def _log(self, proc):
         for line in proc.stderr:
             msg = line.decode(errors="replace").strip()
-            if msg:
-                log.info("%s", msg[:300])
+            if not msg:
+                continue
+            # go2rtc lines look like "17:21:30.119 WRN [rtsp] …": keep its level.
+            parts = msg.split(" ", 2)
+            lvl = {"TRC": 10, "DBG": 10, "INF": 20, "WRN": 30, "ERR": 40, "FTL": 50}.get(parts[1] if len(parts) > 2 else "", 20)
+            log.log(lvl, "%s", (parts[2] if len(parts) > 2 and lvl else msg)[:300])
 
     def _health(self, proc):
         import httpx

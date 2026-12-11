@@ -8,7 +8,7 @@ const ICONS = {
   home: '<path d="M4 10.3 12 3.9l8 6.4v8.9a1.9 1.9 0 0 1-1.9 1.9H5.9A1.9 1.9 0 0 1 4 19.2z"/><path d="M9.8 21.1v-4.4a2.2 2.2 0 0 1 4.4 0v4.4"/>',
   grid: '<rect x="3.5" y="3.5" width="7.2" height="7.2" rx="2.2"/><rect x="13.3" y="3.5" width="7.2" height="7.2" rx="2.2"/><rect x="3.5" y="13.3" width="7.2" height="7.2" rx="2.2"/><rect x="13.3" y="13.3" width="7.2" height="7.2" rx="2.2"/>',
   gallery: '<rect x="3" y="4.5" width="18" height="15" rx="3.2"/><path d="m3.6 17 4.7-4.7a1.4 1.4 0 0 1 2 0l3.5 3.5M13.2 14.6l1.5-1.5a1.4 1.4 0 0 1 2 0l3.7 3.7"/><circle cx="15.6" cy="8.9" r="1.4"/>',
-  cctv: '<path d="M3.7 8.8 15 4.6a1.3 1.3 0 0 1 1.7.8l1.5 4.2a1.3 1.3 0 0 1-.8 1.7L6.1 15.5a1.3 1.3 0 0 1-1.7-.8L2.9 10.5a1.3 1.3 0 0 1 .8-1.7z"/><circle cx="13.2" cy="8.4" r="1.3"/><path d="m18.7 9.4 2.4 1.1M9.4 14.3l.9 2.6H6.6v3.6M4.6 20.5h4"/>',
+  cctv: '<path d="M3 5h18v4H3zM5.5 9a6.5 6.5 0 0 0 13 0"/><circle cx="12" cy="12.5" r="2.2"/>',
   face: '<circle cx="12" cy="12" r="5"/><path d="M10.3 13.4c.95.85 2.45.85 3.4 0M10.5 11h.01M13.5 11h.01"/><path d="M4 8.2V6.4A2.4 2.4 0 0 1 6.4 4h1.8M15.8 4h1.8A2.4 2.4 0 0 1 20 6.4v1.8M20 15.8v1.8a2.4 2.4 0 0 1-2.4 2.4h-1.8M8.2 20H6.4A2.4 2.4 0 0 1 4 17.6v-1.8"/>',
   sparkle: '<path d="M11.5 3.5c.6 4 2.5 5.9 6.5 6.5-4 .6-5.9 2.5-6.5 6.5-.6-4-2.5-5.9-6.5-6.5 4-.6 5.9-2.5 6.5-6.5z"/><path d="M18.6 15.2c.3 1.6 1 2.3 2.6 2.6-1.6.3-2.3 1-2.6 2.6-.3-1.6-1-2.3-2.6-2.6 1.6-.3 2.3-1 2.6-2.6z"/>',
   server: '<rect x="3.2" y="4" width="17.6" height="7" rx="2.4"/><rect x="3.2" y="13" width="17.6" height="7" rx="2.4"/><path d="M7 7.5h.01M7 16.5h.01M13.5 7.5h3.5M13.5 16.5h3.5"/>',
@@ -19,6 +19,11 @@ const ICONS = {
   ir: '<circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M3 12h2M19 12h2M5.6 18.4 7 17M17 7l1.4-1.4"/><circle cx="12" cy="12" r="7.5" stroke-dasharray="2 2.6"/>',
   pin: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/>',
   route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/>',
+  'chev-down': '<path d="m6 9 6 6 6-6"/>',
+  'chev-right': '<path d="m9 6 6 6-6 6"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  logs: '<path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/>',
+  rotate: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/>',
   power: '<path d="M12 3.4v7.8M7.2 6.5a7.6 7.6 0 1 0 9.6 0"/>',
   "bell-off": '<path d="M8.6 4.7A6 6 0 0 1 18 10c0 4.4 1.1 6.2 1.9 7.1a.7.7 0 0 1-.5 1.2H8"/><path d="M6.2 7.6A6 6 0 0 0 6 10c0 4.4-1.1 6.2-1.9 7.1a.7.7 0 0 0 .5 1.2H8"/><path d="M10 20.8a2.3 2.3 0 0 0 4 0M3.5 3.5l17 17"/>',
   checks: '<path d="m2.5 12.5 4.5 4.5 9-10M12.5 16.2l.8.8 9-10"/>',
@@ -85,7 +90,7 @@ const ICONS_FILL = {
   home: '<path fill="currentColor" d="M4 10.3 12 3.9l8 6.4v8.9a1.9 1.9 0 0 1-1.9 1.9H5.9A1.9 1.9 0 0 1 4 19.2z"/><path style="stroke:var(--cut)" d="M9.8 21.1v-4.4a2.2 2.2 0 0 1 4.4 0v4.4"/>',
   grid: '<rect fill="currentColor" x="3.5" y="3.5" width="7.2" height="7.2" rx="2.2"/><rect fill="currentColor" x="13.3" y="3.5" width="7.2" height="7.2" rx="2.2"/><rect fill="currentColor" x="3.5" y="13.3" width="7.2" height="7.2" rx="2.2"/><rect fill="currentColor" x="13.3" y="13.3" width="7.2" height="7.2" rx="2.2"/>',
   gallery: '<rect fill="currentColor" x="3" y="4.5" width="18" height="15" rx="3.2"/><path style="stroke:var(--cut)" d="m3.6 17 4.7-4.7a1.4 1.4 0 0 1 2 0l3.5 3.5M13.2 14.6l1.5-1.5a1.4 1.4 0 0 1 2 0l3.7 3.7"/><circle style="stroke:var(--cut)" cx="15.6" cy="8.9" r="1.4"/>',
-  cctv: '<path fill="currentColor" d="M3.7 8.8 15 4.6a1.3 1.3 0 0 1 1.7.8l1.5 4.2a1.3 1.3 0 0 1-.8 1.7L6.1 15.5a1.3 1.3 0 0 1-1.7-.8L2.9 10.5a1.3 1.3 0 0 1 .8-1.7z"/><circle style="stroke:var(--cut)" cx="13.2" cy="8.4" r="1.3"/><path d="m18.7 9.4 2.4 1.1M9.4 14.3l.9 2.6H6.6v3.6M4.6 20.5h4"/>',
+  cctv: '<path fill="currentColor" d="M3 5h18v4H3z"/><path fill="currentColor" d="M5.5 9a6.5 6.5 0 0 0 13 0z"/><circle style="stroke:var(--cut)" cx="12" cy="12.5" r="2.2"/>',
   sparkle: '<path fill="currentColor" d="M11.5 3.5c.6 4 2.5 5.9 6.5 6.5-4 .6-5.9 2.5-6.5 6.5-.6-4-2.5-5.9-6.5-6.5 4-.6 5.9-2.5 6.5-6.5z"/><path fill="currentColor" d="M18.6 15.2c.3 1.6 1 2.3 2.6 2.6-1.6.3-2.3 1-2.6 2.6-.3-1.6-1-2.3-2.6-2.6 1.6-.3 2.3-1 2.6-2.6z"/>',
   face: '<circle fill="currentColor" cx="12" cy="12" r="5"/><path style="stroke:var(--cut)" d="M10.3 13.4c.95.85 2.45.85 3.4 0M10.5 11h.01M13.5 11h.01"/><path d="M4 8.2V6.4A2.4 2.4 0 0 1 6.4 4h1.8M15.8 4h1.8A2.4 2.4 0 0 1 20 6.4v1.8M20 15.8v1.8a2.4 2.4 0 0 1-2.4 2.4h-1.8M8.2 20H6.4A2.4 2.4 0 0 1 4 17.6v-1.8"/>',
   server: '<rect fill="currentColor" x="3.2" y="4" width="17.6" height="7" rx="2.4"/><rect fill="currentColor" x="3.2" y="13" width="17.6" height="7" rx="2.4"/><path style="stroke:var(--cut)" d="M7 7.5h.01M7 16.5h.01M13.5 7.5h3.5M13.5 16.5h3.5"/>',
@@ -151,7 +156,14 @@ const fmtDay = (t, long = false) => {
 };
 const fmtDur = (s) => { s = Math.max(0, Math.round(s)); if (s < 60) return `${s}s`; if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`; return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
 const fmtBytes = (b) => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`; };
-const fmtAgo = (t) => { const s = now() - t; if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)} min ago`; if (s < 86400) return `${Math.floor(s / 3600)} h ago`; return `${Math.floor(s / 86400)} days ago`; };
+const fmtAgo = (t) => { const s = now() - t; if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)} min ago`; if (s < 86400) return `${Math.floor(s / 3600)} h ago`; const d = Math.floor(s / 86400); return d === 1 ? "yesterday" : `${d} days ago`; };
+/** "Mozilla/5.0 (Windows NT 10.0…) Chrome/…" → "Chrome on Windows". */
+const deviceName = (ua) => {
+  if (!ua || !/mozilla|applewebkit/i.test(ua)) return ua || "Unknown device";
+  const b = /edg\//i.test(ua) ? "Edge" : /firefox/i.test(ua) ? "Firefox" : /chrome|crios/i.test(ua) ? "Chrome" : /safari/i.test(ua) ? "Safari" : "Browser";
+  const o = /android/i.test(ua) ? "Android" : /iphone|ipad/i.test(ua) ? "iOS" : /windows/i.test(ua) ? "Windows" : /mac os/i.test(ua) ? "Mac" : /linux|x11/i.test(ua) ? "Linux" : "";
+  return o ? `${b} on ${o}` : b;
+};
 const title = (s) => (s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -275,17 +287,16 @@ const LOGO = '<svg viewBox="0 0 24 24" class="i" style="width:30px;height:30px;s
 
 // ============================================================================ shell
 const NAV = [
-  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections"], "sep",
-  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk"], ["face", "#/faces", "Faces", "desk"], ["server", "#/system", "System"], "grow",
+  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections"], ["film", "#/episodes", "Episodes"], "sep",
+  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk"], ["face", "#/faces", "Faces", "desk"], ["server", "#/system", "System"], "sep",
   ["gear", "#/settings", "Settings"],
 ];
 const EMBED = new URLSearchParams(location.search).get("embed") === "1";  // inside the mobile app: no rail / top bar
 function renderShell() {
-  const rail = h("nav", { class: "rail" }, h("div", { class: "logo", html: LOGO }),
+  // Floating dock: a short rounded panel at the left edge (a bottom bar on phones).
+  const rail = h("nav", { class: "rail", "aria-label": "Main" }, h("div", { class: "dock" }, h("div", { class: "logo", html: LOGO }),
     ...NAV.map((n) => n === "sep" ? h("div", { class: "sep" }) : n === "grow" ? h("div", { class: "grow" }) :
-      h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null }, ...iconPair(n[0]), h("span", { class: "tip" }, n[2]))),
-    h("div", { class: "sep desk" }),
-    h("button", { class: "desk", onclick: logout, title: "Sign out" }, iconEl("power"), h("span", { class: "tip" }, "Sign out")));
+      h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null, "aria-label": n[2] }, ...iconPair(n[0]), h("span", { class: "tip" }, n[2])))));
   const searchIn = h("input", { placeholder: S.config.ai?.enabled ? "Ask anything… “red truck in the driveway last night”" : "Search events…",
     onkeydown: (e) => { if (e.key === "Enter" && searchIn.value.trim()) { go(`#/search?q=${encodeURIComponent(searchIn.value.trim())}`); searchIn.blur(); } } });
   const themeBtn = h("button", { class: "round", title: "Light / dark", onclick: () => {
@@ -294,10 +305,17 @@ function renderShell() {
     applyTheme(); saveUI(); themeBtn.innerHTML = icon(cur === "dark" ? "sun" : "moon");
   }, html: icon(document.documentElement.dataset.theme === "dark" ? "moon" : "sun") });
   const bell = h("button", { class: "round bell-btn", title: "Notifications", onclick: () => openNotifications(bell), html: icon("bell") + '<i class="pip" hidden></i>' });
-  const top = h("header", { class: "topbar" },
-    h("button", { class: "round", html: icon("menu"), onclick: () => { $(".app").classList.toggle("expanded"); localStorage.setItem("expanded", $(".app").classList.contains("expanded") ? "1" : ""); } }),
+  const who = S.user || "Account";
+  const acct = h("button", { class: "acct", "aria-label": "Account menu", onclick: () => menu(acct, [
+    ["user", `Signed in as ${who}`, () => go("#/settings/account")],
+    ["palette", "Appearance", () => go("#/settings/appearance")],
+    ["sidebar", $(".app").classList.contains("expanded") ? "Compact menu" : "Show menu labels", () => {
+      $(".app").classList.toggle("expanded"); localStorage.setItem("expanded", $(".app").classList.contains("expanded") ? "1" : ""); }],
+    ["power", "Sign out", logout]]) },
+    h("span", { class: "av" }, who.slice(0, 1).toUpperCase()), h("span", { class: "nm" }, who), iconEl("chev-down", "ic sm"));
+  const top = h("header", { class: "topbar" }, acct,
     h("div", { class: "search-box" }, iconEl(S.config.ai?.enabled ? "sparkle" : "search"), searchIn, h("kbd", {}, "/")),
-    themeBtn, bell);
+    bell, themeBtn);
   document.body.prepend(h("div", { class: "app" + (localStorage.getItem("expanded") ? " expanded" : "") + (EMBED ? " embed" : "") }, rail, top, h("main", { id: "view" })));
   document.addEventListener("keydown", (e) => { if (e.key === "/" && !e.target.matches("input,textarea,select")) { e.preventDefault(); searchIn.focus(); } });
 }
@@ -441,7 +459,7 @@ function route() {
   const section = parts[0] || "home";
   $$(".rail a").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
   const views = { home: HomeView, cameras: CamviewView, detections: DetectionsView, camera: CameraView, search: SearchView,
-    faces: FacesView, system: SystemView, settings: SettingsView, notifications: NotificationsView };
+    faces: FacesView, system: SystemView, settings: SettingsView, notifications: NotificationsView, episodes: EpisodesView };
   (views[section] || HomeView)(view, parts, q);
 }
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };

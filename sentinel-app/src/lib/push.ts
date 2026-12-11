@@ -20,11 +20,25 @@ export async function registerForPush(): Promise<string | null> {
       name: "Camera events", importance: Notifications.AndroidImportance.MAX, vibrationPattern: [0, 200, 120, 200],
       lightColor: C.accent, sound: "default", lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     });
+    await Notifications.setNotificationChannelAsync("urgent", {
+      name: "Urgent camera events", importance: Notifications.AndroidImportance.MAX, vibrationPattern: [0, 400, 150, 400, 150, 400],
+      lightColor: C.accent, sound: "default", bypassDnd: true, lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
+    await Notifications.setNotificationChannelAsync("events-quiet", {
+      name: "Quiet camera events", importance: Notifications.AndroidImportance.DEFAULT, sound: null,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
     await Notifications.setNotificationChannelAsync("system", {
       name: "Camera and system alerts", importance: Notifications.AndroidImportance.HIGH, sound: "default",
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     });
   }
+  // Buttons under each camera notification.
+  await Notifications.setNotificationCategoryAsync("event", [
+    { identifier: "view", buttonTitle: "View", options: { opensAppToForeground: true } },
+    { identifier: "live", buttonTitle: "Live", options: { opensAppToForeground: true } },
+    { identifier: "snooze", buttonTitle: "Snooze 1 h", options: { opensAppToForeground: false } },
+  ]).catch(() => {});
   if (!Device.isDevice) return null; // simulators can't receive push
   let { status } = await Notifications.getPermissionsAsync();
   if (status !== "granted") ({ status } = await Notifications.requestPermissionsAsync());
@@ -40,8 +54,14 @@ export async function registerForPush(): Promise<string | null> {
       throw new PushSetupError("This copy of the app was built without Firebase, which Android needs for notifications.");
     throw new Error(`Couldn't get a notification address from Expo: ${m}`);
   }
-  await api("api/push/register", { json: { token, name: Device.deviceName ?? "Phone", platform: `${Platform.OS} ${Device.osVersion ?? ""}`.trim() } });
+  await api("api/push/register", { json: { token, name: Device.deviceName ?? "Phone", platform: `${Platform.OS} ${Device.osVersion ?? ""}`.trim(), base_url: getSession()?.server ?? "" } });
   const s = getSession();
   if (s && s.pushToken !== token) await saveSession({ ...s, pushToken: token });
   return token;
+}
+
+/** "Snooze 1 h" from a notification: stop that camera's notifications to this phone for an hour. */
+export async function snoozeCamera(camera: string, minutes = 60) {
+  const t = getSession()?.pushToken;
+  if (t && camera) await api("api/push/snooze", { json: { token: t, camera, minutes } });
 }

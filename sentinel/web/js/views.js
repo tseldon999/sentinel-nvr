@@ -40,6 +40,48 @@ function statusLoop(fn, ms = 2500) {
 const optCams = () => S.config.cameras.map((c) => [c.id, c.name]);
 const optLabels = () => S.config.labels.map((l) => [l, title(l)]);
 const optGroups = () => [["", "All groups"], ...[...new Set(S.config.cameras.map((c) => c.group || "Default"))].map((g) => [g, g])];
+/** Square event thumbnail with a type icon and time: Recent detections and the camera page's Recordings. */
+function detTile(ev, { fresh = false, onclick = null, len = false } = {}) {
+  return h("div", { class: "det", onclick: onclick || (() => openEvent(ev.id)) }, h("div", { class: "th" },
+    h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }), (fresh || !ev.end) && h("span", { class: "new" }),
+    len && ev.end && h("span", { class: "len" }, fmtDur(ev.end - ev.start))),
+    h("div", { class: "tm", title: ev.sub_label || ev.label }, h("span", { class: `tk k-${kindOf(ev.label)}`, html: icon(kindIcon(ev.label), "ic sm") }), h("span", {}, fmtTime(ev.start))));
+}
+/** A doorbell's Reolink chimes: online, volume, light, ringtone for each kind of event, silent mode, test ring. */
+function chimePanel(camId) {
+  const box = h("div", { class: "chimes" }, h("div", { class: "muted", style: { padding: "8px 0" } }, "Looking for chimes…"));
+  const load = async () => {
+    let r;
+    try { r = await api(`api/cameras/${camId}/chimes`); } catch (e) { fill(box, h("div", { class: "muted" }, `Couldn't read the chimes: ${e.message}`)); return; }
+    if (!r.chimes.length && r.doorbell === false) { const sec = box.closest(".s-sec"); if (sec) sec.hidden = true; }
+    if (!r.chimes.length) { fill(box, h("div", { class: "muted", style: { padding: "8px 0" } }, "No chime is paired with this doorbell. Pair one in the Reolink app (doorbell settings → Chime)."), r.note && h("div", { class: "muted sm" }, r.note)); return; }
+    const tones = Object.entries(r.tones).map(([k, l]) => [+k, l]);
+    const set = async (c, body, msg) => { try { const nc = await api(`api/cameras/${camId}/chimes/${c.id}`, { json: body }); if (msg) note(msg); if (nc && nc.id != null) Object.assign(c, nc); } catch (e) { errToast(e); load(); } };
+    fill(box, ...r.chimes.map((c) => {
+      const toneSel = (t) => h("select", { class: "in sm", onchange: (e) => set(c, { event: t.event, tone: +e.target.value }, `${t.label}: ${r.tones[e.target.value]}`) },
+        ...tones.map(([v, l]) => h("option", { value: v, selected: v === t.tone }, l)));
+      const vol = h("div", { class: "seg vs-seg", style: { width: "220px" } }, ...[[0, "Off"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]].map(([v, l]) => {
+        const b = h("button", { class: c.volume === v ? "on" : "", onclick: () => { [...vol.children].forEach((x) => x.classList.toggle("on", x === b)); set(c, { volume: v }); } }, l); return b; }));
+      const led = h("input", { type: "checkbox", checked: !!c.led, onchange: () => set(c, { led: led.checked }) });
+      const ringSel = h("select", { class: "in sm" }, ...tones.filter(([v]) => v >= 0).map(([v, l]) => h("option", { value: v }, l)));
+      const silentSel = h("select", { class: "in sm", onchange: (e) => set(c, { silent: +e.target.value }, +e.target.value ? `Chime silent for ${e.target.selectedOptions[0].textContent}` : "Chime will ring again") },
+        ...[[0, "Off (rings)"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"], [480, "8 hours"], [720, "12 hours"]].map(([v, l]) => h("option", { value: v, selected: Math.round((c.silent || 0) / 60) === v }, l)));
+      const row = (label, ctl, help) => h("div", { class: "ch-row" }, h("div", {}, h("div", { class: "ch-l" }, label), help && h("div", { class: "ch-h" }, help)), ctl);
+      return h("div", { class: "chime" },
+        h("div", { class: "ch-top" }, iconEl("bell", "ic"), h("div", { style: { flex: 1, minWidth: 0 } }, h("b", {}, c.name || `Chime ${c.id}`),
+          h("div", { class: "muted sm" }, [c.online ? "Online" : "Offline", c.version && `firmware ${c.version}`].filter(Boolean).join(" · "))),
+          h("span", { class: "st", style: { color: c.online ? "var(--good)" : "var(--bad)" } }, h("i", { style: { background: c.online ? "var(--good)" : "var(--bad)" } }), c.online ? "Online" : "Offline")),
+        c.volume != null && row("Volume", vol),
+        c.led != null && row("Chime light", h("label", { class: "switch sm" }, led, h("span"))),
+        c.tones?.length ? h("div", { class: "ch-sub" }, "Ringtone for each event") : null,
+        ...(c.tones || []).map((t) => row(t.label, toneSel(t))),
+        c.tones?.length || r.via === "reolink_aio" ? row("Silent mode", silentSel, "Stops ringing for a while (e.g. while the baby sleeps)") : null,
+        row("Test", h("div", { class: "row", style: { gap: "6px" } }, ringSel, h("button", { class: "pill sm", onclick: () => set(c, { ring: +ringSel.value }, "Ringing the chime") }, "Ring"))));
+    }), r.via === "http" ? h("div", { class: "muted sm", style: { marginTop: "6px" } }, "Ringtones per event and silent mode need Reolink's protocol (update Sentinel / turn on port 9000).") : null);
+  };
+  load();
+  return box;
+}
 const WIDGETS = {
   detections: { name: "Recent detections", desc: "Latest event thumbnails", icon: "gallery", w: 12, h: 3,
     opts: [{ k: "cameras", l: "Cameras", t: "multi", o: optCams }, { k: "labels", l: "Objects", t: "multi", o: optLabels }, { k: "title", l: "Title", t: "text" }],
@@ -47,9 +89,7 @@ const WIDGETS = {
       const strip = h("div", { class: "det-strip" });
       el.append(...(o.title ? [h("div", { class: "wtitle" }, o.title)] : []), strip);
       const ok = (ev) => (!o.cameras?.length || o.cameras.includes(ev.camera)) && (!o.labels?.length || o.labels.includes(ev.label));
-      const item = (ev, fresh) => h("div", { class: "det", onclick: () => openEvent(ev.id) }, h("div", { class: "th" },
-        h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }), (fresh || !ev.end) && h("span", { class: "new" })),
-        h("div", { class: "tm", title: ev.sub_label || ev.label }, h("span", { class: `tk k-${kindOf(ev.label)}`, html: icon(kindIcon(ev.label), "ic sm") }), h("span", {}, fmtTime(ev.start))));
+      const item = (ev, fresh) => detTile(ev, { fresh });
       const p = new URLSearchParams({ limit: 30 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
       api(`api/events?${p}`).then((evs) => fill(strip, ...(evs.length ? evs.map((e) => item(e)) : [h("div", { class: "empty" }, "No detections yet")])));
       return on((m) => { if (m.type === "event_new" && ok(m.event)) { $(".empty", strip)?.remove(); strip.prepend(item(m.event, true)); } });
@@ -314,6 +354,7 @@ function formField(f, obj, onchange) {
     return h("div", { class: "field inline" }, h("div", {}, h("label", {}, f.l), f.h && h("div", { class: "help" }, f.h)), h("label", { class: "switch" }, inp, h("span")));
   }
   if (f.t === "select") ctl = h("select", { class: "in", onchange: (e) => set(e.target.value) }, ...(typeof f.o === "function" ? f.o() : f.o).map(([val, l]) => h("option", { value: val, selected: String(v ?? "") === String(val) }, l)));
+  else if (f.t === "multi" && !(typeof f.o === "function" ? f.o() : f.o).length) ctl = h("div", { class: "muted", style: { paddingTop: "8px" } }, f.empty || "Nothing to choose from yet");
   else if (f.t === "multi") {
     const cur = new Set(v || []);
     ctl = h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, ...(typeof f.o === "function" ? f.o() : f.o).map(([val, l]) => {
@@ -371,6 +412,93 @@ function CamviewView(root, parts, q) {
 }
 
 // ============================================================================ DETECTIONS (gallery)
+// ============================================================================ EPISODES (one story instead of many clips)
+function EpisodesView(root, parts, q) {
+  const page = h("div", { class: "page ep-page" });
+  root.append(page);
+  let day = q.day ? new Date(q.day + "T00:00") : new Date(); day.setHours(0, 0, 0, 0);
+  let cur = null;
+  const list = h("div", { class: "ep-list" });
+  const dayLbl = h("b", {});
+  const shift = (n) => { day = new Date(day.getTime() + n * 86400000); load(); };
+  const head = h("div", { class: "ep-head" }, h("h1", {}, "Episodes"),
+    h("span", { class: "muted" }, "Events that follow each other, on any camera, shown as one story."), h("div", { class: "spacer" }),
+    h("div", { class: "row", style: { gap: "4px" } }, h("button", { class: "icon-btn sm", title: "Previous day", html: icon("back"), onclick: () => shift(-1) }), dayLbl,
+      h("button", { class: "icon-btn sm", title: "Next day", html: icon("chev-right"), onclick: () => shift(1) })));
+  // ---- player
+  const video = h("video", { playsinline: true, muted: true, controls: false });
+  const camTag = h("span", { class: "ep-tag" }), timeTag = h("span", { class: "ep-tag r" });
+  const stage = h("div", { class: "ep-stage" }, video, camTag, timeTag, h("div", { class: "ep-none" }, "Pick an episode"));
+  const meta = h("div", { class: "ep-meta" }), strip = h("div", { class: "ep-strip" }), axis = h("div", { class: "ep-axis" });
+  const playhead = h("i", { class: "ep-ph" });
+  const story = h("div", { class: "ep-story" });
+  const player = h("div", { class: "ep-player" }, stage, h("div", { class: "ep-tl" }, meta, h("div", { class: "ep-track" }, h("span", { class: "ep-lab" }, "Episode"), h("div", { class: "ep-strip-wrap" }, strip, playhead)), axis), story);
+  page.append(head, h("div", { class: "ep-body" }, player, list));
+  let segs = [], idx = 0, total = 0;
+  const segStart = (i) => segs.slice(0, i).reduce((a, x) => a + x.dur, 0);
+  function play(i, at = 0) {
+    if (!segs[i]) { video.pause(); return; }
+    idx = i; const sg = segs[i];
+    video.src = `api/cameras/${sg.c.camera}/export.mp4?start=${Math.floor(sg.c.start)}&end=${Math.ceil(sg.c.end)}`;
+    video.onloadedmetadata = () => { if (at) video.currentTime = at; };
+    video.play().catch(() => {});
+    camTag.textContent = camName(sg.c.camera);
+    [...strip.children].forEach((c, k) => c.classList.toggle("on", k === i));
+  }
+  video.addEventListener("ended", () => play(idx + 1));
+  video.addEventListener("timeupdate", () => {
+    const sg = segs[idx]; if (!sg || !total) return;
+    const t = segStart(idx) + Math.min(video.currentTime, sg.dur);
+    playhead.style.left = `${(t / total) * 100}%`;
+    timeTag.textContent = fmtTime(sg.c.start + video.currentTime, true);
+  });
+  strip.addEventListener("click", (e) => {
+    const r = strip.getBoundingClientRect(), t = ((e.clientX - r.left) / r.width) * total;
+    let acc = 0; for (let i = 0; i < segs.length; i++) { if (t < acc + segs[i].dur) return play(i, t - acc); acc += segs[i].dur; }
+  });
+  function open(ep) {
+    cur = ep; [...list.children].forEach((c) => c.classList.toggle("on", c._ep?.id === ep.id));
+    stage.classList.add("has");
+    segs = ep.cuts.map((c) => ({ c, dur: c.end - c.start }));
+    total = segs.reduce((a, x) => a + x.dur, 0);
+    fill(strip, ...segs.map((sg) => h("div", { class: `ep-seg k-${kindOf(sg.c.labels[0])}`, style: { flexGrow: sg.dur, backgroundImage: `url(api/events/${sg.c.event_id}/thumb.jpg)` }, title: `${camName(sg.c.camera)} · ${sg.c.labels.map(title).join(", ")} · ${fmtTime(sg.c.start, true)}` })));
+    fill(meta, h("b", {}, `1 episode · ${fmtDur(total)} · ${ep.cameras.length} camera${ep.cameras.length > 1 ? "s" : ""}`),
+      h("span", { class: "muted" }, `${fmtTime(ep.start, true)} – ${ep.ongoing ? "now" : fmtTime(ep.end, true)}`));
+    fill(axis, h("span", {}, fmtTime(ep.start, true)), h("span", {}, fmtTime(ep.start + (ep.end - ep.start) / 2, true)), h("span", {}, fmtTime(ep.end, true)));
+    drawStory(ep);
+    play(0);
+  }
+  function drawStory(ep) {
+    const aiBtn = S.config.ai?.enabled ? h("button", { class: "pill sm", onclick: async () => {
+      aiBtn.disabled = true; aiBtn.textContent = "Writing…";
+      try { const n = await api(`api/episodes/${ep.id}/summarize`, { method: "POST" }); Object.assign(ep, n); drawStory(ep); const c = [...list.children].find((x) => x._ep?.id === ep.id); c?.replaceWith(card(ep)); }
+      catch (e) { errToast(e); aiBtn.disabled = false; aiBtn.textContent = "Write summary"; } } }, iconEl("sparkle", "ic sm"), ep.summary_ai ? "Rewrite summary" : "Write summary") : null;
+    fill(story, h("div", { class: "ep-st-h" }, h("span", { class: "ep-ai", html: icon(ep.summary_ai ? "sparkle" : "film", "ic sm") }), h("b", {}, ep.title),
+      ep.level === "alert" && h("span", { class: "tag bad" }, "Alert"), h("div", { class: "spacer" }), aiBtn,
+      h("button", { class: "pill sm", onclick: () => play(0) }, iconEl("play", "ic sm"), "Watch")),
+      h("p", {}, ep.summary),
+      h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...ep.camera_names.map((n) => h("span", { class: "tag" }, n)), ...ep.people.map((p) => h("span", { class: "tag who" }, p))));
+  }
+  const card = (ep) => {
+    const c = h("div", { class: "ep-card" + (cur?.id === ep.id ? " on" : ""), onclick: () => open(ep) },
+      h("div", { class: "ep-thumbs" }, ...ep.events.slice(0, 4).map((ev) => h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }))),
+      h("div", { class: "ep-ct" }, h("div", { class: "row", style: { gap: "6px" } }, ep.summary_ai && h("span", { class: "ep-ai sm", html: icon("sparkle", "ic sm") }), h("b", {}, ep.title)),
+        h("div", { class: "muted sm" }, `${fmtTime(ep.start)} · ${fmtDur(ep.duration)} · ${ep.camera_names.slice(0, 3).join(", ")}${ep.camera_names.length > 3 ? "…" : ""}`)),
+      ep.ongoing && h("span", { class: "dot rec" }));
+    c._ep = ep; return c;
+  };
+  async function load() {
+    dayLbl.textContent = fmtDay(day / 1000);
+    fill(list, h("div", { class: "muted", style: { padding: "12px" } }, "Loading…"));
+    const eps = await api(`api/episodes?after=${day / 1000}&before=${day / 1000 + 86400}&limit=200`).catch(() => []);
+    fill(list, ...(eps.length ? eps.map(card) : [h("div", { class: "empty" }, "No episodes on this day")]));
+    const want = q.id && eps.find((e) => e.events.some((ev) => ev.id === q.id));
+    if (want) open(want); else if (eps.length && !cur) open(eps[0]);
+  }
+  onCleanup(() => { video.pause(); video.removeAttribute("src"); });
+  load();
+}
+
 function DetectionsView(root, parts, q) {
   const F = { cameras: new Set(q.camera ? [q.camera] : []), labels: new Set(q.label ? [q.label] : []), day: "", favorite: false };
   const list = h("div", {});
@@ -649,14 +777,7 @@ function openControls(stage, camId, onClose) {
           ...f.quick_reply.files.map((x) => h("option", { value: x.id, selected: x.id === f.quick_reply.auto.file_id }, x.name)))),
         f.quick_reply.auto.on && row("clock", "Reply after", h("select", { class: "in sm", onchange: (e) => set("auto_reply", { on: true, timeout: +e.target.value }) },
           ...[5, 10, 15, 20, 30, 45, 60].map((v) => h("option", { value: v, selected: v === f.quick_reply.auto.timeout }, `${v} s`))))),
-      f.chimes && sec("Chimes", ...f.chimes.map((c) => h("div", { class: "ctl-chime" },
-        row("bell", c.name, c.online ? h("span", { class: "muted", style: { fontSize: "12.5px" } }, "Online") : h("span", { style: { color: "var(--bad)", fontSize: "12.5px" } }, "Offline")),
-        c.volume != null && row("speaker", "Volume", seg(c.volume, [[0, "Off"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]], (v) => set("chime", { id: c.id, volume: +v }))),
-        c.led != null && row("bulb", "Chime light", sw(c.led, (v) => set("chime", { id: c.id, led: v }))),
-        row("play", "Test ring", (() => {
-          const sel = h("select", { class: "in sm" }, ...Object.entries(f.chime_tones).map(([k, l]) => h("option", { value: k }, l)));
-          return h("div", { class: "row", style: { gap: "6px" } }, sel, h("button", { class: "pill sm", onclick: () => set("chime", { id: c.id, ring: +sel.value }, "Ringing chime") }, "Ring"));
-        })())))),
+      f.chimes && sec("Doorbell chime", chimePanel(camId)),
       sec("Tracking",
         f.auto_track && row("joystick", "Auto-tracking", sw(f.auto_track.on, (v) => set("auto_track", v)), "Follows people and vehicles")),
       sec("The camera's own features",
@@ -757,10 +878,15 @@ function CameraView(root, parts, q) {
   const camId = parts[1] && cam(parts[1]) ? parts[1] : (cam(S.ui.lastCam) ? S.ui.lastCam : cams[0].id);
   if (S.ui.lastCam !== camId) { S.ui.lastCam = camId; saveUI(); }
   const C = cam(camId), pre = S.config.pre_capture;
-  let mode = "live", follow = true, muted = true, overlays = !!S.ui.overlays, rate = 1;
+  // Per-camera view settings (saved with the rest of the UI state, so they follow you between browsers).
+  const VIEW_DEFAULT = { fit: "contain", stream: "auto", rotate: 0, boxes: !!S.ui.overlays, zones: false, badge: true, talk: true };
+  const view = { ...VIEW_DEFAULT, ...((S.ui.camView || {})[camId] || {}) };
+  const saveView = () => { S.ui.camView = { ...(S.ui.camView || {}), [camId]: { ...view } }; saveUI(); };
+  const useSub = () => view.stream === "sub" || (view.stream === "auto" && (S.ui.subStream || innerWidth < 760));
+  let mode = "live", follow = true, muted = true, overlays = view.boxes, rate = 1;
 
   // ---- stage
-  const stage = h("div", { class: "stage", style: { "--stage-h": localStorage.getItem("stageH") || "64vh" } });
+  const stage = h("div", { class: "stage", "data-fit": view.fit, "data-rot": String(view.rotate), "data-badge": view.badge ? "1" : "0", style: { "--stage-h": localStorage.getItem("stageH") || "64vh" } });
   const blurBg = h("img", { class: "blur-bg", hidden: true, alt: "" });
   const scrubImg = h("img", { class: "scrub", hidden: true, alt: "" });
   const msg = h("div", { class: "msg", hidden: true }, iconEl("noVideo"), h("b", {}, "No recording"), h("span", {}, "Nothing was recorded at this time"));
@@ -775,6 +901,7 @@ function CameraView(root, parts, q) {
       if (gap) { blurBg.src = `api/cameras/${camId}/preview?ts=${Math.floor(t)}`; msg.lastChild.textContent = s === "gap" ? `Next recording at ${fmtTime(next, true)}` : "Nothing was recorded at this time"; }
     } });
   const boxes = new BoxOverlay(stage, camId);
+  boxes.zones = view.zones;
   onCleanup(() => { player.destroy(); live?.destroy(); boxes.destroy(); vt.destroy(); });
   const setBadge = () => fill(badge, mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
 
@@ -785,17 +912,41 @@ function CameraView(root, parts, q) {
     rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
   const muteBtn = h("button", { class: "icon-btn", title: "Sound", html: icon("mute"), onclick: () => { muted = !muted; live?.setMuted(muted); player.setMuted(muted); muteBtn.innerHTML = icon(muted ? "mute" : "speaker"); } });
   // Inside the phone app over plain HTTP the app shows its own hold-to-talk button instead.
-  const talkBtn = C.talk && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), onclick: () => toggleTalk() }) : null;
+  const talkBtn = C.talk && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
   const ptzBtn = C.ptz ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
   const ctlBtn = C.reolink ? h("button", { class: "icon-btn", title: "Camera controls: lights, siren, IR…", html: icon("bulb"), onclick: () => toggleControls() }) : null;
-  const layerBtn = h("button", { class: "icon-btn" + (overlays ? " on" : ""), title: "Detection overlays", html: icon("layers"), onclick: () => {
-    overlays = !overlays; S.ui.overlays = overlays; saveUI(); layerBtn.classList.toggle("on", overlays); boxes.set(overlays && mode === "live"); } });
+  const viewBtn = h("button", { class: "icon-btn", title: "View settings for this camera", html: icon("sliders"), onclick: () => openViewSettings() });
+  function openViewSettings() {
+    viewBtn.classList.add("on");
+    const seg = (key, opts, apply) => h("div", { class: "seg vs-seg" }, ...opts.map(([v, l]) => {
+      const b = h("button", { class: view[key] === v ? "on" : "", onclick: () => {
+        view[key] = v; saveView(); [...b.parentNode.children].forEach((x) => x.classList.toggle("on", x === b)); apply?.(); } }, l);
+      return b; }));
+    const sw = (key, label, apply) => { const i = h("input", { type: "checkbox", checked: !!view[key], onchange: () => { view[key] = i.checked; saveView(); apply?.(); } });
+      return h("label", { class: "vs-sw" }, h("span", {}, label), h("span", { class: "switch sm" }, i, h("span", {}))); };
+    const body = h("div", { class: "vs" },
+      h("div", { class: "vs-h" }, h("b", {}, `View for ${C.name}`), h("span", {}, "Saved per camera")),
+      h("div", { class: "vs-l" }, "Picture"), seg("fit", [["contain", "Fit"], ["cover", "Fill"], ["fill", "Stretch"]], () => { stage.dataset.fit = view.fit; boxes.draw(); }),
+      h("div", { class: "vs-l" }, "Stream"), seg("stream", [["auto", "Auto"], ["main", "High"], ["sub", "Low"]], () => mode === "live" && startLive()),
+      h("div", { class: "vs-l" }, "Rotate"), seg("rotate", [[0, "0°"], [90, "90°"], [180, "180°"], [270, "270°"]], () => { stage.dataset.rot = String(view.rotate); }),
+      h("div", { class: "vs-l" }, "Show on the picture"),
+      sw("boxes", "Detection boxes", () => { overlays = view.boxes; boxes.set(overlays && mode === "live"); }),
+      sw("zones", "Zones", () => { boxes.zones = view.zones; boxes.set(overlays && mode === "live"); boxes.draw(); }),
+      sw("badge", "Live / playback label", () => { stage.dataset.badge = view.badge ? "1" : "0"; }),
+      talkBtn && sw("talk", "Talk button", () => { talkBtn.hidden = !view.talk; }),
+      h("button", { class: "pill sm", style: { marginTop: "6px", alignSelf: "flex-start" }, onclick: () => {
+        Object.assign(view, VIEW_DEFAULT); saveView(); pop.remove(); viewBtn.classList.remove("on");
+        stage.dataset.fit = view.fit; stage.dataset.rot = "0"; stage.dataset.badge = "1"; if (talkBtn) talkBtn.hidden = false;
+        overlays = view.boxes; boxes.zones = false; boxes.set(overlays && mode === "live"); if (mode === "live") startLive(); } }, "Reset to default"));
+    const pop = popover(viewBtn, body, "vs-pop");
+    const off = new MutationObserver(() => { if (!pop.isConnected) { viewBtn.classList.remove("on"); off.disconnect(); } });
+    off.observe(document.body, { childList: true });
+  }
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
     ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
-    ["hd", live?.sub ? "Switch to main stream" : "Switch to sub stream", () => { S.ui.subStream = !live?.sub; saveUI(); if (mode === "live") startLive(); }],
     ["expand", "Fullscreen", () => stage.requestFullscreen?.()], ["zone", "Edit zones…", () => openZoneEditor(camId)]]) });
   const bar = h("div", { class: "cv-bar" }, h("div", { class: "nm" }, statusDot, C.name), h("div", { class: "spacer" }), playBtn, rateBtn,
-    h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), layerBtn, muteBtn, talkBtn, ctlBtn, ptzBtn, moreBtn,
+    h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), muteBtn, talkBtn, ctlBtn, ptzBtn, viewBtn, moreBtn,
     h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
 
   // ---- PTZ overlay
@@ -881,7 +1032,7 @@ function CameraView(root, parts, q) {
   }
 
   // ---- modes
-  function startLive() { live?.destroy(); live = new LivePlayer(stage, camId, { sub: !!S.ui.subStream, muted, onState: (s) => {
+  function startLive() { live?.destroy(); live = new LivePlayer(stage, camId, { sub: useSub(), muted, onState: (s) => {
     statusDot.className = "dot " + (s === "offline" ? "bad" : "live"); msg.hidden = s !== "offline";
     if (s === "offline") { msg.children[1].textContent = "Camera offline"; msg.lastChild.textContent = "Trying to reconnect…"; } } });
     stage.prepend(blurBg); }
@@ -938,8 +1089,10 @@ function CameraView(root, parts, q) {
     if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2) $("input", findBox)?.focus();
   } }, n));
   rbody.append(vtHost, detList, findBox);
+  const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
   const right = h("div", { class: "cv-right" },
-    h("div", { class: "rhead" }, h("label", { class: "date" }, iconEl("calendar", "ic sm"), dateLbl, dateIn), h("div", { class: "spacer" }), zoom),
+    h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
+    h("div", { class: "rhead" }, h("label", { class: "date" }, iconEl("calendar", "ic sm"), dateLbl, dateIn), h("div", { class: "spacer" }), zoom, collapseBtn),
     h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
 
   // detections tab
@@ -981,10 +1134,10 @@ function CameraView(root, parts, q) {
   let stopCams = null;
   async function showRecs() {
     stopCams?.(); stopCams = null;
-    const grid = h("div", { class: "rec-cards" });
+    const grid = h("div", { class: "det-grid" });
     fill(dbody, grid);
     const evs = await api(`api/events?camera=${camId}&limit=60`).catch(() => []);
-    fill(grid, ...(evs.length ? evs.map((ev) => recCard(ev, { onclick: () => enterPlayback(ev.start - pre) })) : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, "No recordings with detections yet")]));
+    fill(grid, ...(evs.length ? evs.map((ev) => detTile(ev, { len: true, onclick: () => enterPlayback(ev.start - pre) })) : [h("div", { class: "empty", style: { width: "100%" } }, "No recordings with detections yet")]));
   }
   function showCams() {
     const tiles = cams.filter((c) => c.id !== camId).map((c) => camTile(c, { live: false }));
@@ -1000,10 +1153,21 @@ function CameraView(root, parts, q) {
     handle.addEventListener("pointermove", mv); handle.addEventListener("pointerup", up);
   });
 
-  root.append(h("div", { class: "cv" },
-    h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
-      h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs), dbody)),
-    right));
+  // Timeline width: drag the grip between the player and the timeline; the arrow hides it.
+  const cvEl = h("div", { class: "cv", style: { "--tl-w": `${Math.max(280, Math.min(900, +(localStorage.getItem("tlW") || 380)))}px` } });
+  const setCollapsed = (on) => { cvEl.classList.toggle("tl-hidden", on); localStorage.setItem("tlHidden", on ? "1" : ""); if (!on) requestAnimationFrame(() => vt.draw()); };
+  const vgrip = h("div", { class: "tl-grip", title: "Drag to resize the timeline", role: "separator", "aria-orientation": "vertical" });
+  vgrip.addEventListener("pointerdown", (e) => {
+    vgrip.setPointerCapture(e.pointerId); const sx = e.clientX, w0 = right.offsetWidth; vgrip.classList.add("on");
+    const mv = (ev) => { const w = Math.max(280, Math.min(Math.min(900, innerWidth - 600), w0 - (ev.clientX - sx))); cvEl.style.setProperty("--tl-w", `${w}px`); localStorage.setItem("tlW", w); vt.draw(); };
+    const up = () => { vgrip.classList.remove("on"); vgrip.removeEventListener("pointermove", mv); vgrip.removeEventListener("pointerup", up); };
+    vgrip.addEventListener("pointermove", mv); vgrip.addEventListener("pointerup", up);
+  });
+  vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); localStorage.setItem("tlW", 380); vt.draw(); });
+  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
+      h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs), dbody)), vgrip, right);
+  if (localStorage.getItem("tlHidden")) cvEl.classList.add("tl-hidden");
+  root.append(cvEl);
 
   // ---- data + clocks
   let loaded = [0, 0], loading = false;
