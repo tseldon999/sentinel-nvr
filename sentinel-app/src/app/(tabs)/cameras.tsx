@@ -20,7 +20,7 @@ export default function Cameras() {
     return () => { clearInterval(iv); clearInterval(st); };
   }, []));
   return (
-    <FlatList key={cols} numColumns={cols} data={cams} keyExtractor={(c) => c.id} contentContainerStyle={{ padding: 10, gap: 10 }} columnWrapperStyle={cols > 1 ? { gap: 10 } : undefined}
+    <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} key={cols} numColumns={cols} data={cams} keyExtractor={(c) => c.id} contentContainerStyle={{ padding: 10, gap: 10 }} columnWrapperStyle={cols > 1 ? { gap: 10 } : undefined}
       ListEmptyComponent={<Text style={{ color: C.muted, textAlign: "center", marginTop: 60 }}>No cameras</Text>}
       renderItem={({ item: c }) => {
         const st = status[c.id];

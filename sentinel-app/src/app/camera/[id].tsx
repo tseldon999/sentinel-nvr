@@ -21,7 +21,7 @@ export default function CameraScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <Stack.Screen options={{ title: name ?? "" }} />
-      <WebView source={{ uri: src }} style={{ flex: 1, backgroundColor: C.bg }}
+      <WebView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} source={{ uri: src }} style={{ flex: 1, backgroundColor: C.bg }}
         allowsInlineMediaPlayback mediaPlaybackRequiresUserAction={false} mediaCapturePermissionGrantType="grant"
         sharedCookiesEnabled thirdPartyCookiesEnabled javaScriptEnabled domStorageEnabled allowsFullscreenVideo
         onLoadEnd={() => setLoading(false)} originWhitelist={["*"]} />

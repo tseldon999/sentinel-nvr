@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { api, Config, getSession, saveSession, webUrl } from "../../lib/api";
 import { registerForPush } from "../../lib/push";
@@ -63,14 +64,14 @@ export default function Settings() {
     <Pressable onPress={onPress} style={[st.chip, on && st.chipOn]}><Text style={[st.chipT, on && { color: C.text }]}>{label}</Text></Pressable>
   );
   return (
-    <ScrollView style={{ backgroundColor: C.bg }} contentContainerStyle={{ padding: 14, paddingBottom: 50 }}>
-      <Text style={st.sec}>SERVER</Text>
+    <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} style={{ backgroundColor: C.bg }} contentContainerStyle={{ padding: 14, paddingBottom: 50 }}>
+      <Text style={st.sec}>Server</Text>
       <View style={st.card}>
         <Text style={st.v}>{s?.server}</Text>
         <Text style={st.m}>Signed in as {s?.username ?? "—"}</Text>
         <Pressable style={st.btn} onPress={() => router.push({ pathname: "/camera/[id]", params: { id: "_home", name: "Sentinel", hash: "#/home" } })}><Text style={st.btnT}>Open full interface</Text></Pressable>
       </View>
-      <Text style={st.sec}>APP LOCK</Text>
+      <Text style={st.sec}>App lock</Text>
       <View style={st.card}>
         <View style={st.row}>
           <Text style={st.l}>Unlock with {sup?.label ?? "biometrics"}</Text>
@@ -92,7 +93,7 @@ export default function Settings() {
           <Text style={st.m}>{lock.allowPin ? "If your fingerprint or face doesn't work, you can use your phone's PIN, pattern or password." : "Only fingerprint or face unlock Sentinel. If they're locked out after too many tries, wait and try again."}</Text>
         </>}
       </View>
-      <Text style={st.sec}>NOTIFICATIONS</Text>
+      <Text style={st.sec}>Notifications on this phone</Text>
       <View style={st.card}>
         <View style={st.row}><Text style={st.l}>Push notifications</Text><Switch value={enabled} disabled={!token} onValueChange={(v) => { setEnabled(v); save({ enabled: v }); }} trackColor={{ true: C.accent }} /></View>
         {!token && setup && (
@@ -123,12 +124,28 @@ export default function Settings() {
         <Pressable style={st.btn} disabled={!token} onPress={() => api("api/push/test", { json: { token } }).then(() => setMsg("Test sent")).catch((e) => setMsg(e.message))}><Text style={st.btnT}>Send test notification</Text></Pressable>
         {!!msg && !!token && <Text style={st.m}>{msg}</Text>}
       </View>
+      <Text style={st.sec}>Sentinel settings</Text>
+      <View style={[st.card, { paddingVertical: 4, gap: 0 }]}>
+        {([
+          ["notifications-outline", "Notifications per camera", "What each camera sends: objects, zones, people, picture, priority", "#/settings/cameras"],
+          ["musical-notes-outline", "Doorbell chime", "Open the doorbell under Cameras: volume, ringtone per event, silent mode", "#/settings/cameras"],
+          ["document-text-outline", "Logs", "What Sentinel and its parts are doing", "#/settings/logs"],
+          ["settings-outline", "All settings", "Everything else, as on the web", "#/settings"],
+        ] as [string, string, string, string][]).map(([ic, l, d, hash], i) => (
+          <Pressable key={l} onPress={() => router.push({ pathname: "/camera/[id]", params: { id: "_", name: l, hash } })}
+            style={({ pressed }) => [st.link, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }, pressed && { opacity: 0.6 }]}>
+            <Ionicons name={ic as any} size={19} color={C.text2} />
+            <View style={{ flex: 1 }}><Text style={st.l}>{l}</Text><Text style={st.m}>{d}</Text></View>
+            <Ionicons name="chevron-forward" size={17} color={C.muted} />
+          </Pressable>))}
+      </View>
       <Pressable style={[st.btn, { backgroundColor: C.panel, marginTop: 24 }]} onPress={signOut}><Text style={[st.btnT, { color: C.bad }]}>Sign out</Text></Pressable>
     </ScrollView>
   );
 }
 const st = StyleSheet.create({
-  sec: { color: C.muted, fontSize: 13, letterSpacing: 1.2, fontWeight: "600", marginTop: 18, marginBottom: 8, marginLeft: 4 },
+  sec: { color: C.text, fontSize: 17, fontWeight: "700", marginTop: 22, marginBottom: 10, marginLeft: 2 },
+  link: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12 },
   card: { backgroundColor: C.panel, borderRadius: 16, padding: 16, gap: 10 },
   v: { color: C.text, fontWeight: "600", fontSize: 15 }, m: { color: C.muted, fontSize: 13 },
   l: { color: C.text, fontSize: 15.5, fontWeight: "600", flex: 1 }, l2: { color: C.text, fontSize: 14.5, fontWeight: "600", marginTop: 6 },

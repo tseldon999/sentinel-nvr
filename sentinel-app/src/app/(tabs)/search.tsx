@@ -33,7 +33,7 @@ export default function Search() {
       {!res && <View style={s.ex}>{EXAMPLES.map((x) => <Pressable key={x} style={s.chip} onPress={() => run(x)}><Text style={s.chipT}>{x}</Text></Pressable>)}</View>}
       {!!err && <Text style={{ color: C.bad, margin: 14 }}>{err}</Text>}
       {res && <Text style={s.meta}>{res.results.length} results · {res.method === "semantic" ? "AI match" : res.method === "keyword" ? "keyword match" : "filters"}</Text>}
-      <FlatList data={res?.results ?? []} keyExtractor={(e) => e.id} renderItem={({ item }) => <EventRow ev={item} camName={camName(item.camera)} />}
+      <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} data={res?.results ?? []} keyExtractor={(e) => e.id} renderItem={({ item }) => <EventRow ev={item} camName={camName(item.camera)} />}
         ListEmptyComponent={res ? <Text style={{ color: C.muted, textAlign: "center", marginTop: 40 }}>Nothing matched</Text> : undefined} />
     </View>
   );

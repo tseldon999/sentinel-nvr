@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -35,8 +35,8 @@ const camStatus = (ctx: Ctx, id: string) => (ctx.status?.cameras ?? []).find((c:
 
 export function Card({ title: t, children, pad = true, right }: { title?: string; children: React.ReactNode; pad?: boolean; right?: React.ReactNode }) {
   return (
-    <View style={[s.card, !pad && { padding: 0 }]}>
-      {!!t && <View style={[s.cardHead, !pad && { paddingHorizontal: 14, paddingTop: 12 }]}><Text style={s.cardT}>{t}</Text>{right}</View>}
+    <View style={s.card}>
+      {!!t && <View style={s.cardHead}><Text style={s.cardT} numberOfLines={1}>{t}</Text>{right}</View>}
       {children}
     </View>
   );
@@ -81,7 +81,7 @@ function CamerasW({ w, ctx }: { w: Widget; ctx: Ctx }) {
             <Snapshot cam={c} ctx={ctx} refresh={w.o.refresh ?? 4} aspect={16 / 9} compact={cols > 1} />
           </View>
         ))}
-        {!cams.length && <Text style={[s.muted, { padding: 10 }]}>No cameras{w.o.group ? ` in ${w.o.group}` : ""}.</Text>}
+        {!cams.length && <Text style={[s.muted, { padding: 4 }]}>No cameras{w.o.group ? ` in ${w.o.group}` : ""}.</Text>}
       </View>
     </Card>
   );
@@ -102,9 +102,9 @@ function EventsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
   const half = w.size === "half";
   return (
     <Card title={w.title || "Recent events"} pad={false} right={<Pressable onPress={() => router.push("/events")} hitSlop={10}><Text style={s.link}>All</Text></Pressable>}>
-      <View style={{ paddingTop: 8, paddingBottom: 2 }}>
-        {evs === null ? <Text style={[s.muted, { padding: 14 }]}>Loading…</Text>
-          : !evs.length ? <Text style={[s.muted, { padding: 14 }]}>Nothing yet.</Text>
+      <View>
+        {evs === null ? <Text style={s.muted}>Loading…</Text>
+          : !evs.length ? <Text style={s.muted}>Nothing yet.</Text>
           : half ? evs.map((e) => (
             <Pressable key={e.id} onPress={() => router.push({ pathname: "/event/[id]", params: { id: e.id } })} style={s.miniEv}>
               <Image source={media(`api/events/${e.id}/thumb.jpg`)} style={s.miniImg} contentFit="cover" />
@@ -113,8 +113,39 @@ function EventsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
                 <Text style={s.muted} numberOfLines={1}>{new Date(e.start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</Text>
               </View>
             </Pressable>))
-          : evs.map((e) => <EventRow key={e.id} ev={e} camName={name(e.camera)} />)}
+          : evs.map((e) => <EventRow key={e.id} ev={e} camName={name(e.camera)} flat />)}
       </View>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ recent detections (thumbnail strip, like the web)
+function DetectionsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
+  const [evs, setEvs] = useState<Event[] | null>(null);
+  const slot = Math.floor(ctx.tick / 10);
+  const size = w.size === "half" ? 84 : (w.o.big ? 132 : 104);
+  useEffect(() => {
+    const p = new URLSearchParams({ limit: "30" });
+    if (w.o.label) p.set("label", w.o.label);
+    if (w.o.camera) p.set("camera", w.o.camera);
+    api<Event[]>(`api/events?${p}`).then(setEvs).catch(() => {});
+  }, [w.o.label, w.o.camera, slot]);
+  return (
+    <Card title={w.title || "Recent detections"}>
+      {evs === null ? <Text style={s.muted}>Loading…</Text> : !evs.length ? <Text style={s.muted}>No detections yet.</Text> :
+        <ScrollView showsVerticalScrollIndicator={false} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+          {evs.map((e) => (
+            <Pressable key={e.id} onPress={() => router.push({ pathname: "/event/[id]", params: { id: e.id } })} style={({ pressed }) => [{ width: size }, pressed && { opacity: 0.8 }]}>
+              <View style={{ width: size, height: size, borderRadius: 12, overflow: "hidden", backgroundColor: C.panel2 }}>
+                <Image source={media(`api/events/${e.id}/thumb.jpg`)} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy={e.end ? "disk" : "none"} />
+                {!e.end && <View style={s.newDot} />}
+              </View>
+              <View style={s.detTm}>
+                <Ionicons name={iconOf(e.label) as any} size={13} color={colorOf(e.label)} />
+                <Text style={s.detTmT}>{new Date(e.start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</Text>
+              </View>
+            </Pressable>))}
+        </ScrollView>}
     </Card>
   );
 }
@@ -325,6 +356,7 @@ export function WidgetView({ w, ctx }: { w: Widget; ctx: Ctx }) {
     case "camera": return <CameraW w={w} ctx={ctx} />;
     case "cameras": return <CamerasW w={w} ctx={ctx} />;
     case "events": return <EventsW w={w} ctx={ctx} />;
+    case "detections": return <DetectionsW w={w} ctx={ctx} />;
     case "counts": return <CountsW w={w} ctx={ctx} />;
     case "status": return <StatusW w={w} ctx={ctx} />;
     case "detection": return <DetectionW w={w} ctx={ctx} />;
@@ -336,9 +368,10 @@ export function WidgetView({ w, ctx }: { w: Widget; ctx: Ctx }) {
 }
 
 export const s = StyleSheet.create({
-  card: { backgroundColor: C.panel, borderRadius: 18, padding: 14, overflow: "hidden" },
-  cardHead: { flexDirection: "row", alignItems: "center", marginBottom: 10 },
-  cardT: { color: C.text, fontWeight: "700", fontSize: 16, flex: 1 },
+  // Widgets have no box of their own: the title and contents sit on the page and line up with the other widgets.
+  card: { backgroundColor: "transparent", paddingVertical: 4, overflow: "hidden" },
+  cardHead: { flexDirection: "row", alignItems: "center", height: 26, marginBottom: 10 },
+  cardT: { color: C.text, fontWeight: "700", fontSize: 17, flex: 1 },
   link: { color: C.accent, fontWeight: "600" },
   muted: { color: C.muted, fontSize: 13 },
   snap: { width: "100%", borderRadius: 16, overflow: "hidden", backgroundColor: "#000" },
@@ -347,13 +380,13 @@ export const s = StyleSheet.create({
   dot: { width: 9, height: 9, borderRadius: 5 },
   objs: { position: "absolute", left: 10, bottom: 8, flexDirection: "row", gap: 5 },
   obj: { color: "#fff", backgroundColor: "rgba(0,0,0,.55)", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 99, fontSize: 11.5, fontWeight: "600", overflow: "hidden", textTransform: "capitalize" },
-  grid: { flexDirection: "row", flexWrap: "wrap", padding: 6 },
+  grid: { flexDirection: "row", flexWrap: "wrap", margin: -4 },
   counts: { flexDirection: "row" },
-  count: { flex: 1, alignItems: "center", gap: 3, paddingVertical: 6 },
-  stat: { alignItems: "center", gap: 3, paddingVertical: 6 },
-  countN: { color: C.text, fontSize: 22, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  count: { flex: 1, alignItems: "flex-start", gap: 2, paddingVertical: 4 },
+  stat: { alignItems: "flex-start", gap: 2, paddingVertical: 4 },
+  countN: { color: C.text, fontSize: 26, fontWeight: "700", fontVariant: ["tabular-nums"], letterSpacing: -0.5 },
   countL: { color: C.muted, fontSize: 12 },
-  miniEv: { flexDirection: "row", gap: 10, alignItems: "center", paddingHorizontal: 12, paddingBottom: 10 },
+  miniEv: { flexDirection: "row", gap: 10, alignItems: "center", paddingBottom: 10 },
   miniImg: { width: 54, height: 40, borderRadius: 8, backgroundColor: "#000" },
   miniT: { color: C.text, fontWeight: "600", fontSize: 13.5 },
   swRow: { flexDirection: "row", alignItems: "center", paddingVertical: 6 },
@@ -372,5 +405,8 @@ export const s = StyleSheet.create({
   segB: { paddingHorizontal: 11, height: 30, borderRadius: 8, justifyContent: "center" },
   segOn: { backgroundColor: C.panel3 },
   segT: { color: C.muted, fontWeight: "600", fontSize: 13 },
+  newDot: { position: "absolute", top: 7, left: 7, width: 9, height: 9, borderRadius: 5, backgroundColor: C.good },
+  detTm: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, marginTop: 5 },
+  detTmT: { color: C.muted, fontSize: 12, fontVariant: ["tabular-nums"] },
   heading: { color: C.text, fontSize: 22, fontWeight: "800", marginTop: 8, marginBottom: -2, marginHorizontal: 2 },
 });

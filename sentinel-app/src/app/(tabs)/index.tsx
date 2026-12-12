@@ -57,7 +57,7 @@ export default function Home() {
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       {(layout.dashboards.length > 1 || editing) && (
-        <View style={{ height: 50 }}><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.tabs}>
+        <View style={{ height: 50 }}><ScrollView showsVerticalScrollIndicator={false} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.tabs}>
           {layout.dashboards.map((d, i) => (
             <Pressable key={d.id} onPress={() => setPage(i)} onLongPress={() => setRename(d)} style={[st.tab, i === page && st.tabOn]}>
               <Text style={[st.tabT, i === page && { color: C.text }]}>{d.name}</Text>
@@ -70,7 +70,7 @@ export default function Home() {
             </Pressable>)}
         </ScrollView></View>)}
 
-      <ScrollView contentContainerStyle={st.wrap}
+      <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={st.wrap}
         refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); ctx.reload(); await loadLayout().then((l) => l && setLayout(l)).catch(() => {}); setRefreshing(false); }} />}>
         {dash.widgets.map((w, i) => (
           <View key={w.id} style={[w.size === "half" ? st.half : st.full]}>
@@ -138,7 +138,7 @@ function Sheet({ open, title: t, onClose, children, footer }: { open: boolean; t
         <Pressable style={st.scrim} onPress={onClose} />
         <View style={st.sheet}>
           <View style={st.sheetHead}><Text style={st.sheetT}>{t}</Text><Pressable onPress={onClose} hitSlop={12}><Ionicons name="close" size={24} color={C.text2} /></Pressable></View>
-          <ScrollView contentContainerStyle={{ paddingBottom: 16 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
+          <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 16 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
           {footer}
         </View>
       </KeyboardAvoidingView>
@@ -216,6 +216,11 @@ function ConfigSheet({ w: initial, ctx, onClose, onSave }: { w: Widget; ctx: Ctx
       </>}
       {w.type === "events" && <>
         <Field l="How many"><Chips value={w.o.count ?? 5} options={[[3, "3"], [5, "5"], [10, "10"], [20, "20"]]} onChange={(v) => o("count", v)} /></Field>
+        <Field l="Only"><Chips value={w.o.label ?? ""} options={[["", "Everything"], ...(ctx.cfg?.labels ?? []).map((l) => [l, title(l)] as [string, string])]} onChange={(v) => o("label", v)} /></Field>
+        <Field l="Camera"><Chips value={w.o.camera ?? ""} options={[["", "All cameras"], ...camOpts]} onChange={(v) => o("camera", v)} /></Field>
+      </>}
+      {w.type === "detections" && <>
+        <Field l="Thumbnail size"><Chips value={w.o.big ? "large" : "small"} options={[["small", "Small"], ["large", "Large"]]} onChange={(v) => o("big", v === "large")} /></Field>
         <Field l="Only"><Chips value={w.o.label ?? ""} options={[["", "Everything"], ...(ctx.cfg?.labels ?? []).map((l) => [l, title(l)] as [string, string])]} onChange={(v) => o("label", v)} /></Field>
         <Field l="Camera"><Chips value={w.o.camera ?? ""} options={[["", "All cameras"], ...camOpts]} onChange={(v) => o("camera", v)} /></Field>
       </>}

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
-import { api, Config, Event } from "../../lib/api";
+import { api, Config, Event, media } from "../../lib/api";
 import { EventRow } from "../../lib/EventRow";
-import { C, fmtDay, title } from "../../lib/theme";
+import { C, fmtDay, fmtDur, fmtTime, title } from "../../lib/theme";
 
 type Row = { type: "day"; key: string; label: string } | { type: "ev"; key: string; ev: Event };
 
 export default function Events() {
+  const [tab, setTab] = useState<"events" | "episodes">("events");
   const [cfg, setCfg] = useState<Config | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
   const params = useLocalSearchParams<{ label?: string; favorite?: string }>();
@@ -38,6 +40,13 @@ export default function Events() {
   useFocusEffect(useCallback(() => { load(); const iv = setInterval(load, 8000); return () => clearInterval(iv); }, [load]));
 
   const camName = (id: string) => cfg?.cameras.find((c) => c.id === id)?.name ?? title(id);
+  const tabs = (
+    <View style={s.seg}>
+      {(["events", "episodes"] as const).map((t) => (
+        <Pressable key={t} onPress={() => setTab(t)} style={[s.segB, tab === t && s.segOn]}>
+          <Text style={[s.segT, tab === t && { color: C.text }]}>{t === "events" ? "Events" : "Episodes"}</Text>
+        </Pressable>))}
+    </View>);
   const rows: Row[] = [];
   let lastDay = "";
   for (const ev of events) {
@@ -45,9 +54,11 @@ export default function Events() {
     if (d !== lastDay) { rows.push({ type: "day", key: `d${ev.start}`, label: d }); lastDay = d; }
     rows.push({ type: "ev", key: ev.id, ev });
   }
+  if (tab === "episodes") return <View style={{ flex: 1, backgroundColor: C.bg }}>{tabs}<Episodes /></View>;
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.chips}>
+      {tabs}
+      <ScrollView showsVerticalScrollIndicator={false} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.chips}>
         <Pressable onPress={() => setFav((f) => !f)} style={[s.chip, fav && s.chipOn, { flexDirection: "row", alignItems: "center", gap: 5 }]}>
           <Ionicons name={fav ? "star" : "star-outline"} size={14} color={fav ? "#f5b13d" : C.text2} />
           <Text style={[s.chipT, fav && { color: C.text }]}>Favorites</Text>
@@ -58,14 +69,63 @@ export default function Events() {
           </Pressable>
         ))}
       </ScrollView>
-      <FlatList data={rows} keyExtractor={(r) => r.key} onEndReached={more} onEndReachedThreshold={0.5}
+      <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} data={rows} keyExtractor={(r) => r.key} onEndReached={more} onEndReachedThreshold={0.5}
         refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
         renderItem={({ item }) => item.type === "day" ? <Text style={s.day}>{item.label}</Text> : <EventRow ev={item.ev} camName={camName(item.ev.camera)} />}
         ListEmptyComponent={<Text style={s.empty}>No events yet</Text>} contentContainerStyle={{ paddingBottom: 30 }} />
     </View>
   );
 }
+/** Episodes: events close together, on any camera, as one story. Tapping one plays it in Sentinel's episode player. */
+type Episode = { id: string; title: string; summary: string; summary_ai: boolean; start: number; end: number; duration: number; ongoing: boolean; camera_names: string[]; events: { id: string }[] };
+function Episodes() {
+  const [eps, setEps] = useState<Episode[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const load = useCallback(async () => {
+    const now = Date.now() / 1000;
+    try { setEps(await api<Episode[]>(`api/episodes?after=${now - 3 * 86400}&before=${now + 60}&limit=100`)); } catch { setEps([]); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const rows: ({ type: "day"; key: string; label: string } | { type: "ep"; key: string; ep: Episode })[] = [];
+  let last = "";
+  for (const ep of eps ?? []) {
+    const d = fmtDay(ep.start);
+    if (d !== last) { rows.push({ type: "day", key: `d${ep.start}`, label: d }); last = d; }
+    rows.push({ type: "ep", key: ep.id, ep });
+  }
+  const open = (ep: Episode) => {
+    const d = new Date(ep.start * 1000); const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    router.push({ pathname: "/camera/[id]", params: { id: "_", name: ep.title, hash: `#/episodes?day=${day}&id=${ep.id}` } });
+  };
+  return (
+    <FlatList showsHorizontalScrollIndicator={false} data={rows} keyExtractor={(r) => r.key} showsVerticalScrollIndicator={false}
+      refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
+      renderItem={({ item }) => item.type === "day" ? <Text style={s.day}>{item.label}</Text> : (
+        <Pressable onPress={() => open(item.ep)} style={({ pressed }) => [s.ep, pressed && { opacity: 0.7 }]}>
+          <View style={s.epThumbs}>
+            {item.ep.events.slice(0, 3).map((e, i) => <Image key={e.id} source={media(`api/events/${e.id}/thumb.jpg`)} style={[s.epImg, i > 0 && { marginLeft: -22 }]} contentFit="cover" />)}
+          </View>
+          <View style={{ flex: 1, gap: 3 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              {item.ep.summary_ai && <Ionicons name="sparkles" size={13} color={C.accent} />}
+              <Text style={s.epT} numberOfLines={1}>{item.ep.title}</Text>
+            </View>
+            <Text style={s.epM} numberOfLines={1}>{fmtTime(item.ep.start)} · {fmtDur(item.ep.duration)} · {item.ep.camera_names.join(", ")}</Text>
+            {!!item.ep.summary && <Text style={s.epS} numberOfLines={2}>{item.ep.summary}</Text>}
+          </View>
+        </Pressable>)}
+      ListEmptyComponent={<Text style={s.empty}>{eps === null ? "Loading…" : "No episodes in the last 3 days"}</Text>} contentContainerStyle={{ paddingBottom: 30 }} />
+  );
+}
+
 const s = StyleSheet.create({
+  seg: { flexDirection: "row", margin: 12, marginBottom: 0, backgroundColor: C.panel2, borderRadius: 12, padding: 3 },
+  segB: { flex: 1, height: 34, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+  segOn: { backgroundColor: C.panel3 }, segT: { color: C.muted, fontWeight: "600", fontSize: 14 },
+  ep: { flexDirection: "row", gap: 12, alignItems: "center", paddingHorizontal: 14, paddingVertical: 8 },
+  epThumbs: { flexDirection: "row", width: 108 },
+  epImg: { width: 60, height: 60, borderRadius: 10, borderWidth: 2, borderColor: C.bg, backgroundColor: C.panel2 },
+  epT: { color: C.text, fontWeight: "700", fontSize: 15.5, flexShrink: 1 }, epM: { color: C.muted, fontSize: 12.5 }, epS: { color: C.text2, fontSize: 12.5 },
   chips: { gap: 8, padding: 12 },
   chip: { paddingHorizontal: 14, height: 34, borderRadius: 99, backgroundColor: C.panel2, justifyContent: "center", borderWidth: 1.5, borderColor: "transparent" },
   chipOn: { borderColor: C.accent, backgroundColor: "#2a1318" }, chipT: { color: C.text2, fontWeight: "600", fontSize: 13.5 },

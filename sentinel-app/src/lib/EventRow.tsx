@@ -5,9 +5,9 @@ import { router } from "expo-router";
 import { Event, media } from "./api";
 import { C, colorOf, fmtDur, fmtTime, iconOf, title } from "./theme";
 
-export function EventRow({ ev, camName }: { ev: Event; camName: string }) {
+export function EventRow({ ev, camName, flat }: { ev: Event; camName: string; flat?: boolean }) {
   return (
-    <Pressable style={({ pressed }) => [s.row, pressed && { opacity: 0.7 }]} onPress={() => router.push({ pathname: "/event/[id]", params: { id: ev.id } })}>
+    <Pressable style={({ pressed }) => [s.row, flat && s.flat, pressed && { opacity: 0.7 }]} onPress={() => router.push({ pathname: "/event/[id]", params: { id: ev.id } })}>
       <Image source={media(`api/events/${ev.id}/thumb.jpg`)} style={s.img} contentFit="cover" transition={150} cachePolicy={ev.end ? "disk" : "none"} />
       <View style={{ flex: 1, gap: 4 }}>
         <View style={s.line}>
@@ -28,6 +28,7 @@ export function EventRow({ ev, camName }: { ev: Event; camName: string }) {
 }
 const s = StyleSheet.create({
   row: { flexDirection: "row", gap: 12, padding: 10, backgroundColor: C.panel, borderRadius: 16, marginHorizontal: 12, marginBottom: 10 },
+  flat: { backgroundColor: "transparent", padding: 0, marginHorizontal: 0, marginBottom: 12, borderRadius: 0 },
   img: { width: 120, height: 90, borderRadius: 11, backgroundColor: "#000" },
   line: { flexDirection: "row", alignItems: "center", gap: 6 },
   t: { color: C.text, fontWeight: "700", fontSize: 15.5, flex: 1 }, time: { color: C.text2, fontSize: 13, fontVariant: ["tabular-nums"] },

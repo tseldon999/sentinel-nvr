@@ -21,7 +21,7 @@ export default function EventScreen() {
   const cam = cfg?.cameras.find((c) => c.id === ev.camera);
   const fav = async () => { await api(`api/events/${id}/favorite`, { json: { favorite: !ev.favorite } }); setEv({ ...ev, favorite: !ev.favorite }); };
   return (
-    <ScrollView style={{ backgroundColor: C.bg }} contentContainerStyle={{ paddingBottom: 40 }}>
+    <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} style={{ backgroundColor: C.bg }} contentContainerStyle={{ paddingBottom: 40 }}>
       <Stack.Screen options={{ title: cam?.name ?? title(ev.camera), headerRight: () => (
         <Pressable onPress={fav} hitSlop={10}><Ionicons name={ev.favorite ? "star" : "star-outline"} size={22} color={ev.favorite ? "#f5b13d" : C.text} /></Pressable>) }} />
       <View style={s.player}>
