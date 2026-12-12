@@ -11,7 +11,7 @@ DATA=/var/lib/sentinel
 echo "==> Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ffmpeg python3 python3-venv python3-pip curl ca-certificates >/dev/null
+apt-get install -y -qq ffmpeg python3 python3-venv python3-pip curl ca-certificates git >/dev/null
 
 echo "==> Creating user and directories"
 getent group render >/dev/null || groupadd --system render

@@ -18,6 +18,10 @@ if (( NEED_YOLO || NEED_PKG )); then
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
   echo "==> Preparing a temporary export environment (CPU PyTorch; a few minutes)"
+  if (( NEED_PKG )) && ! command -v git >/dev/null; then
+    echo "==> Installing git (the package model's text encoder is fetched with it)"
+    apt-get install -y -qq git >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq git >/dev/null; }
+  fi
   python3 -m venv "$TMP/venv"
   "$TMP/venv/bin/pip" install -q --upgrade pip
   "$TMP/venv/bin/pip" install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
