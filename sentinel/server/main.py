@@ -143,6 +143,14 @@ class App:
             self.end_event(eid, time.time())
         if self.mqtt:
             self.mqtt.stop()
+        # Hand the NVR/camera login sessions back, or each restart leaves some open for an hour.
+        try:
+            from . import baichuan
+            from .reolink import Session
+            Session.logout_all()
+            baichuan.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ live reconfiguration
     def apply_camera(self, cam_id: str):

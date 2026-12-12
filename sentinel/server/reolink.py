@@ -43,6 +43,8 @@ class Session:
         with cls._all_lock:
             s = cls._all.get(key)
             if not s or s.pw != pw:
+                if s:
+                    s.logout()  # password changed: give the old session back first
                 s = cls._all[key] = Session(host, port, https, user, pw)
             return s
 
@@ -106,6 +108,21 @@ class Session:
                 self.token = None
             return self.batch(cmds, False)
         return out
+
+    def logout(self):
+        """Give the session back to the device (NVRs only allow a handful at once)."""
+        with self.lock:
+            tok, self.token = self.token, None
+        if tok:
+            try:
+                self.http.post(f"{self.base}?cmd=Logout&token={tok}", json=[{"cmd": "Logout", "action": 0, "param": {}}], timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @classmethod
+    def logout_all(cls):
+        for s in list(cls._all.values()):
+            s.logout()
 
     def snap(self, channel: int, timeout: float = 4) -> bytes:
         """A full-resolution JPEG from the camera / NVR channel, over the logged-in session (HTTP or HTTPS)."""

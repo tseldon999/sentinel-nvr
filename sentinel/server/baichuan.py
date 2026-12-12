@@ -42,6 +42,26 @@ def _get_loop() -> asyncio.AbstractEventLoop:
         return _loop
 
 
+def shutdown(timeout: float = 4):
+    """Log out of every device before Sentinel exits. Without this each restart leaves a login session open on
+    the NVR until it expires (an hour); a few restarts fill its session table and even its own web page can't
+    log in."""
+    if not _hosts:
+        return
+
+    async def bye():
+        for h in list(_hosts.values()):
+            try:
+                await asyncio.wait_for(h.logout(), 2)
+            except Exception:  # noqa: BLE001
+                pass
+        _hosts.clear()
+    try:
+        run(bye(), timeout=timeout)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def run(coro, timeout: float = 30):
     """Run a coroutine on the Baichuan loop from a plain thread."""
     return asyncio.run_coroutine_threadsafe(coro, _get_loop()).result(timeout)
@@ -120,6 +140,10 @@ async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
             except Exception as e:
                 _hosts.pop(key, None)
                 _ready.pop(key, None)
+                try:
+                    await h.logout()  # don't leave a session open on the device: NVRs only allow a few
+                except Exception:  # noqa: BLE001
+                    pass
                 if _is_cred_error(e):
                     _bad_login[(key, pw)] = time.time()
                 raise
