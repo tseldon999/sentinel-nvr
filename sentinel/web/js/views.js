@@ -53,7 +53,7 @@ function chimePanel(camId) {
   const load = async () => {
     let r;
     try { r = await api(`api/cameras/${camId}/chimes`); } catch (e) { fill(box, h("div", { class: "muted" }, `Couldn't read the chimes: ${e.message}`)); return; }
-    if (!r.chimes.length && r.doorbell === false) { const sec = box.closest(".s-sec"); if (sec) sec.hidden = true; }
+    if (!r.chimes.length && r.doorbell === false) { const sec = box.closest(".s-group") || box.closest(".s-sec"); if (sec) sec.hidden = true; }
     if (!r.chimes.length) { fill(box, h("div", { class: "muted", style: { padding: "8px 0" } }, "No chime is paired with this doorbell. Pair one in the Reolink app (doorbell settings → Chime)."), r.note && h("div", { class: "muted sm" }, r.note)); return; }
     const tones = Object.entries(r.tones).map(([k, l]) => [+k, l]);
     const set = async (c, body, msg) => { try { const nc = await api(`api/cameras/${camId}/chimes/${c.id}`, { json: body }); if (msg) note(msg); if (nc && nc.id != null) Object.assign(c, nc); } catch (e) { errToast(e); load(); } };

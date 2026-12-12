@@ -56,14 +56,35 @@ async function SettingsView(root, parts) {
   if (h1 && meta && !parts[2] && !h1.nextElementSibling?.classList.contains("s-desc")) h1.after(h("p", { class: "s-desc" }, meta[3]));
 }
 
-const secBlock = (heading, ...kids) => h("div", { class: "s-sec" }, heading && h("h6", {}, heading), h("div", { class: "s-card" }, ...kids));
+/** A sub-section: a titled card of setting rows. A leading <p> becomes its description. */
+const secBlock = (heading, ...kids) => {
+  kids = kids.filter((k) => k != null && k !== false);
+  const desc = kids[0]?.tagName === "P" ? kids.shift() : null;
+  return h("div", { class: "s-sec" }, (heading || desc) && h("div", { class: "s-sec-head" }, heading && h("h6", {}, heading), desc), h("div", { class: "s-card" }, ...kids));
+};
+/** A section: a heading and description over one or more sub-section cards. */
+const sGroup = (title, desc, ...kids) => h("section", { class: "s-group" }, h("div", { class: "s-ghead" }, h("h2", {}, title), desc && h("p", {}, desc)), ...kids.filter(Boolean));
+/** Tabs across the top of a long page. Remembers the open tab per key for this browser session. */
+function sTabs(key, tabs, onchange) {
+  let cur = sessionStorage.getItem(`stab:${key}`);
+  if (!tabs.some((t) => t[0] === cur)) cur = tabs[0][0];
+  const btns = tabs.map(([id, label, ic]) => h("button", { class: id === cur ? "on" : "", "data-tab": id, onclick: () => set(id) }, ic && iconEl(ic, "ic sm"), label));
+  const bar = h("div", { class: "s-tabs", role: "tablist" }, ...btns);
+  function set(id) {
+    cur = id; sessionStorage.setItem(`stab:${key}`, id);
+    btns.forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
+    onchange?.(id);
+  }
+  return { bar, get: () => cur, set };
+}
 const deep = (o) => JSON.parse(JSON.stringify(o ?? {}));
 
 /** Generic config section page: groups of fields bound to a draft, Save writes config.yml and restarts. */
 function sectionPage(body, heading, section, groups, { extra, note: noteText } = {}) {
   const draft = deep(SETTINGS.sections[section]);
   body.append(h("h1", {}, heading));
-  for (const g of groups) body.append(secBlock(g.title, g.desc && h("p", {}, g.desc), h("div", { class: g.cols ? "grid2" : "" }, ...g.fields.map((f) => formField(f, draft)))));
+  const sub = (g) => secBlock(g.title, g.desc && h("p", {}, g.desc), ...g.fields.map((f) => formField(f, draft)));
+  for (const g of groups) body.append(g.subs ? sGroup(g.group, g.desc, ...g.subs.map(sub)) : sub(g));
   extra?.(body, draft);
   saveBar(body, () => saveSection(section, draft), noteText);
   return draft;
@@ -104,9 +125,11 @@ async function AccountPage(body) {
   const user = h("input", { class: "in", value: auth.username || "" });
   const pw1 = h("input", { class: "in", type: "password", placeholder: "New password", autocomplete: "new-password" });
   const pw2 = h("input", { class: "in", type: "password", placeholder: "Repeat new password", autocomplete: "new-password" });
-  body.append(secBlock("Profile", h("p", {}, "Your username and password for Sentinel. Leave both empty in config.yml to turn sign-in off (LAN only)."),
+  const signIn = sGroup("Sign-in", "The admin account. Leave both empty in config.yml to turn sign-in off (LAN only).");
+  body.append(signIn);
+  signIn.append(secBlock("Admin login",
     h("div", { class: "field" }, h("label", {}, "Username"), user),
-    h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "New password"), pw1), h("div", { class: "field" }, h("label", {}, "Repeat"), pw2)),
+    h("div", { class: "field" }, h("label", {}, "New password"), pw1, h("div", { class: "help" }, "At least 8 characters")), h("div", { class: "field" }, h("label", {}, "Repeat new password"), pw2),
     h("div", { class: "actions" }, h("button", { class: "pill", onclick: async () => {
       if (pw1.value !== pw2.value) return errToast(new Error("Passwords don't match"));
       if (pw1.value && pw1.value.length < 8) return errToast(new Error("Use at least 8 characters"));
@@ -124,7 +147,9 @@ async function AccountPage(body) {
       h("div", { style: { flex: 1, minWidth: 0 } }, h("b", { title: k.name, style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, deviceName(k.name)), h("span", { class: "muted", style: { fontSize: "13px" } }, `Signed in ${fmtAgo(k.created)} · active ${k.last_used ? fmtAgo(k.last_used) : "—"}`)),
       h("button", { class: "pill sm", onclick: async () => { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); load(); } }, "Sign out"))));
   };
-  body.append(secBlock("API tokens", h("p", {}, "For external integrations like Home Assistant. Send as “Authorization: Bearer <token>” or ?token=. Tokens have full access and stay valid until revoked."), tokList,
+  const access = sGroup("Access", "Keys for other programs, and the browsers and phones signed in to this account.");
+  body.append(access);
+  access.append(secBlock("API tokens", h("p", {}, "For integrations like Home Assistant. Send as “Authorization: Bearer <token>” or ?token=. Tokens have full access and stay valid until revoked."), tokList,
     h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: async () => {
       const name = await prompt2("Token name", "", "e.g. Home Assistant"); if (!name) return;
       const r = await api("api/auth/tokens", { json: { name } });
@@ -132,7 +157,7 @@ async function AccountPage(body) {
         h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: () => { navigator.clipboard?.writeText(r.token); note("Copied"); } }, "Copy"))), { width: "560px" });
       load();
     } }, "Create token"))));
-  body.append(secBlock("Active sessions", sessList));
+  access.append(secBlock("Signed-in devices", sessList));
   load();
 }
 
@@ -142,23 +167,23 @@ function MyAccount(body) {
   const pw1 = h("input", { class: "in", type: "password", autocomplete: "new-password" });
   const pw2 = h("input", { class: "in", type: "password", autocomplete: "new-password" });
   const me = S.me;
-  body.append(secBlock("Profile",
+  body.append(sGroup("Profile", "Your sign-in and what the admin has given you access to.", secBlock("You",
     h("div", { class: "field" }, h("label", {}, "Username"), h("div", { style: { paddingTop: "8px" } }, h("b", {}, me.username))),
     h("div", { class: "field" }, h("label", {}, "Access"), h("div", { style: { paddingTop: "8px" } }, ROLE_NAMES[me.role] || "Custom",
       h("div", { class: "muted sm", style: { marginTop: "4px" } }, me.cameras ? `${me.cameras.length} camera${me.cameras.length === 1 ? "" : "s"}` : "All cameras")),
-      h("div", { class: "help" }, "Set by the admin")),
+      h("div", { class: "help" }, "Set by the admin"))), secBlock("Password",
     h("div", { class: "field" }, h("label", {}, "Current password"), cur),
     h("div", { class: "field" }, h("label", {}, "New password"), pw1, h("div", { class: "help" }, "At least 6 characters")),
     h("div", { class: "field" }, h("label", {}, "Repeat new password"), pw2),
     h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: async () => {
       if (pw1.value !== pw2.value) return errToast(new Error("The new passwords don't match"));
       try { await api("api/me/password", { json: { current: cur.value, password: pw1.value } }); note("Password changed"); cur.value = pw1.value = pw2.value = ""; } catch (e) { errToast(e); }
-    } }, "Change password"))));
+    } }, "Change password")))));
   const sessList = h("div", {});
   api("api/auth/tokens").then((t) => fill(sessList, ...t.sessions.map((k) => h("div", { class: "list-row" }, iconEl(/iphone|android|mobile|sentinel app/i.test(k.name) ? "phone" : "globe"),
     h("div", { style: { flex: 1, minWidth: 0 } }, h("b", { title: k.name }, deviceName(k.name)), h("span", { class: "muted", style: { fontSize: "13px" } }, ` · active ${k.last_used ? fmtAgo(k.last_used) : "—"}`)),
     h("button", { class: "pill sm", onclick: async () => { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); route(); } }, "Sign out"))))).catch(() => {});
-  body.append(secBlock("Signed-in devices", sessList));
+  body.append(sGroup("Devices", null, secBlock("Signed-in devices", sessList)));
 }
 
 // ============================================================================ users (admin)
@@ -251,18 +276,20 @@ function AppearancePage(body) {
   const font = h("select", { class: "in", onchange: (e) => { t.font = e.target.value; apply(); } }, ...[["system", "System (Inter)"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]].map(([v, l]) => h("option", { value: v, selected: t.font === v }, l)));
   const toasts = h("input", { type: "checkbox", onchange: (e) => { t.toasts = e.target.checked; apply(); } }); toasts.checked = t.toasts ?? true;
   body.append(h("h1", {}, "Appearance"),
-    secBlock("Theme", h("div", { class: "field" }, h("label", {}, "Mode"), seg("mode", [["dark", "Dark"], ["light", "Light"], ["auto", "Match system"]])),
-      h("div", { class: "field" }, h("label", {}, "Accent colour"), h("div", { class: "row", style: { gap: "14px", flexWrap: "wrap" } }, h("div", { class: "swatches" }, sw), custom)),
-      h("div", { class: "field" }, h("label", {}, "Corner roundness"), radius),
-      h("div", { class: "field" }, h("label", {}, "Font"), font)),
-    secBlock("Layout", h("div", { class: "field" }, h("label", {}, "Density"), seg("density", [["compact", "Compact"], ["normal", "Normal"], ["comfy", "Comfortable"]])),
-      h("div", { class: "field" }, h("label", {}, "Camera tiles"), seg("tiles", [["rounded", "Rounded"], ["square", "Square"]])),
-      h("div", { class: "field" }, h("label", {}, "Camera names on tiles"), seg("names", [["show", "Show"], ["hide", "Hide"]])),
-      h("div", { class: "field" }, h("label", {}, "Time format"), seg("clock", [["12h", "12-hour"], ["24h", "24-hour"]])),
-      h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Pop-up alerts in the app"), h("div", { class: "help" }, "Show a toast with a thumbnail when something is detected")), h("label", { class: "switch" }, toasts, h("span")))),
-    secBlock("Custom CSS", h("p", {}, "Restyle anything. Every colour, radius and spacing is a CSS variable (--accent, --bg, --panel, --radius…)."), css,
+    sGroup("Theme", "Colours and shapes. Changes apply straight away, on this browser.",
+      secBlock("Colour", h("div", { class: "field" }, h("label", {}, "Mode"), seg("mode", [["dark", "Dark"], ["light", "Light"], ["auto", "Match system"]])),
+        h("div", { class: "field" }, h("label", {}, "Accent colour"), h("div", { class: "row", style: { gap: "14px", flexWrap: "wrap" } }, h("div", { class: "swatches" }, sw), custom))),
+      secBlock("Shape & type", h("div", { class: "field" }, h("label", {}, "Corner roundness"), radius),
+        h("div", { class: "field" }, h("label", {}, "Font"), font))),
+    sGroup("Layout", null,
+      secBlock("Spacing & tiles", h("div", { class: "field" }, h("label", {}, "Density"), seg("density", [["compact", "Compact"], ["normal", "Normal"], ["comfy", "Comfortable"]])),
+        h("div", { class: "field" }, h("label", {}, "Camera tiles"), seg("tiles", [["rounded", "Rounded"], ["square", "Square"]])),
+        h("div", { class: "field" }, h("label", {}, "Camera names on tiles"), seg("names", [["show", "Show"], ["hide", "Hide"]]))),
+      secBlock("Time & alerts", h("div", { class: "field" }, h("label", {}, "Time format"), seg("clock", [["12h", "12-hour"], ["24h", "24-hour"]])),
+        h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Pop-up alerts in the app"), h("div", { class: "help" }, "Show a toast with a thumbnail when something is detected")), h("label", { class: "switch" }, toasts, h("span"))))),
+    sGroup("Advanced", null, secBlock("Custom CSS", h("p", {}, "Restyle anything. Every colour, radius and spacing is a CSS variable (--accent, --bg, --panel, --radius…)."), css,
       h("div", { class: "actions" }, h("button", { class: "pill", onclick: async () => { if (await confirmBox("Reset all appearance settings?", "Reset")) { S.ui.theme = { ...DEFAULT_THEME }; applyTheme(); saveUI(); route(); } } }, "Reset to defaults"),
-        h("button", { class: "pill primary", onclick: () => { t.css = css.value; apply(); note("Custom CSS applied"); } }, "Apply CSS"))));
+        h("button", { class: "pill primary", onclick: () => { t.css = css.value; apply(); note("Custom CSS applied"); } }, "Apply CSS")))));
 }
 
 // ============================================================================ notifications
@@ -276,36 +303,41 @@ async function NotificationsPage(body) {
       const en = h("input", { type: "checkbox", onchange: (e) => api("api/push/devices", { method: "PUT", json: { token: d.token, enabled: e.target.checked } }) }); en.checked = d.enabled;
       const draft = deep(f);
       draft.quiet ||= {};
-      return h("div", { class: "s-card", style: { marginBottom: "12px", background: "var(--panel-2)" } },
-        h("div", { class: "row", style: { marginBottom: "14px" } }, iconEl("phone"), h("div", { style: { flex: 1 } }, h("b", {}, d.name || "Phone"), h("div", { class: "muted", style: { fontSize: "13px" } }, `${d.platform || "device"} · added ${fmtAgo(d.created)}`)),
+      return h("div", { class: "s-sec s-device" },
+        h("div", { class: "s-sec-head row" }, iconEl("phone"), h("div", { style: { flex: 1 } }, h("h6", {}, d.name || "Phone"), h("p", {}, `${d.platform || "device"} · added ${fmtAgo(d.created)}`)),
           h("label", { class: "switch" }, en, h("span"))),
-        formField({ k: "cameras", l: "Cameras (none selected = all)", t: "multi", o: optCams }, draft),
-        formField({ k: "labels", l: "Objects (none selected = all)", t: "multi", o: optLabels }, draft),
+        h("div", { class: "s-card" },
+        h("div", { class: "s-sub" }, "What it gets"),
+        formField({ k: "cameras", l: "Cameras", t: "multi", o: optCams, h: "None selected = all" }, draft),
+        formField({ k: "labels", l: "Objects", t: "multi", o: optLabels, h: "None selected = all" }, draft),
         formField({ k: "zones_only", l: "Only when something enters a zone", t: "bool" }, draft),
-        h("div", { class: "grid2" }, formField({ k: "quiet.from", l: "Quiet hours from", t: "text", p: "22:00" }, draft), formField({ k: "quiet.to", l: "Quiet hours until", t: "text", p: "07:00" }, draft)),
-        formField({ k: "quiet.allow", l: "Still notify during quiet hours for", t: "multi", o: optLabels }, draft),
+        h("div", { class: "s-sub" }, "Quiet hours"),
+        formField({ k: "quiet.from", l: "From", t: "text", p: "22:00" }, draft), formField({ k: "quiet.to", l: "Until", t: "text", p: "07:00" }, draft),
+        formField({ k: "quiet.allow", l: "Still notify for", t: "multi", o: optLabels }, draft),
         h("div", { class: "actions" },
           h("button", { class: "pill sm danger", onclick: async () => { if (await confirmBox(`Remove ${d.name}? It stops getting notifications until the app signs in again.`, "Remove")) { await api("api/push/devices", { method: "DELETE", json: { token: d.token } }); load(); } } }, "Remove"),
           h("button", { class: "pill sm", onclick: () => api("api/push/test", { json: { token: d.token } }).then(() => note("Test sent")).catch(errToast) }, "Send test"),
-          h("button", { class: "pill sm primary", onclick: () => api("api/push/devices", { method: "PUT", json: { token: d.token, filters: draft } }).then(() => note("Saved")).catch(errToast) }, "Save rules")));
-    }) : [h("div", { class: "muted" }, "No phones yet. Install the Sentinel app, sign in, and it appears here.")]));
+          h("button", { class: "pill sm primary", onclick: () => api("api/push/devices", { method: "PUT", json: { token: d.token, filters: draft } }).then(() => note("Saved")).catch(errToast) }, "Save rules"))));
+    }) : [secBlock(null, h("div", { class: "muted", style: { padding: "16px 0" } }, "No phones yet. Install the Sentinel app, sign in, and it appears here."))]));
   };
-  body.append(h("div", { class: "s-sec" }, h("h6", {}, "Mobile app devices"), devBox));
+  body.append(sGroup("Phones", "Each phone signed in to the Sentinel app, and what it's sent. Cameras set their own rules too, under Settings → Cameras.", devBox));
   load();
   const draft = deep(SETTINGS.sections.push);
-  body.append(secBlock("Push delivery", h("p", {}, "Notifications go through Expo's push service to Apple / Google, so they arrive within a second or two even when the app is closed."),
-    formField({ k: "enabled", l: "Send push notifications", t: "bool" }, draft),
-    formField({ k: "cooldown", l: "Cooldown per camera & object (seconds)", t: "number", h: "Stops a person walking around from sending ten notifications" }, draft),
-    formField({ k: "public_url", l: "Public URL (optional)", t: "text", p: "https://nvr.example.com", h: "Lets the app load thumbnails when you're away from home" }, draft),
-    formField({ k: "expo_access_token", l: "Expo access token (optional)", t: "password", h: "Only if you enabled enhanced push security in your Expo project" }, draft),
-    h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: () => saveSection("push", draft) }, "Save"))));
+  body.append(sGroup("Delivery", "Notifications go through Expo's push service to Apple and Google, so they arrive within a second or two even when the app is closed.",
+    secBlock("Push service",
+      formField({ k: "enabled", l: "Send push notifications", t: "bool" }, draft),
+      formField({ k: "cooldown", l: "Cooldown per camera & object (s)", t: "number", h: "Stops a person walking around from sending ten notifications" }, draft)),
+    secBlock("Away from home",
+      formField({ k: "public_url", l: "Public URL", t: "text", p: "https://nvr.example.com", h: "Optional. Lets phones load pictures when you're away from home" }, draft),
+      formField({ k: "expo_access_token", l: "Expo access token", t: "password", h: "Optional. Only if you turned on enhanced push security in your Expo project" }, draft),
+      h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: () => saveSection("push", draft) }, "Save delivery")))));
   const bn = S.ui.browserNotify ||= { enabled: false, cameras: [], labels: [] };
   const en = h("input", { type: "checkbox", onchange: async (e) => {
     if (e.target.checked && "Notification" in window && Notification.permission !== "granted") { const p = await Notification.requestPermission(); if (p !== "granted") { e.target.checked = false; return errToast(new Error("Notifications are blocked for this site in your browser settings")); } }
     bn.enabled = e.target.checked; saveUI(); } });
   en.checked = bn.enabled;
-  body.append(secBlock("This browser", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Desktop notifications"), h("div", { class: "help" }, "While Sentinel is open in a background tab")), h("label", { class: "switch" }, en, h("span"))),
-    formField({ k: "cameras", l: "Cameras", t: "multi", o: optCams }, bn, saveUI), formField({ k: "labels", l: "Objects", t: "multi", o: optLabels }, bn, saveUI)));
+  body.append(sGroup("This browser", null, secBlock("Desktop notifications", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Desktop notifications"), h("div", { class: "help" }, "While Sentinel is open in a background tab")), h("label", { class: "switch" }, en, h("span"))),
+    formField({ k: "cameras", l: "Cameras", t: "multi", o: optCams }, bn, saveUI), formField({ k: "labels", l: "Objects", t: "multi", o: optLabels }, bn, saveUI))));
 }
 
 // ============================================================================ cameras
@@ -389,11 +421,11 @@ function CameraEditor(body, id) {
     const inp = f.querySelector("input"); const row = h("div", { class: "in-row" }); inp.replaceWith(row); row.append(inp, b); f.append(out); return f; };
   body.append(h("h1", {}, isNew ? "Add camera" : `Camera · ${d.name || title(id)}`));
 
-  // Reolink quick setup
+  // Reolink quick setup (built once, so typed values survive re-renders)
   const ip = h("input", { class: "in", placeholder: "192.168.1.50" }), ru = h("input", { class: "in", value: "admin" }), rp = h("input", { class: "in", type: "password", placeholder: "Camera password or {CAM_PASSWORD}" });
   const rptz = h("input", { type: "checkbox" }), rtalk = h("input", { type: "checkbox" });
-  body.append(secBlock("Reolink quick setup", h("p", {}, "Fill the stream URLs for a Reolink camera from its IP address. RTSP and HTTP must be on in the camera's network settings (Advanced → Server settings)."),
-    h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "IP address"), ip), h("div", { class: "field" }, h("label", {}, "Username"), ru), h("div", { class: "field" }, h("label", {}, "Password"), rp)),
+  const quick = secBlock("Reolink quick setup", h("p", {}, "Fills in the stream URLs for a Reolink camera from its IP address. RTSP and HTTP must be on in the camera's network settings (Advanced → Server settings)."),
+    h("div", { class: "field" }, h("label", {}, "IP address"), ip), h("div", { class: "field" }, h("label", {}, "Username"), ru), h("div", { class: "field" }, h("label", {}, "Password"), rp),
     h("div", { class: "field inline" }, h("div", {}, h("label", {}, "PTZ camera")), h("label", { class: "switch" }, rptz, h("span"))),
     h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Has a speaker (two-way talk)")), h("label", { class: "switch" }, rtalk, h("span"))),
     h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: () => {
@@ -404,91 +436,129 @@ function CameraEditor(body, id) {
       d.snapshot_url = `http://${a}/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=sentinel&user=${ru.value}&password=${rp.value}`;
       if (rptz.checked) d.ptz = { type: "reolink", host: a, port: 80, channel: 0 };
       if (rtalk.checked) { d.talk = "reolink"; d.reolink = { ...(d.reolink || {}), direct: a }; }
-      rerender(); note("Stream URLs filled in", "Press Test on each, then Save");
-    } }, "Fill in"))));
-  const form = h("div");
-  body.append(form);
+      rerender(); tabs.set("video"); note("Stream URLs filled in", "Press Test on each, then Save");
+    } }, "Fill in")));
+  const TABS = [["general", "General", "info"], ["video", "Video & recording", "film"], ["detection", "Detection", "eye"], ["notify", "Notifications", "bell"], ["controls", "Controls & talk", "joystick"]];
+  const form = h("div", { class: "s-panes" });
+  const show = (t) => [...form.children].forEach((el) => { el.hidden = el.dataset.pane !== t; });
+  const tabs = sTabs("camera", TABS, show);
+  body.append(tabs.bar, form);
+  const pane = (id, ...groups) => h("div", { "data-pane": id }, ...groups);
+  Object.assign(d, { enabled: d.enabled ?? true, faces: d.faces ?? true, plates: d.plates ?? true, stream_type: d.stream_type || "auto" });
+  d.record = { enabled: true, ...d.record }; d.detect = { enabled: true, ...d.detect };
+  d.reolink = { enabled: true, protocol: "auto", ...d.reolink };
+  d.notify = { enabled: true, snapshot: true, people: "any", priority: "high", ...d.notify };
+  d.notify.loitering ??= true; d.notify.package_removed ??= true;
+  const talkCheck = () => {
+    const out = h("span", { class: "muted", style: { fontSize: "13.5px" } });
+    const b = h("button", { class: "pill sm", type: "button", onclick: async () => {
+      b.disabled = true; out.textContent = "Asking the camera…"; out.style.color = "";
+      try {
+        const r = await api(`api/cameras/${id}/talk/check`);
+        out.style.color = r.supported ? "var(--good)" : "var(--warn)"; out.textContent = r.detail;
+        if (r.supported && d.talk === "off") { d.talk = r.mode === "reolink" ? "reolink" : "rtsp"; rerender(); note("Two-way talk turned on", "Save to keep it"); }
+      } catch (e) { out.textContent = e.message; }
+      b.disabled = false; } }, "Check");
+    return h("div", { class: "field" }, h("label", {}, "Check this camera"), h("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } }, b, out),
+      h("div", { class: "help" }, "Asks the camera which talk method it supports"));
+  };
   const rerender = () => {
-    fill(form, 
-      secBlock("General", h("div", { class: "grid2" }, formField({ k: "name", l: "Name", t: "text", p: "Front Door" }, d),
-        isNew ? formField({ k: "id", l: "ID (used in URLs and Home Assistant)", t: "text", p: "front_door" }, d) : null,
-        formField({ k: "group", l: "Group / room", t: "text", p: "Outside" }, d)),
-        formField({ k: "enabled", l: "Enabled", t: "bool" }, Object.assign(d, { enabled: d.enabled ?? true }))),
-      secBlock("Streams", h("p", {}, "The main stream is recorded as-is. The sub stream is decoded for detection, so keep it small (640×360)."),
-        urlField("record_url", "Main stream (recorded)", null, "rtsp://user:pass@ip:554/Preview_01_main"),
-        urlField("detect_url", "Sub stream (detection)", null, "rtsp://user:pass@ip:554/Preview_01_sub"),
-        urlField("live_url", "Live view stream (optional)", "Defaults to the main stream"),
-        urlField("snapshot_url", "Hi-res snapshot URL (optional)", "Used for faces and licence plates")),
-      secBlock("Two-way talk", h("p", {}, "Reolink cameras: choose Reolink protocol and fill in Camera IP for direct connection under Reolink controls (WiFi cameras on your own network). Reolink NVRs don't pass talk through to cameras on their PoE ports. Other brands: RTSP backchannel. Check yours:"),
-        isNew ? null : (() => {
-          const out = h("span", { class: "muted", style: { fontSize: "13.5px" } });
-          const b = h("button", { class: "pill sm", type: "button", onclick: async () => {
-            b.disabled = true; out.textContent = "Asking the camera…"; out.style.color = "";
-            try {
-              const r = await api(`api/cameras/${id}/talk/check`);
-              out.style.color = r.supported ? "var(--good)" : "var(--warn)"; out.textContent = r.detail;
-              if (r.supported && d.talk === "off") { d.talk = r.mode === "reolink" ? "reolink" : "rtsp"; rerender(); note("Two-way talk turned on", "Save to keep it"); }
-            } catch (e) { out.textContent = e.message; }
-            b.disabled = false; } }, "Check");
-          return h("div", { class: "field" }, h("label", {}, "Check this camera"), h("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } }, b, out),
-            h("div", { class: "help" }, "Asks the camera which talk method it supports"));
-        })(),
-        formField({ k: "talk", l: "Talk method", t: "select", o: [["off", "Off"], ["reolink", "Reolink protocol (port 9000, like the Reolink app)"], ["rtsp", "RTSP / ONVIF backchannel (doorbells, Dahua, Amcrest, Hikvision)"], ["exec", "Custom command (e.g. neolink)"]] }, d, () => rerender()),
-        d.talk === "rtsp" && formField({ k: "talk_url", l: "Talk stream (optional)", t: "text", h: "Defaults to the main stream URL" }, d),
-        d.talk === "exec" && formField({ k: "talk_exec", l: "Command (go2rtc exec source, receives audio on stdin)", t: "text", p: "neolink talk Camera --config=/etc/neolink.toml --microphone" }, d)),
-      secBlock("PTZ", formField({ k: "ptz.type", l: "Control", t: "select", o: [["none", "None"], ["reolink", "Reolink HTTP API"], ["onvif", "ONVIF (most brands)"]] }, d, () => rerender()),
-        d.ptz?.type && d.ptz.type !== "none" && h("div", { class: "grid2" },
-          formField({ k: "ptz.host", l: "Host", t: "text", h: "Defaults to the stream's host" }, d), formField({ k: "ptz.port", l: "Port", t: "number", p: d.ptz.type === "onvif" ? "8000" : "80" }, d),
-          formField({ k: "ptz.username", l: "Username", t: "text", h: "Defaults to the stream's" }, d), formField({ k: "ptz.password", l: "Password", t: "password" }, d),
-          d.ptz.type === "reolink" && formField({ k: "ptz.channel", l: "Channel", t: "number", p: "0" }, d),
-          formField({ k: "ptz.step", l: "Tap step size", t: "number", step: "0.1", p: "1", h: "Multiplies how far one tap moves. 0.5 = half, 2 = double." }, d))),
-      secBlock("Reolink controls", h("p", {}, "Siren, floodlight, IR, status light, day/night, presets and the camera's own switches are found automatically for Reolink cameras and NVR channels. Only change these if the camera's web page isn't on port 80, or Sentinel reaches it through an NVR."),
-        h("div", { class: "grid2" },
-          formField({ k: "reolink.host", l: "Camera / NVR address", t: "text", h: "Defaults to the stream's host" }, d),
-          formField({ k: "reolink.port", l: "HTTP(S) port", t: "number", p: "80" }, d),
-          formField({ k: "reolink.channel", l: "Channel", t: "number", p: "0", h: "NVR channel, counting from 0" }, d),
-          formField({ k: "reolink.https", l: "Use HTTPS", t: "bool" }, d),
-          formField({ k: "reolink.direct", l: "Camera IP for direct connection", t: "text", p: "192.168.1.50",
-            h: "For a camera with its own IP on your network (e.g. WiFi) that's also on the NVR. Lights, siren and talk go straight to it, like camera.ui. Leave empty for cameras on the NVR's PoE ports." }, d),
-          formField({ k: "reolink.direct_username", l: "Camera username for direct connection", t: "text", p: "same as above",
-            h: "The camera's own login (set in the Reolink app for that camera). Often different from the NVR's." }, d),
-          formField({ k: "reolink.direct_password", l: "Camera password for direct connection", t: "password", p: "same as above",
-            h: "Tip: put it in sentinel.env (e.g. GARAGE_CAM_PASSWORD=…) and enter {GARAGE_CAM_PASSWORD} here." }, d),
-          formField({ k: "reolink.bc_port", l: "Reolink protocol port", t: "number", p: "9000" }, d),
-          formField({ k: "reolink.protocol", l: "Send lights and siren with", t: "select", o: [["auto", "Reolink protocol, HTTP as fallback (recommended)"], ["baichuan", "Reolink protocol only"], ["http", "HTTP API only"]] }, Object.assign(d, { reolink: { protocol: "auto", ...d.reolink } }))),
-        formField({ k: "reolink.enabled", l: "Show Reolink controls", t: "bool" }, Object.assign(d, { reolink: { enabled: true, ...d.reolink } })),
-        formField({ k: "stream_type", l: "Stream type", t: "select", o: [["auto", "Automatic (recommended)"], ["flv", "HTTP-FLV (H.264 cameras up to 5MP)"], ["rtsp", "RTSP only"]],
-          h: "Reolink's HTTP-FLV stream drops less often than its RTSP. Automatic uses it for the detection stream, and for the main stream when the camera is H.264 at 5MP or less; RTSP stays as the fallback. Needs HTTP turned on in the camera or NVR." }, Object.assign(d, { stream_type: d.stream_type || "auto" }))),
-      id !== "new" && cam(id)?.reolink ? secBlock("Doorbell chime", h("p", {}, "Reolink chimes paired with this doorbell. Changes apply straight away."), chimePanel(id)) : null,
-      secBlock("Phone notifications", h("p", {}, "What this camera sends to your phones. Each phone can narrow it further under Settings → Notifications. Pictures need the phone to reach Sentinel (on your Wi-Fi, or set a Public URL)."),
-        formField({ k: "notify.enabled", l: "Send notifications", t: "bool" }, Object.assign(d, { notify: { enabled: true, snapshot: true, people: "any", priority: "high", ...d.notify } })),
-        formField({ k: "notify.labels", l: "Only for", t: "multi", h: "Nothing selected = everything this camera detects", o: () => (d.objects?.track || SETTINGS.objects_available || ["person", "car", "dog", "cat", "package"]).map((l) => [l, title(l)]) }, d),
-        formField({ k: "notify.zones", l: "Only in these zones", t: "multi", h: "Nothing selected = anywhere in the picture", o: () => (cam(id)?.zones || []).map((z) => [z.name, title(z.name)]), empty: "No zones drawn yet. Draw them from the camera page (⋯ → Edit zones)." }, d),
-        formField({ k: "notify.people", l: "People", t: "select", o: [["any", "Anyone"], ["unknown", "Only people it doesn't recognise"], ["known", "Only people it recognises"]], h: "Uses face recognition" }, d),
-        formField({ k: "notify.priority", l: "Priority", t: "select", o: [["urgent", "Urgent (breaks through Do Not Disturb on iPhone, loudest on Android)"], ["high", "Normal, with sound"], ["normal", "Quiet (no sound)"]] }, d),
-        formField({ k: "notify.snapshot", l: "Include a picture", t: "bool", h: "The full snapshot of the moment, shown in the notification" }, d),
-        formField({ k: "notify.describe", l: "Say what happened (AI)", t: "bool", h: "Waits up to 8 seconds for the AI description, e.g. “A courier leaves a box at the door”. Needs AI turned on." }, d),
-        formField({ k: "notify.cooldown", l: "Wait between notifications (s)", t: "number", p: String(SETTINGS.sections.push?.cooldown ?? 30), h: "Same camera and object" }, d),
-        h("div", { class: "field" }, h("label", {}, "Quiet hours"), h("div", { class: "row", style: { gap: "8px" } },
-          h("input", { class: "in", type: "time", value: d.notify?.quiet?.from || "", oninput: (e) => { d.notify.quiet = { ...(d.notify.quiet || {}), from: e.target.value }; } }),
-          h("span", { class: "muted" }, "to"),
-          h("input", { class: "in", type: "time", value: d.notify?.quiet?.to || "", oninput: (e) => { d.notify.quiet = { ...(d.notify.quiet || {}), to: e.target.value }; } })),
-          h("div", { class: "help" }, "No notifications from this camera between these times. Leave empty for none.")),
-        formField({ k: "notify.loitering", l: "Loitering alerts", t: "bool" }, Object.assign(d.notify, { loitering: d.notify.loitering ?? true })),
-        formField({ k: "notify.package_removed", l: "Package picked up alerts", t: "bool" }, Object.assign(d.notify, { package_removed: d.notify.package_removed ?? true }))),
-      secBlock("Recording", formField({ k: "record.enabled", l: "Record 24/7", t: "bool" }, Object.assign(d, { record: { enabled: true, ...d.record } })),
-        formField({ k: "record.audio", l: "Record audio", t: "bool" }, d),
-        formField({ k: "record.retain_days", l: "Keep footage for (days)", t: "number", h: "Leave empty to use the global setting" }, d)),
-      secBlock("Detection", formField({ k: "detect.enabled", l: "Object detection", t: "bool" }, Object.assign(d, { detect: { enabled: true, ...d.detect } })),
-        h("div", { class: "grid2" }, formField({ k: "detect.fps", l: "Detect FPS", t: "number", p: "5" }, d), formField({ k: "detect.width", l: "Width", t: "number", p: "640" }, d), formField({ k: "detect.height", l: "Height", t: "number", p: "360" }, d)),
-        formField({ k: "objects.track", l: "Objects to detect", t: "multi", o: () => (SETTINGS.objects_available.length ? SETTINGS.objects_available : ["person", "car", "truck", "dog", "cat", "package"]).map((l) => [l, title(l)]) }, d),
-        formField({ k: "required_zones", l: "Required zones", t: "list", p: "driveway, porch", h: "Only create events once an object enters one of these. Draw zones from the camera view." }, d),
-        h("div", { class: "grid2" }, formField({ k: "motion.threshold", l: "Motion sensitivity", t: "number", step: "0.001", p: "0.003", h: "Fraction of pixels that must change (lower = more sensitive)" }, d),
-          formField({ k: "objects.min_area", l: "Minimum object size", t: "number", step: "0.0001", p: "0.0005" }, d)),
-        formField({ k: "faces", l: "Face recognition on this camera", t: "bool" }, Object.assign(d, { faces: d.faces ?? true })),
-        formField({ k: "plates", l: "Licence plates on this camera", t: "bool" }, Object.assign(d, { plates: d.plates ?? true }))),
-      secBlock("Advanced", formField({ k: "input_args", l: "FFmpeg input args", t: "list", p: "-rtsp_transport, tcp" }, d),
-        formField({ k: "hwaccel_args", l: "Hardware decode args (overrides global)", t: "list" }, d)));
+    const ptzOn = d.ptz?.type && d.ptz.type !== "none";
+    fill(form,
+      pane("general",
+        sGroup("Camera", "What it's called and where it shows up.",
+          secBlock("Identity", formField({ k: "name", l: "Name", t: "text", p: "Front Door" }, d),
+            isNew ? formField({ k: "id", l: "ID", t: "text", p: "front_door", h: "Used in URLs and Home Assistant. Can't be changed later." }, d) : null,
+            formField({ k: "group", l: "Group / room", t: "text", p: "Outside", h: "Cameras are grouped by this on the Cameras page" }, d)),
+          secBlock("Status", formField({ k: "enabled", l: "Enabled", t: "bool", h: "Turned off, the camera isn't recorded, watched or shown" }, d))),
+        sGroup("Setup", "For a new Reolink camera, start here.", quick)),
+      pane("video",
+        sGroup("Streams", "The main stream is recorded as it is. The sub stream is decoded for detection, so keep it small (640×360).",
+          secBlock("Camera streams",
+            urlField("record_url", "Main stream", "Recorded", "rtsp://user:pass@ip:554/Preview_01_main"),
+            urlField("detect_url", "Sub stream", "Used for detection", "rtsp://user:pass@ip:554/Preview_01_sub")),
+          secBlock("Optional streams",
+            urlField("live_url", "Live view stream", "Defaults to the main stream"),
+            urlField("snapshot_url", "Hi-res snapshot URL", "Used for faces and licence plates")),
+          secBlock("Connection",
+            formField({ k: "stream_type", l: "Stream type", t: "select", o: [["auto", "Automatic (recommended)"], ["flv", "HTTP-FLV (H.264 cameras up to 5MP)"], ["rtsp", "RTSP only"]],
+              h: "Reolink's HTTP-FLV drops less often than its RTSP. Automatic uses it for the detection stream, and for the main stream when the camera is H.264 at 5MP or less." }, d),
+            formField({ k: "input_args", l: "FFmpeg input args", t: "list", p: "-rtsp_transport, tcp" }, d),
+            formField({ k: "hwaccel_args", l: "Hardware decode args", t: "list", h: "Overrides the global setting" }, d))),
+        sGroup("Recording", null,
+          secBlock("Recording",
+            formField({ k: "record.enabled", l: "Record 24/7", t: "bool" }, d),
+            formField({ k: "record.audio", l: "Record audio", t: "bool" }, d),
+            formField({ k: "record.retain_days", l: "Keep footage for (days)", t: "number", h: "Leave empty to use the global setting" }, d)))),
+      pane("detection",
+        sGroup("Objects", "What Sentinel looks for on this camera.",
+          secBlock("Detection",
+            formField({ k: "detect.enabled", l: "Object detection", t: "bool" }, d),
+            formField({ k: "objects.track", l: "Objects to detect", t: "multi", o: () => (SETTINGS.objects_available.length ? SETTINGS.objects_available : ["person", "car", "truck", "dog", "cat", "package"]).map((l) => [l, title(l)]) }, d),
+            formField({ k: "objects.min_area", l: "Minimum object size", t: "number", step: "0.0001", p: "0.0005", h: "Fraction of the picture. Ignores tiny far-away detections" }, d)),
+          secBlock("Zones", h("p", {}, "Draw zones from the camera page (⋯ → Edit zones)."),
+            formField({ k: "required_zones", l: "Required zones", t: "list", p: "driveway, porch", h: "Only create events once an object enters one of these" }, d),
+            !isNew && h("div", { class: "actions" }, h("button", { class: "pill sm", icon: "zone", onclick: () => openZoneEditor(id) }, "Edit zones"))),
+          secBlock("Recognition",
+            formField({ k: "faces", l: "Face recognition", t: "bool" }, d),
+            formField({ k: "plates", l: "Licence plates", t: "bool" }, d))),
+        sGroup("Performance", "How hard detection works on this camera.",
+          secBlock("Motion", formField({ k: "motion.threshold", l: "Motion sensitivity", t: "number", step: "0.001", p: "0.003", h: "Fraction of pixels that must change. Lower is more sensitive" }, d)),
+          secBlock("Detection stream",
+            formField({ k: "detect.fps", l: "Frames per second", t: "number", p: "5" }, d),
+            formField({ k: "detect.width", l: "Width", t: "number", p: "640" }, d),
+            formField({ k: "detect.height", l: "Height", t: "number", p: "360" }, d)))),
+      pane("notify",
+        sGroup("Phone notifications", "What this camera sends to your phones. Each phone can narrow it further under Settings → Notifications.",
+          secBlock("Delivery",
+            formField({ k: "notify.enabled", l: "Send notifications", t: "bool" }, d),
+            formField({ k: "notify.priority", l: "Priority", t: "select", o: [["urgent", "Urgent (breaks through Do Not Disturb on iPhone, loudest on Android)"], ["high", "Normal, with sound"], ["normal", "Quiet (no sound)"]] }, d),
+            formField({ k: "notify.cooldown", l: "Wait between notifications (s)", t: "number", p: String(SETTINGS.sections.push?.cooldown ?? 30), h: "For the same camera and object" }, d)),
+          secBlock("Content", h("p", {}, "Pictures need the phone to reach Sentinel: on your Wi-Fi, or with a Public URL set."),
+            formField({ k: "notify.snapshot", l: "Include a picture", t: "bool", h: "The full snapshot of the moment" }, d),
+            formField({ k: "notify.describe", l: "Say what happened (AI)", t: "bool", h: "Waits up to 8 seconds for the AI description. Needs AI turned on." }, d)),
+          secBlock("Filters",
+            formField({ k: "notify.labels", l: "Only for", t: "multi", h: "Nothing selected = everything this camera detects", o: () => (d.objects?.track || SETTINGS.objects_available || ["person", "car", "dog", "cat", "package"]).map((l) => [l, title(l)]) }, d),
+            formField({ k: "notify.zones", l: "Only in these zones", t: "multi", h: "Nothing selected = anywhere in the picture", o: () => (cam(id)?.zones || []).map((z) => [z.name, title(z.name)]), empty: "No zones drawn yet. Draw them from the camera page (⋯ → Edit zones)." }, d),
+            formField({ k: "notify.people", l: "People", t: "select", o: [["any", "Anyone"], ["unknown", "Only people it doesn't recognise"], ["known", "Only people it recognises"]], h: "Uses face recognition" }, d)),
+          secBlock("Schedule",
+            h("div", { class: "field" }, h("label", {}, "Quiet hours"), h("div", { class: "row", style: { gap: "8px" } },
+              h("input", { class: "in", type: "time", value: d.notify?.quiet?.from || "", oninput: (e) => { d.notify.quiet = { ...(d.notify.quiet || {}), from: e.target.value }; } }),
+              h("span", { class: "muted" }, "to"),
+              h("input", { class: "in", type: "time", value: d.notify?.quiet?.to || "", oninput: (e) => { d.notify.quiet = { ...(d.notify.quiet || {}), to: e.target.value }; } })),
+              h("div", { class: "help" }, "Nothing from this camera between these times. Leave empty for none."))),
+          secBlock("Extra alerts",
+            formField({ k: "notify.loitering", l: "Loitering", t: "bool", h: "Someone stays in view a long time" }, d),
+            formField({ k: "notify.package_removed", l: "Package picked up", t: "bool" }, d)))),
+      pane("controls",
+        sGroup("Reolink", "Siren, floodlight, IR, status light, presets and the camera's own switches are found automatically for Reolink cameras and NVR channels. Only change these if the camera isn't on port 80, or Sentinel reaches it through an NVR.",
+          secBlock("Connection",
+            formField({ k: "reolink.enabled", l: "Show Reolink controls", t: "bool" }, d),
+            formField({ k: "reolink.host", l: "Camera / NVR address", t: "text", h: "Defaults to the stream's host" }, d),
+            formField({ k: "reolink.port", l: "HTTP(S) port", t: "number", p: "80" }, d),
+            formField({ k: "reolink.https", l: "Use HTTPS", t: "bool" }, d),
+            formField({ k: "reolink.channel", l: "Channel", t: "number", p: "0", h: "NVR channel, counting from 0" }, d),
+            formField({ k: "reolink.protocol", l: "Send lights and siren with", t: "select", o: [["auto", "Reolink protocol, HTTP as fallback (recommended)"], ["baichuan", "Reolink protocol only"], ["http", "HTTP API only"]] }, d)),
+          secBlock("Direct connection", h("p", {}, "For a camera with its own IP on your network (e.g. Wi-Fi) that's also on the NVR. Lights, siren and talk go straight to it. Leave empty for cameras on the NVR's PoE ports."),
+            formField({ k: "reolink.direct", l: "Camera IP", t: "text", p: "192.168.1.50" }, d),
+            formField({ k: "reolink.direct_username", l: "Username", t: "text", p: "same as above", h: "The camera's own login. Often different from the NVR's." }, d),
+            formField({ k: "reolink.direct_password", l: "Password", t: "password", p: "same as above", h: "Tip: put it in sentinel.env (e.g. GARAGE_CAM_PASSWORD=…) and enter {GARAGE_CAM_PASSWORD} here." }, d),
+            formField({ k: "reolink.bc_port", l: "Reolink protocol port", t: "number", p: "9000" }, d))),
+        sGroup("Two-way talk", "Reolink cameras: choose Reolink protocol and fill in the direct connection above. Reolink NVRs don't pass talk to cameras on their PoE ports. Other brands use the RTSP backchannel.",
+          secBlock("Talk",
+            isNew ? null : talkCheck(),
+            formField({ k: "talk", l: "Talk method", t: "select", o: [["off", "Off"], ["reolink", "Reolink protocol (port 9000, like the Reolink app)"], ["rtsp", "RTSP / ONVIF backchannel (doorbells, Dahua, Amcrest, Hikvision)"], ["exec", "Custom command (e.g. neolink)"]] }, d, () => rerender()),
+            d.talk === "rtsp" && formField({ k: "talk_url", l: "Talk stream", t: "text", h: "Optional. Defaults to the main stream URL" }, d),
+            d.talk === "exec" && formField({ k: "talk_exec", l: "Command", t: "text", p: "neolink talk Camera --config=/etc/neolink.toml --microphone", h: "A go2rtc exec source. Receives audio on stdin" }, d))),
+        sGroup("Pan / tilt / zoom", null,
+          secBlock("Control", formField({ k: "ptz.type", l: "Control", t: "select", o: [["none", "None"], ["reolink", "Reolink HTTP API"], ["onvif", "ONVIF (most brands)"]] }, d, () => rerender()),
+            ptzOn && formField({ k: "ptz.step", l: "Tap step size", t: "number", step: "0.1", p: "1", h: "How far one tap moves. 0.5 = half, 2 = double." }, d)),
+          ptzOn && secBlock("PTZ connection",
+            formField({ k: "ptz.host", l: "Host", t: "text", h: "Defaults to the stream's host" }, d), formField({ k: "ptz.port", l: "Port", t: "number", p: d.ptz.type === "onvif" ? "8000" : "80" }, d),
+            formField({ k: "ptz.username", l: "Username", t: "text", h: "Defaults to the stream's" }, d), formField({ k: "ptz.password", l: "Password", t: "password" }, d),
+            d.ptz.type === "reolink" && formField({ k: "ptz.channel", l: "Channel", t: "number", p: "0" }, d))),
+        id !== "new" && cam(id)?.reolink ? sGroup("Doorbell", null, secBlock("Chime", h("p", {}, "Reolink chimes paired with this doorbell. Changes apply straight away."), chimePanel(id))) : null));
+    show(tabs.get());
   };
   rerender();
   body.append(h("div", { class: "actions", style: { padding: "0 12px" } },
@@ -636,62 +706,79 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g
 // ============================================================================ system sections
 function DetectionPage(body) {
   sectionPage(body, "Detection", "detector", [
-    { title: "Model", desc: "Any Ultralytics YOLOv8 / YOLO11 ONNX export. A model trained with a 'package' class enables package detection.", fields: [
-      { k: "model", l: "Model file", t: "text" },
-      { k: "providers", l: "Execution providers (in order)", t: "list", h: `Available here: ${SETTINGS.providers.join(", ")}` },
-      { k: "threads", l: "CPU threads (0 = auto)", t: "number" }] },
-    { title: "Thresholds", cols: true, fields: [
-      { k: "min_score", l: "Minimum detection score", t: "number", step: "0.01" },
-      { k: "threshold", l: "Score to create an event", t: "number", step: "0.01", h: "Median score over the object's first detections" },
-      { k: "nms", l: "Overlap (NMS) threshold", t: "number", step: "0.01" }] },
+    { group: "Object detector", desc: "Any Ultralytics YOLOv8 / YOLO11 ONNX export. A model trained with a “package” class also does package detection.", subs: [
+      { title: "Model", fields: [
+        { k: "model", l: "Model file", t: "text" }] },
+      { title: "Hardware", fields: [
+        { k: "providers", l: "Execution providers", t: "list", h: `In order of preference. Available here: ${SETTINGS.providers.join(", ")}` },
+        { k: "threads", l: "CPU threads", t: "number", h: "0 = automatic" }] },
+      { title: "Scores", fields: [
+        { k: "min_score", l: "Minimum detection score", t: "number", step: "0.01" },
+        { k: "threshold", l: "Score to create an event", t: "number", step: "0.01", h: "Median score over the object's first detections" },
+        { k: "nms", l: "Overlap (NMS) threshold", t: "number", step: "0.01" }] }] },
   ], { extra: (b) => {
     const tr = deep(SETTINGS.sections.tracking);
     const pk = deep(SETTINGS.sections.packages);
-    b.append(secBlock("Package detection",
-      h("p", {}, "The standard model has no package class, so a second open-vocabulary model (YOLO-World) looks for the words below on cameras that track “package”. It runs on a timer because packages don't move. A custom model with a package class replaces it automatically."),
-      formField({ k: "enabled", l: "Detect packages", t: "bool" }, pk),
-      h("div", { class: "grid2" },
+    b.append(sGroup("Tracking", "How an object is followed from frame to frame, and when its event ends.",
+      secBlock("Confirming", formField({ k: "min_hits", l: "Detections needed to confirm", t: "number" }, tr)),
+      secBlock("Ending events",
+        formField({ k: "lost_after", l: "Lost after (s)", t: "number" }, tr),
+        formField({ k: "stationary_after", l: "Stationary after (s)", t: "number", h: "Ends the event for parked cars and delivered packages" }, tr),
+        formField({ k: "stationary_lost_after", l: "Stationary lost after (s)", t: "number" }, tr),
+        formField({ k: "max_event_seconds", l: "Longest event (s)", t: "number" }, tr),
+        h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("tracking", tr) }, "Save tracking")))));
+    b.append(sGroup("Packages", "The standard model has no package class, so a second open-vocabulary model (YOLO-World) looks for the words below on cameras that track “package”. It runs on a timer because packages don't move. A custom model with a package class replaces it automatically.",
+      secBlock("Package detection",
+        formField({ k: "enabled", l: "Detect packages", t: "bool" }, pk),
+        formField({ k: "prompts", l: "What to look for", t: "list", h: "Changing these needs the model rebuilt: FORCE_PACKAGES=1 /opt/sentinel/tools/get_models.sh" }, pk),
+        formField({ k: "model", l: "Model file", t: "text" }, pk)),
+      secBlock("Timing",
         formField({ k: "interval", l: "Check every (s)", t: "number", h: "When nothing is moving" }, pk),
         formField({ k: "motion_interval", l: "Check every (s) during motion", t: "number", h: "Catches a delivery as it happens" }, pk),
+        formField({ k: "gone_after", l: "Picked up after unseen for (s)", t: "number" }, pk)),
+      secBlock("Scores & events",
         formField({ k: "min_score", l: "Minimum score", t: "number", step: "0.01" }, pk),
         formField({ k: "threshold", l: "Score to create an event", t: "number", step: "0.01", h: "Open-vocabulary scores run lower than YOLO's: 0.2–0.35" }, pk),
-        formField({ k: "gone_after", l: "Picked up after unseen for (s)", t: "number" }, pk)),
-      formField({ k: "notify_removed", l: "“Package picked up” events and notifications", t: "bool" }, pk),
-      formField({ k: "prompts", l: "What to look for", t: "list", h: "Changing these needs the model rebuilt: FORCE_PACKAGES=1 /opt/sentinel/tools/get_models.sh" }, pk),
-      formField({ k: "model", l: "Model file", t: "text" }, pk),
-      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("packages", pk) }, "Save package detection"))));
-    b.append(secBlock("Tracking", h("div", { class: "grid2" },
-      formField({ k: "stationary_after", l: "Stationary after (s)", t: "number", h: "Ends the event for parked cars & delivered packages" }, tr),
-      formField({ k: "lost_after", l: "Lost after (s)", t: "number" }, tr), formField({ k: "stationary_lost_after", l: "Stationary lost after (s)", t: "number" }, tr),
-      formField({ k: "max_event_seconds", l: "Max event length (s)", t: "number" }, tr), formField({ k: "min_hits", l: "Detections needed to confirm", t: "number" }, tr)),
-      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("tracking", tr) }, "Save tracking"))));
+        formField({ k: "notify_removed", l: "“Package picked up” events", t: "bool", h: "Also sends a notification" }, pk),
+        h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("packages", pk) }, "Save package detection")))));
   } });
 }
 function RecordingPage(body) {
   sectionPage(body, "Recording & storage", "storage", [
-    { title: "Retention", cols: true, fields: [
-      { k: "path", l: "Storage folder", t: "text" }, { k: "retain_days", l: "Keep 24/7 footage (days)", t: "number" },
-      { k: "event_retain_days", l: "Keep events (days)", t: "number", h: "Favourites are kept forever" }, { k: "min_free_gb", l: "Always keep free (GB)", t: "number", h: "Oldest footage is deleted early to stay above this" }] },
-    { title: "Segments & clips", cols: true, fields: [
-      { k: "segment_seconds", l: "Segment length (s)", t: "number" }, { k: "pre_capture", l: "Clip pre-roll (s)", t: "number" }, { k: "post_capture", l: "Clip post-roll (s)", t: "number" }] },
+    { group: "Storage", desc: "Where footage goes and how long it's kept. Each camera can override how long its footage is kept.", subs: [
+      { title: "Disk", fields: [
+        { k: "path", l: "Storage folder", t: "text" },
+        { k: "min_free_gb", l: "Always keep free (GB)", t: "number", h: "Oldest footage is deleted early to stay above this" }] },
+      { title: "Retention", fields: [
+        { k: "retain_days", l: "Keep 24/7 footage (days)", t: "number" },
+        { k: "event_retain_days", l: "Keep events (days)", t: "number", h: "Favourites are kept forever" }] }] },
+    { group: "Clips", desc: "How recordings are cut, and how much is kept around each event.", subs: [
+      { title: "Segments", fields: [{ k: "segment_seconds", l: "Segment length (s)", t: "number" }] },
+      { title: "Event clips", fields: [
+        { k: "pre_capture", l: "Before the event (s)", t: "number" }, { k: "post_capture", l: "After the event (s)", t: "number" }] }] },
   ], { extra: (b) => {
     const ff = deep(SETTINGS.sections.ffmpeg);
-    b.append(secBlock("Hardware decoding", h("p", {}, "Intel iGPU passed into the LXC: -hwaccel, vaapi, -hwaccel_device, /dev/dri/renderD128"),
-      formField({ k: "hwaccel_args", l: "FFmpeg hwaccel args", t: "list" }, ff), formField({ k: "rtsp_transport", l: "RTSP transport", t: "select", o: [["tcp", "TCP (reliable)"], ["udp", "UDP"]] }, ff),
-      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("ffmpeg", ff) }, "Save decoding"))));
+    b.append(sGroup("Decoding", "How video is read from the cameras.",
+      secBlock("Hardware decoding", h("p", {}, "For an Intel iGPU passed into the LXC: -hwaccel, vaapi, -hwaccel_device, /dev/dri/renderD128"),
+        formField({ k: "hwaccel_args", l: "FFmpeg hwaccel args", t: "list" }, ff)),
+      secBlock("Network", formField({ k: "rtsp_transport", l: "RTSP transport", t: "select", o: [["tcp", "TCP (reliable)"], ["udp", "UDP"]] }, ff),
+        h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => saveSection("ffmpeg", ff) }, "Save decoding")))));
   } });
 }
 function LivePage(body) {
   sectionPage(body, "Live view & talk", "go2rtc", [
-    { title: "go2rtc", desc: "Bundled live server: low-latency WebRTC/MSE live view, H.265 support and two-way audio.", fields: [
-      { k: "enabled", l: "Use go2rtc", t: "bool" },
-      { k: "restream", l: "Restream to recorder & detector", t: "bool", h: "One connection per camera stream — Reolink cameras handle this much better" },
-      { k: "path", l: "Binary path", t: "text", p: "/opt/sentinel/bin/go2rtc" }] },
-    { title: "Ports & network", cols: true, fields: [
-      { k: "api_port", l: "API port (local only)", t: "number" }, { k: "rtsp_port", l: "RTSP restream port (local only)", t: "number" },
-      { k: "webrtc_port", l: "WebRTC port (TCP+UDP)", t: "number", h: "Open this on the LXC for talk and WebRTC" },
-      { k: "candidates", l: "WebRTC candidates", t: "list", p: "192.168.1.20:8555, stun:8555", h: "Add the LXC's LAN IP; add your public IP/hostname for talk away from home" }] },
-  ], { note: "Talking needs HTTPS in browsers (microphone permission)." });
+    { group: "Live server", desc: "The bundled go2rtc server: low-latency WebRTC/MSE live view, H.265 support and two-way audio.", subs: [
+      { title: "go2rtc", fields: [
+        { k: "enabled", l: "Use go2rtc", t: "bool" },
+        { k: "restream", l: "Restream to recorder & detector", t: "bool", h: "One connection per camera stream. Reolink cameras handle this much better" },
+        { k: "path", l: "Program path", t: "text", p: "/opt/sentinel/bin/go2rtc" }] }] },
+    { group: "Network", desc: "Talking needs HTTPS in browsers, for microphone permission.", subs: [
+      { title: "Local ports", fields: [
+        { k: "api_port", l: "API port", t: "number", h: "Only reachable from this server" }, { k: "rtsp_port", l: "RTSP restream port", t: "number", h: "Only reachable from this server" }] },
+      { title: "WebRTC", fields: [
+        { k: "webrtc_port", l: "WebRTC port (TCP+UDP)", t: "number", h: "Open this on the LXC for talk and WebRTC" },
+        { k: "candidates", l: "WebRTC candidates", t: "list", p: "192.168.1.20:8555, stun:8555", h: "Add the LXC's LAN IP; add your public IP or hostname for talk away from home" }] }] },
+  ]);
 }
 function AIPage(body) {
   const draft = deep(SETTINGS.sections.ai);
@@ -714,45 +801,50 @@ function AIPage(body) {
     draw();
     return secBlock(heading, h("p", {}, desc), box);
   };
-  body.append(secBlock(null, formField({ k: "enabled", l: "Enable AI features", t: "bool", h: "Descriptions are generated when an event ends; searches work on everything described." }, draft)),
-    taskBlock("describe", "Describe events (vision)", "Writes a sentence about each event's snapshot: clothing, colours, vehicles, what's happening."),
-    secBlock(null, formField({ k: "describe.labels", l: "Describe these objects", t: "multi", o: optLabels }, draft),
-      formField({ k: "describe.prompt", l: "Custom prompt (optional)", t: "textarea", p: "Placeholders: {camera} {label} {who}" }, draft)),
-    taskBlock("embed", "Semantic search (embeddings)", "Turns descriptions into vectors so “someone in a red hoodie” finds “a man wearing a red sweatshirt”. Claude has no embeddings API, so pick another provider here (or Off for keyword search)."),
-    taskBlock("query", "Understand questions", "Turns “white truck in the driveway last night” into camera, object and time filters."),
-    secBlock("Providers", h("p", {}, "Keys are stored in config.yml. Use {PLACEHOLDER} to keep them in /etc/sentinel/sentinel.env instead."),
-      h("div", { class: "grid2" }, formField({ k: "providers.ollama.url", l: "Ollama URL", t: "text", p: "http://192.168.1.20:11434" }, draft),
-        formField({ k: "providers.openai.url", l: "OpenAI-compatible base URL", t: "text", p: "https://api.openai.com/v1", h: "Also LM Studio, vLLM, OpenRouter, LocalAI" }, draft),
-        formField({ k: "providers.openai.api_key", l: "OpenAI API key", t: "password" }, draft), formField({ k: "providers.anthropic.api_key", l: "Anthropic API key", t: "password" }, draft),
+  body.append(sGroup("General", null, secBlock("AI features", formField({ k: "enabled", l: "Enable AI features", t: "bool", h: "Descriptions are written when an event ends; searches work on everything described." }, draft))),
+    sGroup("Describing events", "Writes a sentence about each event's snapshot: clothing, colours, vehicles, what's happening.",
+      taskBlock("describe", "Vision model", "Looks at the snapshot."),
+      secBlock("What to describe", formField({ k: "describe.labels", l: "Describe these objects", t: "multi", o: optLabels }, draft),
+        formField({ k: "describe.prompt", l: "Custom prompt", t: "textarea", p: "Placeholders: {camera} {label} {who}", h: "Optional" }, draft))),
+    sGroup("Search", "Powers AI search across your events.",
+      taskBlock("embed", "Meaning search (embeddings)", "So “someone in a red hoodie” finds “a man wearing a red sweatshirt”. Claude has no embeddings API, so pick another provider here, or Off for keyword search."),
+      taskBlock("query", "Understanding questions", "Turns “white truck in the driveway last night” into camera, object and time filters.")),
+    sGroup("Providers", "Keys are stored in config.yml. Use {PLACEHOLDER} to keep them in /etc/sentinel/sentinel.env instead.",
+      secBlock("Local", formField({ k: "providers.ollama.url", l: "Ollama URL", t: "text", p: "http://192.168.1.20:11434" }, draft),
+        formField({ k: "providers.openai.url", l: "OpenAI-compatible base URL", t: "text", p: "https://api.openai.com/v1", h: "Also LM Studio, vLLM, OpenRouter, LocalAI" }, draft)),
+      secBlock("Cloud keys", formField({ k: "providers.openai.api_key", l: "OpenAI API key", t: "password" }, draft), formField({ k: "providers.anthropic.api_key", l: "Anthropic API key", t: "password" }, draft),
         formField({ k: "providers.gemini.api_key", l: "Gemini API key", t: "password" }, draft))),
-    secBlock("Existing events", h("p", {}, "Describe events from before AI was switched on."), h("div", { class: "actions" },
-      ...[24, 168].map((hrs) => h("button", { class: "pill", onclick: () => api("api/ai/backfill", { json: { hours: hrs } }).then((r) => note(`Queued ${r.queued} events`)).catch(errToast) }, `Last ${hrs === 24 ? "24 hours" : "7 days"}`)))),
+    sGroup("Maintenance", null, secBlock("Existing events", h("p", {}, "Describe events from before AI was switched on."), h("div", { class: "actions" },
+      ...[24, 168].map((hrs) => h("button", { class: "pill", onclick: () => api("api/ai/backfill", { json: { hours: hrs } }).then((r) => note(`Queued ${r.queued} events`)).catch(errToast) }, `Last ${hrs === 24 ? "24 hours" : "7 days"}`))))),
     h("div", { class: "actions", style: { padding: "0 12px" } }, h("button", { class: "pill primary", icon: "check", onclick: () => saveSection("ai", draft) }, "Save changes")));
 }
 function FacesPage(body) {
   const fd = sectionPage(body, "Faces & plates", "faces", [
-    { title: "Face recognition", desc: "Runs on person events. Name people on the Faces page.", fields: [
-      { k: "enabled", l: "Recognise faces", t: "bool" }, { k: "threshold", l: "Match threshold", t: "number", step: "0.01", h: "Higher = stricter (0.36–0.5)" },
-      { k: "min_face_px", l: "Smallest face (px)", t: "number" }, { k: "detector_model", l: "Detector model", t: "text" }, { k: "recognizer_model", l: "Recogniser model", t: "text" }] },
+    { group: "Faces", desc: "Runs on person events. Name people on the Faces page.", subs: [
+      { title: "Recognition", fields: [
+        { k: "enabled", l: "Recognise faces", t: "bool" }, { k: "threshold", l: "Match threshold", t: "number", step: "0.01", h: "Higher is stricter (0.36–0.5)" },
+        { k: "min_face_px", l: "Smallest face (px)", t: "number" }] },
+      { title: "Models", fields: [{ k: "detector_model", l: "Detector model", t: "text" }, { k: "recognizer_model", l: "Recogniser model", t: "text" }] }] },
   ], { extra: (b) => {
     const pl = deep(SETTINGS.sections.plates);
     const known = h("textarea", { class: "in", placeholder: "ABC1234 = Tim's truck" }, Object.entries(pl.known || {}).map(([k, v]) => `${k} = ${v}`).join("\n"));
-    b.append(secBlock("Licence plates", h("p", {}, "Needs `pip install fast-plate-ocr` in Sentinel's venv and a YOLO plate-detector ONNX."),
-      formField({ k: "enabled", l: "Read plates", t: "bool" }, pl), formField({ k: "detector_model", l: "Plate detector model", t: "text" }, pl),
-      formField({ k: "ocr_model", l: "OCR model", t: "text" }, pl), formField({ k: "min_score", l: "Minimum plate score", t: "number", step: "0.01" }, pl),
-      h("div", { class: "field" }, h("label", {}, "Known plates"), known),
-      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => {
-        pl.known = Object.fromEntries(known.value.split("\n").map((l) => l.split("=").map((x) => x.trim())).filter((x) => x[0] && x[1]));
-        saveSection("plates", pl);
-      } }, "Save plates"))));
+    b.append(sGroup("Licence plates", "Needs fast-plate-ocr installed in Sentinel's venv and a YOLO plate-detector ONNX.",
+      secBlock("Reading", formField({ k: "enabled", l: "Read plates", t: "bool" }, pl), formField({ k: "min_score", l: "Minimum plate score", t: "number", step: "0.01" }, pl)),
+      secBlock("Models", formField({ k: "detector_model", l: "Plate detector model", t: "text" }, pl), formField({ k: "ocr_model", l: "OCR model", t: "text" }, pl)),
+      secBlock("Known plates", h("div", { class: "field" }, h("label", {}, "Plates"), known, h("div", { class: "help" }, "One per line: PLATE = name")),
+        h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => {
+          pl.known = Object.fromEntries(known.value.split("\n").map((l) => l.split("=").map((x) => x.trim())).filter((x) => x[0] && x[1]));
+          saveSection("plates", pl);
+        } }, "Save plates")))));
   } });
 }
 function MqttPage(body) {
   sectionPage(body, "MQTT & Home Assistant", "mqtt", [
-    { title: "Broker", desc: "Use the same broker as Home Assistant (e.g. the Mosquitto add-on). Devices appear automatically under MQTT.", cols: true, fields: [
-      { k: "enabled", l: "Connect to MQTT", t: "bool" }, { k: "host", l: "Host", t: "text" }, { k: "port", l: "Port", t: "number" },
-      { k: "username", l: "Username", t: "text" }, { k: "password", l: "Password", t: "password" }] },
-    { title: "Topics", cols: true, fields: [{ k: "topic_prefix", l: "Topic prefix", t: "text" }, { k: "discovery_prefix", l: "Discovery prefix", t: "text" }, { k: "client_id", l: "Client ID", t: "text" }] },
+    { group: "Broker", desc: "Use the same broker as Home Assistant (e.g. the Mosquitto add-on). Devices appear automatically under MQTT.", subs: [
+      { title: "Connection", fields: [{ k: "enabled", l: "Connect to MQTT", t: "bool" }, { k: "host", l: "Host", t: "text" }, { k: "port", l: "Port", t: "number" }] },
+      { title: "Login", fields: [{ k: "username", l: "Username", t: "text" }, { k: "password", l: "Password", t: "password" }] }] },
+    { group: "Topics", desc: "Change these only if you run more than one Sentinel on the same broker.", subs: [
+      { title: "Naming", fields: [{ k: "topic_prefix", l: "Topic prefix", t: "text" }, { k: "discovery_prefix", l: "Discovery prefix", t: "text" }, { k: "client_id", l: "Client ID", t: "text" }] }] },
   ]);
 }
 function BackupPage(body) {
@@ -763,11 +855,12 @@ function BackupPage(body) {
     try { await api("api/backup", { method: "POST", body: fd }); await waitRestart(); } catch (ex) { errToast(ex); }
   } });
   body.append(h("h1", {}, "Backup"),
-    secBlock("Backup", h("p", {}, "Configuration, zones, dashboards, theme and face library. Recordings aren't included."),
-      h("div", { class: "actions" }, h("a", { class: "pill primary", icon: "download", href: "api/backup" }, "Download backup"))),
-    secBlock("Restore", h("p", {}, "Upload a backup zip from Sentinel."), h("div", { class: "actions" }, file, h("button", { class: "pill", icon: "upload", onclick: () => file.click() }, "Restore from file"))),
-    secBlock("Restart", h("p", {}, "Restart all camera, detection and live processes."), h("div", { class: "actions" },
-      h("button", { class: "pill", icon: "power", onclick: async () => { if (await confirmBox("Restart Sentinel now?", "Restart")) { await api("api/system/restart", { method: "POST" }); await waitRestart(); } } }, "Restart Sentinel"))));
+    sGroup("Backup & restore", "Configuration, zones, dashboards, theme and face library. Recordings aren't included.",
+      secBlock("Backup", h("div", { class: "actions" }, h("a", { class: "pill primary", icon: "download", href: "api/backup" }, "Download backup"))),
+      secBlock("Restore", h("p", {}, "Upload a backup zip from Sentinel. Your current configuration is kept as config.yml.bak."), h("div", { class: "actions" }, file, h("button", { class: "pill", icon: "upload", onclick: () => file.click() }, "Restore from file")))),
+    sGroup("Service", null,
+      secBlock("Restart", h("p", {}, "Restarts all camera, detection and live processes."), h("div", { class: "actions" },
+        h("button", { class: "pill", icon: "power", onclick: async () => { if (await confirmBox("Restart Sentinel now?", "Restart")) { await api("api/system/restart", { method: "POST" }); await waitRestart(); } } }, "Restart Sentinel")))));
 }
 
 // ============================================================================ logs
