@@ -20,7 +20,7 @@ id sentinel >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/
 mkdir -p "$APP" "$ETC" "$DATA" "$APP/models"
 
 echo "==> Copying application"
-cp -r "$SRC/server" "$SRC/web" "$SRC/tools" "$SRC/requirements.txt" "$APP/"
+cp -r "$SRC/server" "$SRC/web" "$SRC/tools" "$SRC/requirements.txt" "$SRC/VERSION" "$APP/"
 chmod +x "$APP/tools/"*.sh
 
 echo "==> Python environment"
