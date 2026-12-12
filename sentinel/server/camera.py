@@ -511,6 +511,34 @@ class Camera:
         t.event_ended = True
         self.app.end_event(t.event_id, end)
 
+    def _hires_later(self, event_id: str, box: tuple, label: str):
+        """Swap the event's picture (from the small detection stream) for a full-resolution still from the
+        camera, in the background. Keeps the small one if the camera doesn't answer within a few seconds."""
+        if getattr(self, "_hires_busy", False) or getattr(self, "_hires_off_until", 0) > time.time():
+            return
+        self._hires_busy = True
+
+        def job():
+            try:
+                img = self.app.fetch_snapshot(self.cfg)
+                if img is None:
+                    self._hires_off_until = time.time() + 300  # camera has no hi-res still: don't ask every event
+                    return
+                h, w = img.shape[:2]
+                if w <= 960:
+                    return
+                x1, y1, x2, y2 = box
+                cv2.rectangle(img, (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h)), label_color_bgr(label), max(2, w // 640))
+                d = self.app.event_dir(self.id)
+                tmp = os.path.join(d, f".{event_id}-snap.jpg")
+                cv2.imwrite(tmp, img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                os.replace(tmp, os.path.join(d, f"{event_id}-snap.jpg"))
+            except Exception as e:  # noqa: BLE001
+                log.debug("[%s] hi-res snapshot failed: %s", self.id, e)
+            finally:
+                self._hires_busy = False
+        self.app.recog_pool.submit(job)
+
     def _save_images(self, t: Track, frame: np.ndarray):
         d = self.app.event_dir(self.id)
         h, w = frame.shape[:2]
@@ -531,6 +559,7 @@ class Camera:
         p1, p2 = (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h))
         cv2.rectangle(snap, p1, p2, color, 2)
         cv2.imwrite(os.path.join(d, f"{t.event_id}-snap.jpg"), snap, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        self._hires_later(t.event_id, tuple(t.box), t.label)
         if self.app.mqtt:
             with open(os.path.join(d, f"{t.event_id}-thumb.jpg"), "rb") as f:
                 self.app.mqtt.state(f"{self.id}/thumbnail", f.read())
@@ -547,7 +576,7 @@ class Camera:
         box, event_id, track = tuple(t.box), t.event_id, t
 
         def job():
-            img = app.fetch_snapshot(self.cfg) if self.cfg.snapshot_url else None
+            img = app.fetch_snapshot(self.cfg)
             src = img if img is not None else frame
             h, w = src.shape[:2]
             x1, y1, x2, y2 = box

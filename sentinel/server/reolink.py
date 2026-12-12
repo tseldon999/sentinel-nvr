@@ -107,6 +107,27 @@ class Session:
             return self.batch(cmds, False)
         return out
 
+    def snap(self, channel: int, timeout: float = 4) -> bytes:
+        """A full-resolution JPEG from the camera / NVR channel, over the logged-in session (HTTP or HTTPS)."""
+        import secrets
+        def get():
+            return self.http.get(self.base, params={"cmd": "Snap", "channel": channel, "rs": secrets.token_hex(4),
+                                                    "token": self._token()}, timeout=timeout)
+        r = get()
+        if r.headers.get("content-type", "").startswith("image"):
+            return r.content
+        try:
+            err = (r.json()[0].get("error") or {})
+        except (ValueError, IndexError, AttributeError, KeyError):
+            raise ReolinkError(f"Snap: camera answered HTTP {r.status_code}")
+        if err.get("rspCode") == -6 or "login" in str(err.get("detail", "")).lower():
+            with self.lock:
+                self.token = None
+            r = get()
+            if r.headers.get("content-type", "").startswith("image"):
+                return r.content
+        raise ReolinkError(f"Snap: {err.get('detail') or err or 'failed'}")
+
     def one(self, cmd: str, param: dict | None = None) -> dict:
         res = self.batch([{"cmd": cmd, "param": param or {}}])[0]
         if res.get("code") != 0:
@@ -118,6 +139,15 @@ class Session:
 def _ver(d: dict | None, key: str) -> int:
     v = (d or {}).get(key)
     return int((v or {}).get("ver", 0) or 0) if isinstance(v, dict) else 0
+
+
+def snapshot(cam_cfg) -> bytes | None:
+    """Full-resolution JPEG for a Reolink camera / NVR channel, or None if it isn't a Reolink device."""
+    t = target_for(cam_cfg)
+    if not t or not t.get("username"):
+        return None
+    s = Session.get(t["host"], int(t["port"]), bool(t.get("https")), t["username"], t["password"] or "")
+    return s.snap(int(t.get("channel") or 0))
 
 
 def target_for(cam_cfg) -> dict | None:

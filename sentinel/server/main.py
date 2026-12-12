@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit, urlunsplit
 
 import cv2
 import numpy as np
@@ -289,6 +289,19 @@ class App:
 
     # ------------------------------------------------------------------ snapshots
     def fetch_snapshot(self, cam) -> np.ndarray | None:
+        """Hi-res still: the Reolink API (logged-in session, works over HTTPS and with any password characters),
+        else the camera's snapshot URL. None if neither answers."""
+        try:
+            from .reolink import snapshot
+            data = snapshot(cam)
+            if data:
+                img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                if img is not None:
+                    return img
+        except Exception as e:  # noqa: BLE001
+            log.debug("[%s] Reolink snapshot failed: %s", cam.id, e)
+        if not cam.snapshot_url:
+            return None
         import httpx
         try:
             p = urlsplit(cam.snapshot_url)
@@ -1769,14 +1782,66 @@ async def test_stream(request: Request):
         raise HTTPException(400, "url required")
     pre = ["-rtsp_transport", "tcp"] if url.lower().startswith("rtsp") else []
 
+    def hide(text: str) -> str:
+        """Error text without the password (it can be in the URL's login part or a password= parameter)."""
+        p = urlsplit(url)
+        secrets_ = {unquote(p.password or ""), p.password or ""}
+        for k, v in parse_qsl(p.query):
+            if k.lower() in ("password", "pwd", "pass"):
+                secrets_ |= {v, quote(v, safe="")}
+        for s_ in sorted(filter(None, secrets_), key=len, reverse=True):
+            text = text.replace(s_, "***")
+        return text
+
+    def still():
+        """Snapshot URLs answer with a picture, or with the camera's own error, which ffprobe can't show."""
+        import httpx
+        p = urlsplit(url)
+        auth = None
+        if p.username:
+            auth = httpx.DigestAuth(unquote(p.username), unquote(p.password or ""))
+        bare = urlunsplit(p._replace(netloc=p.hostname + (f":{p.port}" if p.port else "")))
+        try:
+            r = httpx.get(bare, auth=auth, timeout=8, verify=False)
+        except httpx.HTTPError as e:
+            return {"ok": False, "error": hide(f"couldn't reach the camera: {e}")}
+        ctype = r.headers.get("content-type", "")
+        if ctype.startswith("image"):
+            img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return {"ok": False, "error": "the camera sent a picture Sentinel couldn't read"}
+            h, w = img.shape[:2]
+            small = cv2.resize(img, (480, max(2, int(h * 480 / w))))
+            return {"ok": True, "codec": "jpeg", "width": w, "height": h, "fps": 0,
+                    "snapshot": base64.b64encode(cv2.imencode(".jpg", small)[1].tobytes()).decode(), "browser_playable": True}
+        if "video" in ctype or "flv" in ctype or "octet-stream" in ctype:
+            return None  # a stream: let ffprobe look at it
+        body = r.text.strip()
+        try:
+            j = r.json()
+            err = (j[0] if isinstance(j, list) else j).get("error") or {}
+            body = err.get("detail") or body
+        except (ValueError, AttributeError, IndexError):
+            pass
+        hint = ""
+        if _re.search(r"login|password|user", body, _re.I):
+            hint = " Check the username and password in the URL (Reolink: letters, numbers and @$*~_-+=!?.,:;'()[] only)."
+        elif r.status_code in (401, 403):
+            hint = " The camera refused the login."
+        return {"ok": False, "error": hide(f"the camera answered HTTP {r.status_code}: {body[:200]}.{hint}")}
+
     def run():
+        if url.lower().startswith("http"):
+            res = still()
+            if res is not None:
+                return res
         try:
             pr = subprocess.run(["ffprobe", "-v", "error", *pre, "-select_streams", "v:0", "-show_entries",
                                  "stream=codec_name,width,height,avg_frame_rate", "-of", "json", url],
                                 capture_output=True, text=True, timeout=15)
             info = (json.loads(pr.stdout or "{}").get("streams") or [{}])[0]
             if not info:
-                return {"ok": False, "error": (pr.stderr or "no video stream").strip()[-300:]}
+                return {"ok": False, "error": hide((pr.stderr or "no video stream").strip()[-300:])}
             img = subprocess.run(["ffmpeg", "-v", "error", *pre, "-i", url, "-frames:v", "1", "-vf", "scale=480:-2",
                                   "-f", "image2", "-c:v", "mjpeg", "pipe:1"], capture_output=True, timeout=15).stdout
             num, _, den = (info.get("avg_frame_rate") or "0/1").partition("/")
