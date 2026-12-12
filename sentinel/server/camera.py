@@ -4,7 +4,9 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import collections
 import os
+import re as _re
 import random
 import shutil
 import signal
@@ -319,19 +321,27 @@ class Camera:
     def _reader(self):
         frame_size = self.w * self.h * 3
         backoff = 2
+        hw_fails = 0
+        self.no_hw = False
         while self.running:
             cmd = [self.app.cfg.ffmpeg.get("path", "ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin"]
-            cmd += source_args(self.app, self.cfg, "sub", hw=True)
+            cmd += source_args(self.app, self.cfg, "sub", hw=not self.no_hw)
             cmd += ["-an", "-vf", f"fps={self.cfg.detect_fps},scale={self.w}:{self.h}",
                     "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"]
             started = time.time()
             try:
-                self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                              bufsize=frame_size * 2, preexec_fn=die_with_parent)
             except FileNotFoundError:
                 self.status = "error"
                 time.sleep(10)
                 continue
+            # Keep ffmpeg's last error lines: they're the only explanation when the stream keeps dropping.
+            errs: collections.deque = collections.deque(maxlen=6)
+            proc = self.proc
+            threading.Thread(target=lambda: [errs.append(l.decode(errors="replace").strip()) for l in iter(proc.stderr.readline, b"") if l.strip()],
+                             daemon=True).start()
+            frames_this_run = 0
             count, t0 = 0, time.time()
             while self.running:
                 buf = self.proc.stdout.read(frame_size)
@@ -343,6 +353,7 @@ class Camera:
                     self.frame_id += 1
                 self.status = "online"
                 count += 1
+                frames_this_run += 1
                 if time.time() - t0 >= 5:
                     self.stats["camera_fps"] = round(count / (time.time() - t0), 1)
                     count, t0 = 0, time.time()
@@ -352,8 +363,22 @@ class Camera:
             self.status = "offline"
             self.stats["camera_fps"] = 0.0
             self.stats["reconnects"] += 1
+            why = next((e for e in reversed(errs) if e), "")
+            self.stats["detect_error"] = why[:200]
+            uses_hw = not self.no_hw and bool(self.cfg.hwaccel_args if self.cfg.hwaccel_args is not None else self.app.cfg.ffmpeg.get("hwaccel_args"))
+            network = _re.search(r"refused|timed out|timeout|no route|unreachable|not found|401|403|404|end of file|broken pipe|reset by peer", why, _re.I)
+            if uses_hw and not network and (frames_this_run < 25 or _re.search(r"vaapi|hwaccel|hw_frames|device|va_|libva|hardware", why, _re.I)):
+                hw_fails += 1
+                if hw_fails >= 2:
+                    # Hardware decoding keeps failing on this stream: decode it on the CPU instead (the sub stream is
+                    # small, so the cost is low) rather than losing detection.
+                    self.no_hw = True
+                    log.warning("[%s] hardware decoding keeps failing (%s); decoding the detection stream on the CPU",
+                                self.id, why or "no error text")
+            else:
+                hw_fails = 0
             backoff = 2 if time.time() - started > 60 else min(backoff * 2, 30)
-            log.warning("[%s] detect stream lost, retrying in %ss", self.id, backoff)
+            log.warning("[%s] detect stream lost, retrying in %ss%s", self.id, backoff, f" ({why[:160]})" if why else "")
             time.sleep(backoff)
 
     def latest(self) -> tuple[np.ndarray | None, float]:
