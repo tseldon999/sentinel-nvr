@@ -83,6 +83,8 @@ def creds(t: dict, ep: tuple) -> tuple[str, str]:
 
 
 _bad_login: dict[tuple, float] = {}
+_scan_failed: dict[tuple, tuple[float, str]] = {}
+SCAN_RETRY = 300
 LOCKOUT_WAIT = 600  # Reolink cameras lock the account for a while after ~5 wrong passwords in a row
 
 
@@ -123,9 +125,15 @@ async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
                 raise
             return h
         if time.time() - _ready.get(key, 0) > 600:  # (re)read capabilities every 10 minutes
+            failed = _scan_failed.get(key)
+            if failed and time.time() - failed[0] < SCAN_RETRY:
+                # Every camera on an NVR shares this scan: retrying it per camera every few seconds means a login
+                # storm on the NVR (and reolink_aio refuses back-to-back logins anyway).
+                raise RuntimeError(f"{failed[1]} (retrying in {int(SCAN_RETRY - (time.time() - failed[0]))} s)")
             try:
                 await h.get_host_data()
             except Exception as e:
+                _scan_failed[key] = (time.time(), err_text(e))
                 if _is_cred_error(e):
                     _bad_login[(key, pw)] = time.time()
                 _hosts.pop(key, None)
@@ -136,6 +144,7 @@ async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
                     pass
                 raise
             _ready[key] = time.time()
+            _scan_failed.pop(key, None)
         return h
 
 
@@ -490,7 +499,8 @@ async def _state(ep, user, pw):
     try:
         h = await _host(ep, user, pw)
     except Exception as e:  # noqa: BLE001 - the capability scan can fail on odd firmware; presets may still work
-        log.info("Reolink protocol capability scan on %s failed: %s", ep[0], err_text(e))
+        if "retrying in" not in str(e):  # logged once per failure, not once per camera per poll
+            log.info("Reolink protocol capability scan on %s failed: %s", ep[0], err_text(e))
         h = None
         await _host(ep, user, pw, full=False)  # raises if we can't even log in
     if h is None:

@@ -189,11 +189,35 @@ def reolink_flv(c, storage: str) -> dict | None:
     port = "" if (t["port"] == 80 and scheme == "http") or (t["port"] == 443 and scheme == "https") else f":{t['port']}"
     base = (f"{scheme}://{t['host']}{port}/flv?port=1935&app=bcs&user={quote(t['username'], safe='')}"
             f"&password={quote(t['password'], safe='')}&stream=channel{t['channel']}_")
+    if not _port_open(t["host"], t["port"]):
+        # The NVR's web port is closed or hung: FLV can't work, and listing it first makes go2rtc keep failing on it
+        # instead of using RTSP. Checked again whenever go2rtc's config is rebuilt.
+        log.warning("Reolink %s: web port %s isn't answering, using RTSP only for %s", t["host"], t["port"], getattr(c, "name", ""))
+        return None
     use_main = mode == "flv"
     if mode == "auto":
         info = _reolink_codecs(t, os.path.join(storage, "reolink-streams.json"))
         use_main = info.get("codec") == "h264" and 0 < info.get("width", 0) * info.get("height", 0) <= 5_100_000
     return {"main": base + "main.bcs" if use_main else None, "sub": base + "ext.bcs"}
+
+
+_port_cache: dict[tuple, tuple[float, bool]] = {}
+
+
+def _port_open(host: str, port: int, timeout: float = 1.5) -> bool:
+    """Whether something accepts TCP connections on host:port (cached for a minute: every channel of an NVR asks)."""
+    import socket
+    key = (host, int(port))
+    hit = _port_cache.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        with socket.create_connection(key, timeout=timeout):
+            ok = True
+    except OSError:
+        ok = False
+    _port_cache[key] = (time.time(), ok)
+    return ok
 
 
 def _tag(url: str, tag: str) -> str:
