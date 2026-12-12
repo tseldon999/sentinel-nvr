@@ -440,7 +440,7 @@ import re as _re  # noqa: E402
 # The first match wins. Anything not listed only needs a signed-in user.
 _RULES = [
     ("*", r"^/api/users", "users"),
-    ("*", r"^/api/(settings|test-stream|discover|system/restart|system/streams|backup|logs|ai/backfill|ai/test)", "settings"),
+    ("*", r"^/api/(settings|test-stream|discover|system/restart|system/streams|plugins|backup|logs|ai/backfill|ai/test)", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(detect|record|zones)$", "settings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/reolink/debug$", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(ptz|ptz/presets|reolink/ptz)$", "ptz"),
@@ -585,6 +585,43 @@ def get_status(request: Request):
             "active_events": len(a.active_events), "system": a.system_stats(),
             "go2rtc": {"available": bool(a.go2rtc and a.go2rtc.available), "healthy": bool(a.go2rtc and a.go2rtc.healthy)},
             "ai": a.ai.stats, "push": a.push.stats}
+
+
+@api.post("/api/plugins/reolink/ha-test")
+async def reolink_ha_test(request: Request):
+    """Check a Home Assistant address + token and match each camera to its Reolink entities.
+    Body: {ha_url, ha_token} (token may be the masked value: then the saved one is used)."""
+    from . import hass
+    from .config import _expand_env
+    b = await request.json()
+    saved = hass.settings(A())
+    url = _expand_env(str(b.get("ha_url") or saved.get("ha_url") or "")).strip()
+    tok = str(b.get("ha_token") or "")
+    if not tok or tok == MASK:
+        tok = saved.get("ha_token") or ""
+    tok = _expand_env(tok)
+    if not url or not tok:
+        raise HTTPException(400, "Enter the Home Assistant address and a long-lived access token")
+
+    def run():
+        ha = hass.HA(url, tok)
+        info = ha.check()
+        states = ha.states(max_age=0)
+        pinned_all = (saved.get("map") or {}) if b.get("map") is None else (b.get("map") or {})
+        cams = []
+        for c in A().cfg.cameras.values():
+            ents = hass.match(c.id, c.name, states, pinned_all.get(c.id) or {})
+            cams.append({"id": c.id, "name": c.name, "roles": {
+                r: {"entity": ents.get(r), "state": (next((s for s in states if s["entity_id"] == ents.get(r)), {}) or {}).get("state")}
+                for r in hass.ROLES}})
+        options = {r: sorted(s["entity_id"] for s in hass.candidates(states, r)) for r in hass.ROLES}
+        return {"ok": True, "ha": info, "cameras": cams, "options": options, "labels": hass.ROLE_LABELS}
+    try:
+        return await asyncio.to_thread(run)
+    except __import__("httpx").HTTPError as e:
+        raise HTTPException(502, f"Couldn't reach Home Assistant at {url}: {e}")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
 
 
 @api.get("/api/system/streams")
@@ -1302,7 +1339,12 @@ async def ptz_cmd(cam_id: str, request: Request):
         elif act == "stop":
             await asyncio.to_thread(p.stop)
         elif act == "preset":
-            await asyncio.to_thread(p.goto, str(b["preset"]))
+            cfg = via_ha(cam_id)
+            from . import hass
+            if cfg is not None and hass.entities_for(A(), cfg).get("preset"):
+                await asyncio.to_thread(hass.goto_preset, A(), cfg, b["preset"])
+            else:
+                await asyncio.to_thread(p.goto, str(b["preset"]))
         else:
             raise HTTPException(400, "unknown action")
     except HTTPException:
@@ -1313,7 +1355,18 @@ async def ptz_cmd(cam_id: str, request: Request):
 
 
 # ------------------------------------------------------------------ Reolink camera features
+def via_ha(cam_id: str):
+    """The camera, when the Reolink plugin sends its controls through Home Assistant; else None."""
+    from . import hass
+    if not hass.client(A()):
+        return None
+    return cam_or_404(cam_id).cfg
+
+
 def reolink_for(cam_id: str):
+    from . import hass
+    if hass.settings(A()).get("enabled") is False:
+        raise HTTPException(404, "The Reolink plugin is turned off (Settings → Plugins → Reolink)")
     cam = cam_or_404(cam_id)
     rc = A().reolink.get(cam_id, cam.cfg)
     if not rc:
@@ -1324,6 +1377,13 @@ def reolink_for(cam_id: str):
 @api.get("/api/cameras/{cam_id}/reolink")
 async def reolink_state(cam_id: str, fresh: int = 0):
     """What this Reolink camera (or NVR channel) supports, and the current state of each feature."""
+    cfg = via_ha(cam_id)
+    if cfg is not None:
+        from . import hass
+        try:
+            return await asyncio.to_thread(hass.state, A(), cfg)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Couldn't reach Home Assistant: {e}")
     rc = reolink_for(cam_id)
     try:
         if fresh or time.time() - rc.probed > 4:
@@ -1348,6 +1408,16 @@ async def reolink_debug(cam_id: str):
 async def reolink_set(cam_id: str, request: Request):
     """{"feature": "floodlight", "value": true | {"on", "brightness", "mode"}} - see server/reolink.py for features."""
     b = await request.json()
+    cfg = via_ha(cam_id)
+    if cfg is not None:
+        from . import hass
+        try:
+            await asyncio.to_thread(hass.set_feature, A(), cfg, str(b["feature"]), b.get("value"))
+            return await asyncio.to_thread(hass.state, A(), cfg)
+        except KeyError:
+            raise HTTPException(400, "feature is required")
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, str(e))
     rc = reolink_for(cam_id)
     try:
         await asyncio.to_thread(rc.set, str(b["feature"]), b.get("value"))
@@ -1366,8 +1436,19 @@ async def reolink_ptz(cam_id: str, request: Request):
     patrol_start/patrol_stop {id} | patrol_save {id, name, presets:[{id, dwell, speed}]} |
     guard_set | guard_goto | guard_enable | guard_disable {timeout?} | calibrate"""
     b = await request.json()
-    rc = reolink_for(cam_id)
     a = b.get("action", "")
+    cfg = via_ha(cam_id)
+    if cfg is not None:
+        from . import hass
+        if a != "preset_goto":
+            raise HTTPException(400, "Through Home Assistant, presets can be used but not edited. Edit them in the Reolink app, "
+                                     "or switch the Reolink plugin to direct control.")
+        try:
+            await asyncio.to_thread(hass.goto_preset, A(), cfg, b["id"])
+            return await asyncio.to_thread(hass.state, A(), cfg)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, str(e))
+    rc = reolink_for(cam_id)
     try:
         if a == "preset_save":
             await asyncio.to_thread(rc.preset_save, b.get("id"), str(b.get("name") or ""))
@@ -1596,6 +1677,14 @@ async def talk_clip(cam_id: str, request: Request):
 
 @api.get("/api/cameras/{cam_id}/ptz/presets")
 async def ptz_presets(cam_id: str):
+    cfg = via_ha(cam_id)
+    if cfg is not None:
+        from . import hass
+        if hass.entities_for(A(), cfg).get("preset"):
+            try:
+                return await asyncio.to_thread(hass.presets, A(), cfg)
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(502, str(e))
     try:
         return await asyncio.to_thread(ptz_for(cam_id).presets)
     except HTTPException:
@@ -1719,7 +1808,7 @@ SECTIONS = [k for k in DEFAULTS]
 
 
 MASK = "••••••••"
-SECRET_KEYS = ("password", "direct_password", "api_key", "expo_access_token")
+SECRET_KEYS = ("password", "direct_password", "api_key", "expo_access_token", "ha_token")
 
 
 def _mask(d):
@@ -1772,7 +1861,10 @@ async def put_settings(section: str, request: Request):
     raw = dict(c.raw_unexpanded or {})
     raw[section] = _unmask(body, c.effective_section(section))
     c.save_raw(raw)
-    restart = section not in ("auth",)
+    restart = section not in ("auth", "plugins")
+    if section == "plugins":
+        from . import hass
+        hass.reset()
     if restart:
         A().restart()
     return {"ok": True, "restarting": restart}

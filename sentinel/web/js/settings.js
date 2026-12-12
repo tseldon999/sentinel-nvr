@@ -14,6 +14,8 @@ const SETTINGS_NAV = [
   ["ai", "robot", "AI", "Describe events and search with Ollama, OpenAI, Claude or Gemini."],
   ["faces", "face", "Faces & plates", "Face recognition and licence plates."],
   ["mqtt", "mqtt", "MQTT & Home Assistant", "Broker connection and discovery."],
+  ["Plugins"],
+  ["plugin-reolink", "puzzle", "Reolink", "Lights, sirens, presets and chimes for Reolink cameras and NVRs, directly or through Home Assistant."],
   ["Access"],
   ["users", "user", "Users", "Who can sign in, and what each person may see and do."],
   ["Maintenance"],
@@ -48,7 +50,7 @@ async function SettingsView(root, parts) {
   else SETTINGS = { sections: {}, cameras: {} };
   const back = innerWidth <= 760 ? h("button", { class: "pill sm", icon: "back", style: { margin: "0 0 12px 8px" }, onclick: () => go("#/settings") }, "Settings") : null;
   const fn = { account: AccountPage, appearance: AppearancePage, notifications: NotificationsPage, cameras: CamerasPage, detection: DetectionPage,
-    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, logs: LogsPage, users: UsersPage }[sec];
+    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, logs: LogsPage, users: UsersPage, "plugin-reolink": ReolinkPluginPage }[sec];
   if (back) body.append(back);
   fn ? fn(body, parts.slice(2)) : body.append(h("div", { class: "empty" }, "Not found"));
   // Page header: the title each page adds, with its one-line description underneath.
@@ -838,6 +840,77 @@ function FacesPage(body) {
         } }, "Save plates")))));
   } });
 }
+// ============================================================================ plugins: Reolink
+function ReolinkPluginPage(body) {
+  const all = deep(SETTINGS.sections.plugins || {});
+  const d = all.reolink = { enabled: true, backend: "direct", ha_url: "", ha_token: "", map: {}, ...(all.reolink || {}) };
+  d.map = d.map || {};
+  body.append(h("div", { class: "s-head" }, h("h1", {}, "Reolink"), h("span", { class: "s-badge" }, "Plugin")),
+    h("p", { class: "s-desc" }, "Lights, sirens, infrared, status lights and PTZ presets for Reolink cameras and NVRs. Live video and recording don't use the plugin: they always come straight from the cameras over RTSP."));
+  const paneHA = h("div", {});
+  const mapBox = h("div", {});
+  const result = h("div", { class: "muted", style: { fontSize: "13px" } });
+  let last = null;
+  const card = (val, title, desc) => h("label", { class: "u-role" + (d.backend === val ? " on" : "") },
+    h("input", { type: "radio", name: "rl-backend", checked: d.backend === val, onchange: () => { d.backend = val; draw(); } }),
+    h("div", {}, h("b", {}, title), h("span", {}, desc)));
+  const backendBox = h("div", { class: "u-roles" });
+  const urlIn = h("input", { class: "in", value: d.ha_url || "", placeholder: "http://192.168.1.10:8123", oninput: (e) => { d.ha_url = e.target.value.trim(); } });
+  const tokIn = h("input", { class: "in", type: "password", value: d.ha_token || "", placeholder: "Long-lived access token", autocomplete: "off", oninput: (e) => { d.ha_token = e.target.value.trim(); } });
+  const dot = (st) => h("span", { class: "rl-dot " + (!st ? "none" : /unavailable|unknown/.test(st) ? "bad" : "ok"), title: st || "not found" });
+  function drawMap() {
+    if (!last) { fill(mapBox, h("div", { class: "muted", style: { padding: "14px 0" } }, "Press “Check connection” to match your cameras to their Home Assistant controls.")); return; }
+    const roles = Object.keys(last.labels);
+    const head = h("tr", {}, h("th", {}, "Camera"), ...roles.map((r) => h("th", {}, last.labels[r])));
+    const rows = last.cameras.map((c) => h("tr", {}, h("td", {}, h("b", {}, c.name)), ...roles.map((r) => {
+      const cur = c.roles[r] || {};
+      const pinned = (d.map[c.id] || {})[r];
+      const sel = h("select", { class: "in sm", onchange: (e) => {
+        const v = e.target.value; d.map[c.id] = { ...(d.map[c.id] || {}) };
+        if (v === "__auto") delete d.map[c.id][r]; else d.map[c.id][r] = v === "__none" ? "" : v;
+        if (!Object.keys(d.map[c.id]).length) delete d.map[c.id];
+      } },
+        h("option", { value: "__auto", selected: pinned === undefined }, cur.entity && pinned === undefined ? `Auto: ${cur.entity.split(".")[1]}` : "Auto"),
+        h("option", { value: "__none", selected: pinned === "" }, "None"),
+        ...(last.options[r] || []).map((o) => h("option", { value: o, selected: pinned === o }, o.split(".")[1])));
+      return h("td", {}, h("div", { class: "row", style: { gap: "6px" } }, dot(cur.state), sel));
+    })));
+    fill(mapBox, h("div", { class: "s-tablewrap" }, h("table", { class: "tbl s-tbl rl-map" }, h("thead", {}, head), h("tbody", {}, ...rows))),
+      h("div", { class: "help", style: { padding: "10px 0 4px" } }, "Green: working. Red: Home Assistant can't reach it right now. Pick an entity to override the automatic match, or None to hide that control."));
+  }
+  async function check() {
+    result.textContent = "Connecting…"; result.style.color = "";
+    try {
+      last = await api("api/plugins/reolink/ha-test", { json: { ha_url: d.ha_url, ha_token: d.ha_token, map: d.map } });
+      const found = last.cameras.reduce((n, c) => n + Object.values(c.roles).filter((x) => x.entity).length, 0);
+      const down = last.cameras.reduce((n, c) => n + Object.values(c.roles).filter((x) => x.entity && /unavailable|unknown/.test(x.state || "")).length, 0);
+      result.style.color = down ? "var(--warn)" : "var(--good)";
+      result.textContent = `Connected to Home Assistant ${last.ha.version || ""}. Matched ${found} controls across ${last.cameras.length} cameras` + (down ? `; ${down} are unavailable in Home Assistant right now.` : ".");
+    } catch (e) { last = null; result.style.color = "var(--bad)"; result.textContent = e.message; }
+    drawMap();
+  }
+  function draw() {
+    fill(backendBox, card("direct", "Directly", "Sentinel connects to your NVR and cameras itself. Every control is available."),
+      card("home_assistant", "Through Home Assistant", "Uses Home Assistant's Reolink integration, so only Home Assistant talks to the NVR. Lights, sirens, infrared, status lights and going to presets."));
+    paneHA.hidden = d.backend !== "home_assistant";
+  }
+  fill(paneHA,
+    sGroup("Home Assistant", "Where Home Assistant is, and a long-lived access token (your HA profile → Security → Long-lived access tokens).",
+      secBlock("Connection",
+        h("div", { class: "field" }, h("label", {}, "Address"), urlIn, h("div", { class: "help" }, "Including the port, usually 8123")),
+        h("div", { class: "field" }, h("label", {}, "Access token"), tokIn, h("div", { class: "help" }, "Tip: put it in sentinel.env as HA_TOKEN=… and enter {HA_TOKEN} here")),
+        h("div", { class: "field" }, h("label", {}, "Check"), h("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } }, h("button", { class: "pill sm", type: "button", onclick: check }, "Check connection"), result))),
+      secBlock("Cameras", h("p", {}, "Which Home Assistant controls belong to each camera. Matched by name; override any that are wrong."), mapBox)));
+  const en = h("input", { type: "checkbox", checked: d.enabled !== false, onchange: (e) => { d.enabled = e.target.checked; } });
+  body.append(
+    sGroup("Plugin", null, secBlock("Status", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Reolink controls"), h("div", { class: "help" }, "Turned off, Sentinel doesn't show or use any Reolink controls")), h("label", { class: "switch" }, en, h("span"))))),
+    sGroup("Control", "How Sentinel turns lights, sirens and presets on and off.", secBlock("Talk to Reolink", backendBox)),
+    paneHA,
+    h("div", { class: "actions", style: { padding: "8px 0 28px" } }, h("button", { class: "pill primary", onclick: () => saveSection("plugins", all) }, "Save plugin settings")));
+  draw(); drawMap();
+  if (d.backend === "home_assistant" && d.ha_url) check();
+}
+
 function MqttPage(body) {
   sectionPage(body, "MQTT & Home Assistant", "mqtt", [
     { group: "Broker", desc: "Use the same broker as Home Assistant (e.g. the Mosquitto add-on). Devices appear automatically under MQTT.", subs: [

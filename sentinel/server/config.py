@@ -83,6 +83,9 @@ DEFAULTS = {
                          "anthropic": {"api_key": ""},
                          "gemini": {"api_key": ""}}},
     "push": {"enabled": True, "public_url": "", "cooldown": 30, "expo_access_token": ""},
+    # Plugins. reolink.backend: "direct" (Sentinel talks to the NVR/cameras) or "home_assistant" (through HA's
+    # Reolink integration). map: {camera_id: {role: entity_id}} pins entities the automatic matching gets wrong.
+    "plugins": {"reolink": {"enabled": True, "backend": "direct", "ha_url": "", "ha_token": "", "map": {}}},
     "mqtt": {"enabled": False, "host": "localhost", "port": 1883, "username": None, "password": None,
              "topic_prefix": "sentinel", "discovery_prefix": "homeassistant", "client_id": "sentinel"},
 }

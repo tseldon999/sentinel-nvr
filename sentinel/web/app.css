@@ -777,3 +777,10 @@ body.sheet-open { overflow: hidden; }
 }
 .s-sheet .s-head { padding-right: 48px; } .s-sheet .s-body > h1:first-child { padding-right: 48px; }
 @media (max-width: 760px) { .s-sheet-body { top: 10px; } }
+
+/* Reolink plugin */
+.rl-dot { width: 8px; height: 8px; border-radius: 4px; flex: none; background: var(--muted); }
+.rl-dot.ok { background: var(--good); } .rl-dot.bad { background: var(--bad); } .rl-dot.none { background: transparent; border: 1px solid var(--line); }
+.rl-map select.in.sm { height: 30px; font-size: 12.5px; padding: 0 6px; max-width: 190px; }
+.rl-map td, .rl-map th { white-space: nowrap; }
+.s-card > .u-roles { margin: 14px 0; }
