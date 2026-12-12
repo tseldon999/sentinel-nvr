@@ -176,10 +176,7 @@ def reolink_flv(c, storage: str) -> dict | None:
     stream_type: auto (sub always FLV, main FLV when H.264 <= 5MP), flv (both), rtsp (off)."""
     from urllib.parse import quote
     mode = (getattr(c, "stream_type", None) or "auto").lower()
-    if mode != "flv":
-        # Automatic = RTSP. FLV goes through the NVR's web server, which on some NVRs can't take every
-        # channel's streams at once and drops all of them (seen on a real NVR: steady on RTSP, dropping every
-        # few minutes on FLV). FLV stays available per camera for cameras whose RTSP is the flaky one.
+    if mode == "rtsp":
         return None
     try:
         from .reolink import target_for
@@ -197,10 +194,10 @@ def reolink_flv(c, storage: str) -> dict | None:
         # instead of using RTSP. Checked again whenever go2rtc's config is rebuilt.
         log.warning("Reolink %s: web port %s isn't answering, using RTSP only for %s", t["host"], t["port"], getattr(c, "name", ""))
         return None
+    # Automatic: detection (sub) stream over FLV, main stream over RTSP. Seen on a real NVR: with both streams
+    # of every channel on RTSP the NVR runs out of RTSP sessions and every detection stream fails; with both on
+    # FLV its web server can't keep up and everything drops every few minutes. Split, it was steady.
     use_main = mode == "flv"
-    if mode == "auto":
-        info = _reolink_codecs(t, os.path.join(storage, "reolink-streams.json"))
-        use_main = info.get("codec") == "h264" and 0 < info.get("width", 0) * info.get("height", 0) <= 5_100_000
     return {"main": base + "main.bcs" if use_main else None, "sub": base + "ext.bcs"}
 
 
