@@ -9,7 +9,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -21,7 +21,8 @@ log = logging.getLogger("sentinel.ptz")
 def creds_from_url(url: str) -> tuple[str | None, str | None, str | None]:
     try:
         p = urlsplit(_expand_env(url or ""))
-        return p.hostname, p.username, p.password
+        # Stream URLs carry the login percent-encoded (# → %23, & → %26 …); cameras want the real characters.
+        return p.hostname, unquote(p.username) if p.username else None, unquote(p.password) if p.password else None
     except ValueError:
         return None, None, None
 

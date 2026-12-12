@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import cv2
 import numpy as np
@@ -295,7 +295,8 @@ class App:
             url = urlunsplit(p._replace(netloc=p.hostname + (f":{p.port}" if p.port else "")))
             auths = [None]
             if p.username:
-                auths = [httpx.DigestAuth(p.username, p.password or ""), httpx.BasicAuth(p.username, p.password or "")]
+                u, pw = unquote(p.username), unquote(p.password or "")
+                auths = [httpx.DigestAuth(u, pw), httpx.BasicAuth(u, pw)]
             for auth in auths:
                 r = httpx.get(url, auth=auth, timeout=5, verify=False)
                 if r.status_code == 200:

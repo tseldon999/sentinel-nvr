@@ -433,7 +433,7 @@ function CameraEditor(body, id) {
       const auth = `${encodeURIComponent(ru.value)}:${rp.value.startsWith("{") ? rp.value : encodeURIComponent(rp.value)}`;
       d.record_url = `rtsp://${auth}@${a}:554/Preview_01_main`;
       d.detect_url = `rtsp://${auth}@${a}:554/Preview_01_sub`;
-      d.snapshot_url = `http://${a}/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=sentinel&user=${ru.value}&password=${rp.value}`;
+      d.snapshot_url = `http://${a}/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=sentinel&user=${encodeURIComponent(ru.value)}&password=${rp.value.startsWith("{") ? rp.value : encodeURIComponent(rp.value)}`;
       if (rptz.checked) d.ptz = { type: "reolink", host: a, port: 80, channel: 0 };
       if (rtalk.checked) { d.talk = "reolink"; d.reolink = { ...(d.reolink || {}), direct: a }; }
       rerender(); tabs.set("video"); note("Stream URLs filled in", "Press Test on each, then Save");

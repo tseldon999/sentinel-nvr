@@ -13,7 +13,7 @@ import logging
 import re
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -66,14 +66,24 @@ class Session:
             log.info("Reolink %s: HTTP refused, using HTTPS", self.host)
             return self.http.post(f"{self.base}{url_tail}", json=body)
 
+    BAD_LOGIN_WAIT = 600  # a rejected login isn't retried for this long: Reolink locks the account after a few
+
     def _token(self) -> str:
         with self.lock:
             if not self.token or time.time() > self.exp:
+                if time.time() < getattr(self, "bad_until", 0):
+                    raise ReolinkError(f"Login failed: {self.bad_detail} (not retrying for {int(self.bad_until - time.time())} s "
+                                       "so the device doesn't lock the account; change the password in settings to retry now)")
                 r = self._post("?cmd=Login", [{"cmd": "Login", "param": {
                     "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
                 d = r.json()[0]
                 if d.get("code") != 0:
-                    raise ReolinkError(f"Login failed: {(d.get('error') or {}).get('detail', d)}")
+                    detail = str((d.get("error") or {}).get("detail", d))
+                    if re.search(r"password|user|login|locked", detail, re.I):
+                        self.bad_until, self.bad_detail = time.time() + self.BAD_LOGIN_WAIT, detail
+                        log.warning("Reolink %s: login rejected for user \"%s\" (%s). Not retrying for %d min",
+                                    self.host, self.user, detail, self.BAD_LOGIN_WAIT // 60)
+                    raise ReolinkError(f"Login failed: {detail}")
                 t = d["value"]["Token"]
                 self.token, self.exp = t["name"], time.time() + int(t.get("leaseTime", 3600)) - 60
             return self.token

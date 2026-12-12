@@ -83,7 +83,7 @@ def creds(t: dict, ep: tuple) -> tuple[str, str]:
 
 
 _bad_login: dict[tuple, float] = {}
-LOCKOUT_WAIT = 120  # Reolink cameras lock the account for a while after ~5 wrong passwords in a row
+LOCKOUT_WAIT = 600  # Reolink cameras lock the account for a while after ~5 wrong passwords in a row
 
 
 async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
