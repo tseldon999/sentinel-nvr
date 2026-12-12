@@ -231,8 +231,11 @@ input[type=range] { accent-color: var(--accent); }
 .shortcut { background: var(--panel-2); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; cursor: pointer; font-weight: 600; font-size: 14px; }
 .shortcut:hover { background: var(--panel-3); }
 .shortcut .ic { color: var(--accent); }
-.counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(84px, 24cqw, 140px), 1fr)); gap: 16px 12px; align-content: start; }
-.count { background: none; padding: 0; min-width: 0; }
+.counts-wrap { display: flex; align-items: center; justify-content: center; }
+.counts { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: clamp(12px, 4cqh, 28px) clamp(20px, 8cqw, 72px); width: 100%; }
+.count { background: none; padding: 0; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.count .ci { display: inline-flex; margin-bottom: 4px; }
+.count .ci .ic { color: inherit; width: clamp(18px, min(6cqw, 10cqh), 30px); height: clamp(18px, min(6cqw, 10cqh), 30px); }
 .count b { font-size: clamp(24px, min(10cqw, 16cqh), 44px); line-height: 1.05; display: block; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .count span { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev-list .er { display: flex; gap: 12px; align-items: center; padding: 8px; border-radius: 12px; cursor: pointer; }

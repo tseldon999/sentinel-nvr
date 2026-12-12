@@ -174,9 +174,9 @@ function CountsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
     <Card title={w.title || label}>
       <View style={[s.counts, half && { flexWrap: "wrap" }]}>
         {KINDS.map(([k, l]) => (
-          <Pressable key={k} style={half ? [s.stat, { width: "50%" }] : s.count} onPress={() => router.push({ pathname: "/events", params: { label: k === "person" || k === "package" ? k : "" } })}>
-            <Ionicons name={iconOf(SAMPLE[k]) as any} size={18} color={colorOf(SAMPLE[k])} />
-            <Text style={s.countN}>{counts ? counts[k] ?? 0 : "–"}</Text>
+          <Pressable key={k} style={half ? [s.count, { flex: 0, width: "50%" }] : s.count} onPress={() => router.push({ pathname: "/events", params: { label: k === "person" || k === "package" ? k : "" } })}>
+            <Ionicons name={iconOf(SAMPLE[k]) as any} size={20} color={colorOf(SAMPLE[k])} />
+            <Text style={[s.countN, { color: colorOf(SAMPLE[k]) }]}>{counts ? counts[k] ?? 0 : "–"}</Text>
             <Text style={s.countL}>{l}</Text>
           </Pressable>
         ))}
@@ -382,7 +382,7 @@ export const s = StyleSheet.create({
   obj: { color: "#fff", backgroundColor: "rgba(0,0,0,.55)", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 99, fontSize: 11.5, fontWeight: "600", overflow: "hidden", textTransform: "capitalize" },
   grid: { flexDirection: "row", flexWrap: "wrap", margin: -4 },
   counts: { flexDirection: "row" },
-  count: { flex: 1, alignItems: "flex-start", gap: 2, paddingVertical: 4 },
+  count: { flex: 1, alignItems: "center", gap: 2, paddingVertical: 4 },
   stat: { alignItems: "flex-start", gap: 2, paddingVertical: 4 },
   countN: { color: C.text, fontSize: 26, fontWeight: "700", fontVariant: ["tabular-nums"], letterSpacing: -0.5 },
   countL: { color: C.muted, fontSize: 12 },

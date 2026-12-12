@@ -157,14 +157,15 @@ const WIDGETS = {
   counts: { name: "Today's activity", desc: "Event counts by object", icon: "chart", w: 4, h: 4, boxed: true, opts: [{ k: "cameras", l: "Cameras", t: "multi", o: optCams }],
     render(el, o) {
       const body = h("div", { class: "counts" });
-      el.append(h("div", { class: "wtitle" }, "Today"), h("div", { class: "wscroll" }, body));
+      el.append(h("div", { class: "wtitle" }, "Today"), h("div", { class: "wscroll counts-wrap" }, body));
       const load = async () => {
         const d = new Date(); d.setHours(0, 0, 0, 0);
         const p = new URLSearchParams({ after: d / 1000, limit: 500 }); if (o.cameras?.length) p.set("camera", o.cameras.join(","));
         const evs = await api(`api/events?${p}`).catch(() => []);
         const c = {}; evs.forEach((e) => (c[e.label] = (c[e.label] || 0) + 1));
         fill(body, ...(Object.keys(c).length ? Object.entries(c).sort((a, b) => b[1] - a[1]).map(([l, n]) =>
-          h("div", { class: "count", style: { cursor: "pointer" }, onclick: () => go(`#/detections?label=${l}`) }, h("b", { style: { color: colorOf(l) } }, n), h("span", {}, title(l)))) : [h("div", { class: "muted" }, "Quiet so far")]));
+          h("div", { class: "count", style: { cursor: "pointer" }, onclick: () => go(`#/detections?label=${l}`) },
+            h("span", { class: "ci", style: { color: colorOf(l) }, html: icon(kindIcon(l), "ic") }), h("b", { style: { color: colorOf(l) } }, n), h("span", {}, title(l)))) : [h("div", { class: "muted" }, "Quiet so far")]));
       };
       load(); const iv = setInterval(load, 30000);
       const off = on((m) => m.type === "event_new" && load());
