@@ -87,7 +87,7 @@ const WIDGETS = {
     opts: [{ k: "cameras", l: "Cameras", t: "multi", o: optCams }, { k: "labels", l: "Objects", t: "multi", o: optLabels }, { k: "title", l: "Title", t: "text" }],
     render(el, o) {
       const strip = h("div", { class: "det-strip" });
-      el.append(...(o.title ? [h("div", { class: "wtitle" }, o.title)] : []), strip);
+      el.append(h("div", { class: "wtitle" }, o.title || "Recent detections"), strip);
       const ok = (ev) => (!o.cameras?.length || o.cameras.includes(ev.camera)) && (!o.labels?.length || o.labels.includes(ev.label));
       const item = (ev, fresh) => detTile(ev, { fresh });
       const p = new URLSearchParams({ limit: 30 }); if (o.cameras?.length) p.set("camera", o.cameras.join(",")); if (o.labels?.length) p.set("label", o.labels.join(","));
@@ -134,8 +134,9 @@ const WIDGETS = {
     } },
   clock: { name: "Clock", desc: "Time and date", icon: "clock", w: 4, h: 3, boxed: true, opts: [],
     render(el) {
-      const tm = h("div", { class: "tm" }), dt = h("div", { class: "dt" });
-      el.append(h("div", { class: "clock-w" }, tm, dt));
+      // The date is the widget's title row, so the clock lines up with the other widgets' titles.
+      const tm = h("div", { class: "tm" }), dt = h("div", { class: "wtitle" });
+      el.append(dt, h("div", { class: "clock-w" }, tm));
       const tick = () => { tm.textContent = fmtTime(now()); dt.textContent = fmtDay(now(), true); };
       tick(); const iv = setInterval(tick, 1000); return () => clearInterval(iv);
     } },
