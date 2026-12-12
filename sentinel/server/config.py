@@ -90,7 +90,11 @@ DEFAULTS = {
     # Reolink integration). map: {camera_id: {role: entity_id}} pins entities the automatic matching gets wrong.
     "plugins": {"reolink": {"enabled": True, "backend": "direct", "ha_url": "", "ha_token": "", "map": {}}},
     "mqtt": {"enabled": False, "host": "localhost", "port": 1883, "username": None, "password": None,
-             "topic_prefix": "sentinel", "discovery_prefix": "homeassistant", "client_id": "sentinel"},
+             "topic_prefix": "sentinel", "discovery_prefix": "homeassistant", "client_id": "sentinel",
+             # Mirror each Reolink camera's controls into HA over MQTT. Off by default: it polls every camera's
+             # settings from the NVR's web service, which Reolink NVRs can't keep up with, and HA's own Reolink
+             # integration already provides these controls.
+             "reolink_controls": False},
 }
 
 

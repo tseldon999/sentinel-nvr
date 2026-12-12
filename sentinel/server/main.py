@@ -130,8 +130,17 @@ class App:
             cam.start()
         threading.Thread(target=self._maintenance, name="maintenance", daemon=True).start()
         self.notices.startup(sentinel_version())
-        if self.mqtt:
+        if self.mqtt and self.cfg.effective_section("mqtt").get("reolink_controls"):
             threading.Thread(target=self._reolink_mqtt_loop, name="reolink-mqtt", daemon=True).start()
+        elif self.mqtt:
+            # Mirroring is off: take the duplicate Reolink controls it created back out of Home Assistant.
+            def clear():
+                time.sleep(10)
+                try:
+                    self.mqtt.reolink_clear()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("clearing mirrored Reolink controls: %s", e)
+            threading.Thread(target=clear, daemon=True).start()
 
     def stop(self):
         self.stopping = True
@@ -206,7 +215,11 @@ class App:
         """Keep Home Assistant's Reolink switches/selects in step with the cameras (they can change from the Reolink app)."""
         announced: dict[str, tuple] = {}
         time.sleep(15)
+        from . import hass
         while not self.stopping:
+            if hass.client(self):  # the Reolink plugin goes through Home Assistant: HA already has these controls
+                time.sleep(60)
+                continue
             for cam_id, cam in list(self.cfg.cameras.items()):
                 if not self.mqtt or not cam.enabled:
                     continue
@@ -223,7 +236,11 @@ class App:
                     self.mqtt.reolink_discovery(cam, f)
                     announced[cam_id] = sig
                 self.mqtt.reolink_state(cam_id, f)
-            for _ in range(30):
+                for _ in range(10):  # spread the cameras out instead of asking the NVR about all of them at once
+                    if self.stopping:
+                        return
+                    time.sleep(1)
+            for _ in range(300):  # every 5 minutes, not every 30 seconds
                 if self.stopping:
                     return
                 time.sleep(1)

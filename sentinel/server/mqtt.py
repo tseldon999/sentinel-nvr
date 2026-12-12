@@ -128,6 +128,14 @@ class MqttBridge:
     REOLINK_SELECTS = {"ir": ("Infrared", "mdi:led-variant-on"), "daynight": ("Day / night", "mdi:theme-light-dark"),
                        "status_led": ("Status light", "mdi:led-on")}
 
+    def reolink_clear(self) -> None:
+        """Remove the mirrored Reolink controls from Home Assistant (empty retained discovery = delete)."""
+        for cam in self.cameras.values():
+            for comp, keys in (("switch", [f"rl_{k}" for k in self.REOLINK_SWITCHES] + ["rl_siren_hold"]),
+                               ("select", [f"rl_{k}" for k in self.REOLINK_SELECTS]), ("button", ["rl_siren"])):
+                for key in keys:
+                    self.client.publish(f"{self.disc}/{comp}/sentinel_{cam.id}_{key}/config", "", retain=True)
+
     def reolink_discovery(self, cam, features: dict) -> None:
         t = f"{self.prefix}/{cam.id}"
         for key, (name, icon) in self.REOLINK_SWITCHES.items():

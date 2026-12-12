@@ -920,6 +920,9 @@ function MqttPage(body) {
       { title: "Login", fields: [{ k: "username", l: "Username", t: "text" }, { k: "password", l: "Password", t: "password" }] }] },
     { group: "Topics", desc: "Change these only if you run more than one Sentinel on the same broker.", subs: [
       { title: "Naming", fields: [{ k: "topic_prefix", l: "Topic prefix", t: "text" }, { k: "discovery_prefix", l: "Discovery prefix", t: "text" }, { k: "client_id", l: "Client ID", t: "text" }] }] },
+    { group: "Reolink", desc: "Home Assistant's own Reolink integration already has your cameras' lights, sirens and presets.", subs: [
+      { title: "Reolink controls", fields: [{ k: "reolink_controls", l: "Mirror Reolink controls to Home Assistant", t: "bool",
+        h: "Off unless you don't use Home Assistant's Reolink integration. Sentinel would read every camera's settings from the NVR every 5 minutes, and Reolink NVRs struggle with that." }] }] },
   ]);
 }
 function BackupPage(body) {
