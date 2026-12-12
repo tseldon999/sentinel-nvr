@@ -54,7 +54,10 @@ DEFAULTS = {
     "server": {"host": "0.0.0.0", "port": 5080, "https_port": 5443, "tls_cert": None, "tls_key": None},
     "auth": {"username": None, "password": None},
     "storage": {"path": "/var/lib/sentinel", "retain_days": 14, "event_retain_days": 30,
-                "min_free_gb": 20, "segment_seconds": 10, "pre_capture": 5, "post_capture": 5},
+                "min_free_gb": 20, "segment_seconds": 10, "pre_capture": 5, "post_capture": 5,
+                # Swap event pictures for a full-resolution frame from the main stream. Off by default: on a
+                # Reolink NVR every grab opens a channel's 4K stream, and frequent grabs can overwhelm it.
+                "hires_snapshots": False},
     "ffmpeg": {"hwaccel_args": [], "rtsp_transport": "tcp", "path": "ffmpeg"},
     "detector": {"model": "/opt/sentinel/models/yolo11n.onnx", "input_size": 640,
                  "providers": ["CPUExecutionProvider"], "threads": 0, "min_score": 0.45,

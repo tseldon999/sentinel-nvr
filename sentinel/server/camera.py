@@ -539,6 +539,8 @@ class Camera:
     def _hires_later(self, event_id: str, box: tuple, label: str):
         """Swap the event's picture (from the small detection stream) for a full-resolution still from the
         camera, in the background. Keeps the small one if the camera doesn't answer within a few seconds."""
+        if not self.app.cfg.effective_section("storage").get("hires_snapshots"):
+            return
         if getattr(self, "_hires_busy", False) or getattr(self, "_hires_off_until", 0) > time.time():
             return
         if time.time() - getattr(self, "_hires_at", 0) < 15:  # at most one full-resolution grab per camera every 15 s
@@ -604,7 +606,8 @@ class Camera:
         box, event_id, track = tuple(t.box), t.event_id, t
 
         def job():
-            img = app.fetch_snapshot(self.cfg)
+            # Full resolution helps faces and plates, but each grab opens the main stream: only when it's switched on.
+            img = app.fetch_snapshot(self.cfg) if app.cfg.effective_section("storage").get("hires_snapshots") else None
             src = img if img is not None else frame
             h, w = src.shape[:2]
             x1, y1, x2, y2 = box

@@ -757,7 +757,9 @@ function RecordingPage(body) {
     { group: "Clips", desc: "How recordings are cut, and how much is kept around each event.", subs: [
       { title: "Segments", fields: [{ k: "segment_seconds", l: "Segment length (s)", t: "number" }] },
       { title: "Event clips", fields: [
-        { k: "pre_capture", l: "Before the event (s)", t: "number" }, { k: "post_capture", l: "After the event (s)", t: "number" }] }] },
+        { k: "pre_capture", l: "Before the event (s)", t: "number" }, { k: "post_capture", l: "After the event (s)", t: "number" }] },
+      { title: "Event pictures", fields: [
+        { k: "hires_snapshots", l: "Full-resolution pictures", t: "bool", h: "Grabs a frame from each camera's main stream for event pictures. Leave off with a Reolink NVR: every grab opens a 4K stream on it, and frequent grabs can make it stop responding." }] }] },
   ], { extra: (b) => {
     const ff = deep(SETTINGS.sections.ffmpeg);
     b.append(sGroup("Decoding", "How video is read from the cameras.",

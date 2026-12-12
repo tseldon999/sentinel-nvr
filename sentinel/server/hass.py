@@ -224,6 +224,51 @@ def set_feature(app, cam, feature: str, value) -> None:
                            "Switch the Reolink plugin to direct control to use it.")
 
 
+PTZ_DIRS = ("left", "right", "up", "down", "zoom_in", "zoom_out", "stop")
+
+
+def ptz_buttons(app, cam) -> dict[str, str]:
+    """direction -> button entity (HA's Reolink integration has button.<camera>_ptz_left/right/up/down/stop/zoom_*)."""
+    ha = client(app)
+    if not ha:
+        return {}
+    names = [n for n in dict.fromkeys([slug(cam.name), slug(cam.id)]) if n]
+    found: dict[str, tuple] = {}
+    for s in ha.states(max_age=30):
+        eid = s.get("entity_id", "")
+        if not eid.startswith("button."):
+            continue
+        obj = eid.split(".", 1)[1]
+        for n in names:
+            m = re.fullmatch(rf"{re.escape(n)}_ptz_({'|'.join(PTZ_DIRS)})(_\d+)?", obj)
+            if m:
+                score = (s.get("state") != "unavailable", not m.group(2))
+                if m.group(1) not in found or score > found[m.group(1)][0]:
+                    found[m.group(1)] = (score, eid)
+    return {k: v[1] for k, v in found.items()}
+
+
+def ptz_move(app, cam, pan: float, tilt: float, zoom: float) -> None:
+    b = ptz_buttons(app, cam)
+    if not b:
+        raise RuntimeError("Home Assistant has no PTZ buttons for this camera")
+    if abs(zoom) > max(abs(pan), abs(tilt)):
+        d = "zoom_in" if zoom > 0 else "zoom_out"
+    elif abs(pan) >= abs(tilt):
+        d = "right" if pan > 0 else "left"
+    else:
+        d = "up" if tilt > 0 else "down"
+    if d not in b:
+        raise RuntimeError(f"Home Assistant has no PTZ {d.replace('_', ' ')} button for this camera")
+    client(app).call("button", "press", {"entity_id": b[d]})
+
+
+def ptz_stop(app, cam) -> None:
+    b = ptz_buttons(app, cam)
+    if "stop" in b:
+        client(app).call("button", "press", {"entity_id": b["stop"]})
+
+
 def presets(app, cam) -> list[dict]:
     ha, eid = _need(app, cam, "preset")
     opts = (ha.state(eid).get("attributes") or {}).get("options") or []

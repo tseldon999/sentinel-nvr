@@ -1327,6 +1327,29 @@ async def ptz_cmd(cam_id: str, request: Request):
     {"action": "nudge", ...move fields, "ms": 180} (move, then stop after ms, timed on the server) |
     {"action": "preset", "preset": "1"}"""
     b = await request.json()
+    cfg = via_ha(cam_id)
+    if cfg is not None:
+        # Reolink plugin in Home Assistant mode: move with HA's PTZ buttons, nothing goes to the NVR directly.
+        from . import hass
+        act = b.get("action")
+        try:
+            if act in ("move", "nudge"):
+                await asyncio.to_thread(hass.ptz_move, A(), cfg, float(b.get("pan", 0)), float(b.get("tilt", 0)), float(b.get("zoom", 0)))
+                if act == "nudge":
+                    ms = float(b.get("ms") or 150) * float((cfg.ptz or {}).get("step") or 1)
+                    await asyncio.sleep(max(0.15, ms / 1000))
+                    await asyncio.to_thread(hass.ptz_stop, A(), cfg)
+            elif act == "stop":
+                await asyncio.to_thread(hass.ptz_stop, A(), cfg)
+            elif act == "preset":
+                await asyncio.to_thread(hass.goto_preset, A(), cfg, b["preset"])
+            else:
+                raise HTTPException(400, "unknown action")
+            return {"ok": True}
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, str(e))
     p = ptz_for(cam_id)
     try:
         act = b.get("action")
@@ -1484,6 +1507,9 @@ async def reolink_ptz(cam_id: str, request: Request):
 @api.get("/api/cameras/{cam_id}/chimes")
 async def camera_chimes(cam_id: str):
     """The doorbell's paired Reolink chimes with their settings (volume, light, ringtone per event, silent mode)."""
+    if via_ha(cam_id) is not None:
+        return {"chimes": [], "doorbell": False, "note": "The Reolink plugin goes through Home Assistant: manage the chime "
+                "there (its ringtone and volume controls) or in the Reolink app."}
     from . import baichuan
     c = cam_or_404(cam_id).cfg
     from .reolink import target_for
@@ -1513,6 +1539,8 @@ async def camera_chimes(cam_id: str):
 
 @api.post("/api/cameras/{cam_id}/chimes/{chime_id}")
 async def camera_chime_set(cam_id: str, chime_id: int, request: Request):
+    if via_ha(cam_id) is not None:
+        raise HTTPException(400, "The Reolink plugin goes through Home Assistant: change the chime there or in the Reolink app")
     from . import baichuan
     from .reolink import target_for
     c = cam_or_404(cam_id).cfg
