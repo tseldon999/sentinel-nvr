@@ -313,15 +313,21 @@ const LOGO = '<svg viewBox="0 0 24 24" class="i" style="width:30px;height:30px;s
 
 // ============================================================================ shell
 const NAV = [
-  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections"], ["film", "#/episodes", "Episodes"], "sep",
-  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk"], ["face", "#/faces", "Faces", "desk"], ["server", "#/system", "System"], "sep",
+  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections", "", "recordings"], ["film", "#/episodes", "Episodes", "", "recordings"], "sep",
+  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk", "recordings"], ["face", "#/faces", "Faces", "desk", "recordings"], ["server", "#/system", "System", "", "settings"], "sep",
   ["gear", "#/settings", "Settings"],
 ];
+/** What the signed-in user may do (the admin account and admins can do everything). camera: limited to that camera too. */
+const can = (perm, camera) => {
+  const me = S.me; if (!me || me.admin) return true;
+  if (perm && !me.perms.includes(perm)) return false;
+  return !camera || !me.cameras || me.cameras.includes(camera);
+};
 const EMBED = new URLSearchParams(location.search).get("embed") === "1";  // inside the mobile app: no rail / top bar
 function renderShell() {
   // Floating dock: a short rounded panel at the left edge (a bottom bar on phones).
   const rail = h("nav", { class: "rail", "aria-label": "Main" }, h("div", { class: "dock" }, h("div", { class: "logo", html: LOGO }),
-    ...NAV.map((n) => n === "sep" ? h("div", { class: "sep" }) : n === "grow" ? h("div", { class: "grow" }) :
+    ...NAV.filter((n) => typeof n === "string" || !n[4] || can(n[4])).map((n) => n === "sep" ? h("div", { class: "sep" }) : n === "grow" ? h("div", { class: "grow" }) :
       h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null, "aria-label": n[2] }, ...iconPair(n[0]), h("span", { class: "tip" }, n[2])))));
   const searchIn = h("input", { placeholder: S.config.ai?.enabled ? "Ask anything… “red truck in the driveway last night”" : "Search events…",
     onkeydown: (e) => { if (e.key === "Enter" && searchIn.value.trim()) { go(`#/search?q=${encodeURIComponent(searchIn.value.trim())}`); searchIn.blur(); } } });
@@ -335,6 +341,7 @@ function renderShell() {
   const acct = h("button", { class: "acct", "aria-label": "Account menu", onclick: () => menu(acct, [
     ["user", `Signed in as ${who}`, () => go("#/settings/account")],
     ["palette", "Appearance", () => go("#/settings/appearance")],
+    ...(can("users") ? [["user", "Users", () => go("#/settings/users")]] : []),
     ["sidebar", $(".app").classList.contains("expanded") ? "Compact menu" : "Show menu labels", () => {
       $(".app").classList.toggle("expanded"); localStorage.setItem("expanded", $(".app").classList.contains("expanded") ? "1" : ""); }],
     ["power", "Sign out", logout]]) },
@@ -500,6 +507,7 @@ async function boot() {
   if (st.auth_required && !st.authenticated) { showLogin(); return; }
   S.user = st.username;
   [S.config, S.ui] = await Promise.all([api("api/config"), api("api/ui")]);
+  S.me = S.config.me || st.me || { admin: true, owner: true, perms: [] };
   S.ui = S.ui || {};
   applyTheme();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);

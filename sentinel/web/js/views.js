@@ -914,9 +914,9 @@ function CameraView(root, parts, q) {
     rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
   const muteBtn = h("button", { class: "icon-btn", title: "Sound", html: icon("mute"), onclick: () => { muted = !muted; live?.setMuted(muted); player.setMuted(muted); muteBtn.innerHTML = icon(muted ? "mute" : "speaker"); } });
   // Inside the phone app over plain HTTP the app shows its own hold-to-talk button instead.
-  const talkBtn = C.talk && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
-  const ptzBtn = C.ptz ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
-  const ctlBtn = C.reolink ? h("button", { class: "icon-btn", title: "Camera controls: lights, siren, IR…", html: icon("bulb"), onclick: () => toggleControls() }) : null;
+  const talkBtn = C.talk && can("talk", camId) && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
+  const ptzBtn = C.ptz && can("ptz", camId) ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
+  const ctlBtn = C.reolink && can("controls", camId) ? h("button", { class: "icon-btn", title: "Camera controls: lights, siren, IR…", html: icon("bulb"), onclick: () => toggleControls() }) : null;
   const viewBtn = h("button", { class: "icon-btn", title: "View settings for this camera", html: icon("sliders"), onclick: () => openViewSettings() });
   function openViewSettings() {
     viewBtn.classList.add("on");
@@ -945,11 +945,11 @@ function CameraView(root, parts, q) {
     off.observe(document.body, { childList: true });
   }
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
-    ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
-    ["expand", "Fullscreen", () => stage.requestFullscreen?.()], ["zone", "Edit zones…", () => openZoneEditor(camId)]]) });
+    can("export", camId) && ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
+    ["expand", "Fullscreen", () => stage.requestFullscreen?.()], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
   const bar = h("div", { class: "cv-bar" }, h("div", { class: "nm" }, statusDot, C.name), h("div", { class: "spacer" }), playBtn, rateBtn,
     h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), muteBtn, talkBtn, ctlBtn, ptzBtn, viewBtn, moreBtn,
-    h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
+    can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
 
   // ---- PTZ overlay
   let ptzEl = null;
@@ -1132,7 +1132,9 @@ function CameraView(root, parts, q) {
 
   // ---- drawer
   const dbody = h("div", { class: "dbody" });
-  const dtabs = ["Recordings", "Cameras"].map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); i ? showCams() : showRecs(); } }, n));
+  const canRec = can("recordings", camId);
+  const dtabs = (canRec ? ["Recordings", "Cameras"] : ["Cameras"]).map((n, i) => h("button", { class: i === 0 ? "on" : "",
+    onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); n === "Cameras" ? showCams() : showRecs(); } }, n));
   let stopCams = null;
   async function showRecs() {
     stopCams?.(); stopCams = null;
@@ -1211,7 +1213,7 @@ function CameraView(root, parts, q) {
         location.href = `api/cameras/${camId}/export.mp4?start=${s}&end=${e}`; m.close(); } }, "Download MP4"))), { width: "560px" });
   }
 
-  setBadge(); showRecs();
+  setBadge(); if (canRec) showRecs(); else { showCams(); cvEl.classList.add("tl-hidden", "no-rec"); }
   if (q.t) enterPlayback(Number(q.t)); else enterLive();
   loadTimeline(true);
   if (q.ptz && C.ptz) togglePtz();

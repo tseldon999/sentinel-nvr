@@ -20,10 +20,11 @@ class Push:
         self.db.execute("""CREATE TABLE IF NOT EXISTS devices (
             token TEXT PRIMARY KEY, name TEXT, platform TEXT, created REAL, last_seen REAL,
             filters TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1)""")
-        try:  # 2.10: the address each phone reaches Sentinel at (for notification pictures)
-            self.db.execute("ALTER TABLE devices ADD COLUMN base_url TEXT NOT NULL DEFAULT ''")
-        except Exception:  # noqa: BLE001 - already there
-            pass
+        for col in ("base_url TEXT NOT NULL DEFAULT ''", "user_id INTEGER NOT NULL DEFAULT 0"):  # 2.10, 2.11
+            try:
+                self.db.execute(f"ALTER TABLE devices ADD COLUMN {col}")
+            except Exception:  # noqa: BLE001 - already there
+                pass
         self.q: queue.Queue = queue.Queue(maxsize=1000)
         self.last_sent: dict[tuple, float] = {}
         self.stats = {"sent": 0, "errors": 0, "last_error": ""}
@@ -31,12 +32,12 @@ class Push:
         threading.Thread(target=self._worker, name="push", daemon=True).start()
 
     # ------------------------------------------------------------------ devices
-    def register(self, token: str, name: str, platform: str, base_url: str = ""):
+    def register(self, token: str, name: str, platform: str, base_url: str = "", user_id: int = 0):
         now = time.time()
-        self.db.execute("""INSERT INTO devices(token,name,platform,created,last_seen,base_url) VALUES (?,?,?,?,?,?)
-                           ON CONFLICT(token) DO UPDATE SET name=excluded.name, last_seen=excluded.last_seen,
+        self.db.execute("""INSERT INTO devices(token,name,platform,created,last_seen,base_url,user_id) VALUES (?,?,?,?,?,?,?)
+                           ON CONFLICT(token) DO UPDATE SET name=excluded.name, last_seen=excluded.last_seen, user_id=excluded.user_id,
                            base_url=CASE WHEN excluded.base_url != '' THEN excluded.base_url ELSE devices.base_url END""",
-                        (token, name, platform, now, now, base_url))
+                        (token, name, platform, now, now, base_url, user_id))
 
     def snooze(self, token: str, camera: str, minutes: float):
         for d in self.devices():
@@ -138,6 +139,11 @@ class Push:
         return True
 
     def _matches(self, dev: dict, kind: str, ev: dict) -> bool:
+        from .auth import can
+        if dev.get("user_id"):  # a user's phone only hears about cameras that user may see
+            u = self.app.auth.user(dev["user_id"])
+            if not (can(u, "live", ev["camera"]) or can(u, "recordings", ev["camera"])):
+                return False
         f = dev["filters"]
         if (f.get("snooze") or {}).get(ev["camera"], 0) > time.time():
             return False

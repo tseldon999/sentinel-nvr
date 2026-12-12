@@ -14,16 +14,29 @@ const SETTINGS_NAV = [
   ["ai", "robot", "AI", "Describe events and search with Ollama, OpenAI, Claude or Gemini."],
   ["faces", "face", "Faces & plates", "Face recognition and licence plates."],
   ["mqtt", "mqtt", "MQTT & Home Assistant", "Broker connection and discovery."],
+  ["Access"],
+  ["users", "user", "Users", "Who can sign in, and what each person may see and do."],
   ["Maintenance"],
   ["logs", "logs", "Logs", "What Sentinel and its parts are doing. Kept for 7 days."],
   ["backup", "backup", "Backup & restore", "Download, restore and restart."],
 ];
 let SETTINGS = null;
 
+const PERSONAL_PAGES = ["account", "appearance", "notifications"];
+/** The settings pages this user may open: their own (account, look, phones) for everyone, the rest by permission. */
+const pageAllowed = (id) => PERSONAL_PAGES.includes(id) || (id === "users" ? can("users") : can("settings"));
 async function SettingsView(root, parts) {
-  const sec = parts[1] || (innerWidth > 760 ? "account" : null);
+  let sec = parts[1] || (innerWidth > 760 ? "account" : null);
+  if (sec && !pageAllowed(sec)) sec = "account";
+  // Group headings only appear when the group has a page this user may open.
+  const navItems = [];
+  for (const n of SETTINGS_NAV) {
+    if (n.length === 1) navItems.push(n);
+    else if (pageAllowed(n[0])) navItems.push(n);
+  }
+  for (let i = navItems.length - 1; i >= 0; i--) if (navItems[i].length === 1 && (!navItems[i + 1] || navItems[i + 1].length === 1)) navItems.splice(i, 1);
   const wrap = h("div", { class: "settings" + (sec ? " detail" : "") });
-  const nav = h("nav", { class: "s-nav", "aria-label": "Settings" }, ...SETTINGS_NAV.map((n) => n.length === 1 ? h("h6", {}, n[0]) :
+  const nav = h("nav", { class: "s-nav", "aria-label": "Settings" }, ...navItems.map((n) => n.length === 1 ? h("h6", {}, n[0]) :
     h("a", { class: "s-item" + (n[0] === sec ? " on" : ""), href: `#/settings/${n[0]}`, title: n[3] }, iconEl(n[1]), h("div", {}, h("b", {}, n[2]), h("span", {}, n[3])))));
   const body = h("div", { class: "s-body" });
   wrap.append(nav, body);
@@ -31,10 +44,11 @@ async function SettingsView(root, parts) {
   root.style.overflow = "hidden";
   onCleanup(() => (root.style.overflow = ""));
   if (!sec) return;
-  try { SETTINGS = await api("api/settings"); } catch (e) { body.append(h("div", { class: "empty" }, e.message)); return; }
+  if (can("settings")) { try { SETTINGS = await api("api/settings"); } catch (e) { body.append(h("div", { class: "empty" }, e.message)); return; } }
+  else SETTINGS = { sections: {}, cameras: {} };
   const back = innerWidth <= 760 ? h("button", { class: "pill sm", icon: "back", style: { margin: "0 0 12px 8px" }, onclick: () => go("#/settings") }, "Settings") : null;
   const fn = { account: AccountPage, appearance: AppearancePage, notifications: NotificationsPage, cameras: CamerasPage, detection: DetectionPage,
-    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, logs: LogsPage }[sec];
+    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, logs: LogsPage, users: UsersPage }[sec];
   if (back) body.append(back);
   fn ? fn(body, parts.slice(2)) : body.append(h("div", { class: "empty" }, "Not found"));
   // Page header: the title each page adds, with its one-line description underneath.
@@ -85,6 +99,7 @@ async function waitRestart() {
 // ============================================================================ account
 async function AccountPage(body) {
   body.append(h("h1", {}, "Account"));
+  if (!S.me?.owner) return MyAccount(body);
   const auth = deep(SETTINGS.sections.auth);
   const user = h("input", { class: "in", value: auth.username || "" });
   const pw1 = h("input", { class: "in", type: "password", placeholder: "New password", autocomplete: "new-password" });
@@ -119,6 +134,108 @@ async function AccountPage(body) {
     } }, "Create token"))));
   body.append(secBlock("Active sessions", sessList));
   load();
+}
+
+/** Account page for users other than the admin: their name and role, their own password, tokens and sessions. */
+function MyAccount(body) {
+  const cur = h("input", { class: "in", type: "password", autocomplete: "current-password" });
+  const pw1 = h("input", { class: "in", type: "password", autocomplete: "new-password" });
+  const pw2 = h("input", { class: "in", type: "password", autocomplete: "new-password" });
+  const me = S.me;
+  body.append(secBlock("Profile",
+    h("div", { class: "field" }, h("label", {}, "Username"), h("div", { style: { paddingTop: "8px" } }, h("b", {}, me.username))),
+    h("div", { class: "field" }, h("label", {}, "Access"), h("div", { style: { paddingTop: "8px" } }, ROLE_NAMES[me.role] || "Custom",
+      h("div", { class: "muted sm", style: { marginTop: "4px" } }, me.cameras ? `${me.cameras.length} camera${me.cameras.length === 1 ? "" : "s"}` : "All cameras")),
+      h("div", { class: "help" }, "Set by the admin")),
+    h("div", { class: "field" }, h("label", {}, "Current password"), cur),
+    h("div", { class: "field" }, h("label", {}, "New password"), pw1, h("div", { class: "help" }, "At least 6 characters")),
+    h("div", { class: "field" }, h("label", {}, "Repeat new password"), pw2),
+    h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: async () => {
+      if (pw1.value !== pw2.value) return errToast(new Error("The new passwords don't match"));
+      try { await api("api/me/password", { json: { current: cur.value, password: pw1.value } }); note("Password changed"); cur.value = pw1.value = pw2.value = ""; } catch (e) { errToast(e); }
+    } }, "Change password"))));
+  const sessList = h("div", {});
+  api("api/auth/tokens").then((t) => fill(sessList, ...t.sessions.map((k) => h("div", { class: "list-row" }, iconEl(/iphone|android|mobile|sentinel app/i.test(k.name) ? "phone" : "globe"),
+    h("div", { style: { flex: 1, minWidth: 0 } }, h("b", { title: k.name }, deviceName(k.name)), h("span", { class: "muted", style: { fontSize: "13px" } }, ` · active ${k.last_used ? fmtAgo(k.last_used) : "—"}`)),
+    h("button", { class: "pill sm", onclick: async () => { await api(`api/auth/tokens/${k.id}`, { method: "DELETE" }); route(); } }, "Sign out"))))).catch(() => {});
+  body.append(secBlock("Signed-in devices", sessList));
+}
+
+// ============================================================================ users (admin)
+const ROLE_NAMES = { admin: "Admin", member: "Family member", viewer: "Viewer", live: "Live only", custom: "Custom" };
+const ROLE_HELP = { admin: "Everything, including settings and users", member: "Live, recordings, downloads, PTZ, talk, camera controls and faces",
+  viewer: "Live video and recordings", live: "Live video only", custom: "Pick exactly what they can do" };
+async function UsersPage(body) {
+  body.append(h("div", { class: "s-head" }, h("h1", {}, "Users"), h("div", { class: "spacer" }),
+    h("button", { class: "pill sm primary", icon: "plus", onclick: () => editUser(null) }, "Add user")));
+  const tbody = h("tbody", {});
+  body.append(h("p", { class: "s-desc" }, "Who can sign in to Sentinel and the phone app, and what each person may see and do. Each user has their own dashboards and phone notifications."));
+  body.append(h("div", { class: "s-tablewrap", style: { marginTop: "16px" } }, h("table", { class: "tbl s-tbl" },
+    h("thead", {}, h("tr", {}, h("th", {}, "User"), h("th", {}, "Access"), h("th", {}, "Cameras"), h("th", {}, "Last sign-in"), h("th"))), tbody)));
+  let meta;
+  async function load() {
+    meta = await api("api/users");
+    const rows = [
+      h("tr", {}, h("td", {}, h("div", { class: "row", style: { gap: "12px" } }, h("span", { class: "u-av" }, meta.owner.slice(0, 1).toUpperCase()),
+        h("div", {}, h("b", {}, meta.owner), h("div", { class: "muted sm" }, "Admin account")))),
+        h("td", {}, h("span", { class: "s-badge" }, "Admin")), h("td", { class: "muted" }, "All"), h("td", { class: "muted" }, "—"),
+        h("td", { style: { textAlign: "right" } }, h("a", { class: "pill sm", href: "#/settings/account" }, "Edit"))),
+      ...meta.users.map((u) => h("tr", { class: "click", onclick: () => editUser(u) },
+        h("td", {}, h("div", { class: "row", style: { gap: "12px" } }, h("span", { class: "u-av" + (u.disabled ? " off" : "") }, u.username.slice(0, 1).toUpperCase()),
+          h("div", {}, h("b", {}, u.username), h("div", { class: "muted sm" }, u.disabled ? "Turned off" : (u.note || ROLE_HELP[u.role] || ""))))),
+        h("td", {}, h("span", { class: "s-badge" }, ROLE_NAMES[u.role] || u.role)),
+        h("td", { class: "muted" }, u.cameras ? (u.cameras.length ? u.cameras.map(camName).slice(0, 3).join(", ") + (u.cameras.length > 3 ? ` +${u.cameras.length - 3}` : "") : "None") : "All"),
+        h("td", { class: "muted" }, u.last_login ? fmtAgo(u.last_login) : "Never"),
+        h("td", { style: { textAlign: "right" } }, iconEl("chev-right", "ic sm muted")))),
+    ];
+    fill(tbody, ...rows);
+    if (!meta.users.length) tbody.append(h("tr", {}, h("td", { colspan: 5, class: "muted", style: { padding: "20px 0" } }, "No other users yet. Add someone with “Add user”.")));
+  }
+  function editUser(u) {
+    const d = u ? { ...u, perms: [...u.perms] } : { username: "", role: "member", perms: [], cameras: null, disabled: false, note: "" };
+    const name = h("input", { class: "in", value: d.username, placeholder: "e.g. rhiann", autocomplete: "off" });
+    const note = h("input", { class: "in", value: d.note || "", placeholder: "Optional, e.g. Babysitter" });
+    const pw = h("input", { class: "in", type: "password", placeholder: u ? "Leave empty to keep the current one" : "At least 6 characters", autocomplete: "new-password" });
+    const roleBox = h("div", { class: "u-roles" });
+    const permBox = h("div", { class: "u-perms" });
+    const camBox = h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+    const allCams = h("input", { type: "checkbox", checked: d.cameras === null, onchange: () => { d.cameras = allCams.checked ? null : S.config.cameras.map((c) => c.id); drawCams(); } });
+    const drawRoles = () => fill(roleBox, ...Object.keys(ROLE_NAMES).map((r) => h("label", { class: "u-role" + (d.role === r ? " on" : "") },
+      h("input", { type: "radio", name: "role", checked: d.role === r, onchange: () => { if (r === "custom" && d.role !== "custom") d.perms = [...(meta.roles[d.role] || [])]; d.role = r; drawRoles(); drawPerms(); } }),
+      h("div", {}, h("b", {}, ROLE_NAMES[r]), h("span", {}, ROLE_HELP[r])))));
+    const drawPerms = () => {
+      const eff = d.role === "custom" ? d.perms : (meta.roles[d.role] || []);
+      fill(permBox, ...Object.entries(meta.perms).map(([k, l]) => h("label", { class: "u-perm" + (d.role === "custom" ? "" : " ro") },
+        h("input", { type: "checkbox", checked: eff.includes(k), disabled: d.role !== "custom", onchange: (e) => { d.perms = e.target.checked ? [...new Set([...d.perms, k])] : d.perms.filter((x) => x !== k); } }), h("span", {}, l))));
+    };
+    const drawCams = () => fill(camBox, ...(d.cameras === null ? [h("span", { class: "muted" }, "Every camera, including ones added later")] :
+      S.config.cameras.map((c) => h("span", { class: "chip" + (d.cameras.includes(c.id) ? " on" : ""), onclick: () => { d.cameras = d.cameras.includes(c.id) ? d.cameras.filter((x) => x !== c.id) : [...d.cameras, c.id]; drawCams(); } }, c.name))));
+    const off = h("input", { type: "checkbox", checked: !!d.disabled });
+    drawRoles(); drawPerms(); drawCams();
+    const save = async () => {
+      const b = { username: name.value.trim(), note: note.value.trim(), role: d.role, perms: d.perms, cameras: d.cameras, disabled: off.checked, password: pw.value || undefined };
+      try {
+        await api(u ? `api/users/${u.id}` : "api/users", { method: u ? "PUT" : "POST", json: b });
+        m.close(); note(u ? "User updated" : `${b.username} can now sign in`); load();
+      } catch (e) { errToast(e); }
+    };
+    const m = modal(u ? `Edit ${u.username}` : "Add user", h("div", { class: "u-form" },
+      h("div", { class: "field" }, h("label", {}, "Username"), name, h("div", { class: "help" }, "What they type to sign in")),
+      h("div", { class: "field" }, h("label", {}, u ? "New password" : "Password"), pw),
+      h("div", { class: "field" }, h("label", {}, "Note"), note),
+      h("div", { class: "field" }, h("label", {}, "Access"), roleBox),
+      h("div", { class: "field" }, h("label", {}, "Permissions"), permBox, h("div", { class: "help" }, "Choose Custom to change these")),
+      h("div", { class: "field" }, h("label", {}, "Cameras"), h("div", {}, h("label", { class: "row", style: { gap: "8px", marginBottom: "10px" } }, h("span", { class: "switch sm" }, allCams, h("span")), "All cameras"), camBox)),
+      u && h("div", { class: "field" }, h("label", {}, "Turn off"), h("label", { class: "row", style: { gap: "8px" } }, h("span", { class: "switch sm" }, off, h("span")), "Can't sign in (signs them out everywhere)")),
+      h("div", { class: "actions", style: { paddingLeft: 0 } },
+        u && h("button", { class: "pill sm danger", style: { marginRight: "auto" }, onclick: async () => {
+          if (!(await confirmBox(`Delete ${u.username}? They're signed out everywhere and their dashboards are kept.`, "Delete"))) return;
+          await api(`api/users/${u.id}`, { method: "DELETE" }).catch(errToast); m.close(); note("User deleted"); load(); } }, "Delete user"),
+        h("button", { class: "pill sm", onclick: () => m.close() }, "Cancel"),
+        h("button", { class: "pill sm primary", onclick: save }, u ? "Save" : "Add user"))), { width: "760px" });
+    setTimeout(() => name.focus(), 50);
+  }
+  load().catch((e) => fill(tbody, h("tr", {}, h("td", { colspan: 5 }, e.message))));
 }
 
 // ============================================================================ appearance

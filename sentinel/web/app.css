@@ -716,3 +716,23 @@ input[type=range] { accent-color: var(--accent); }
 }
 .widget .metric:last-child { margin-bottom: 0; }
 .widget .cam-tiles { align-content: start; }
+
+/* users */
+.cv.no-rec { grid-template-columns: minmax(0, 1fr) !important; } .cv.no-rec .cv-right, .cv.no-rec .tl-grip { display: none !important; }
+.u-av { width: 32px; height: 32px; border-radius: 16px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
+.u-av.off { background: var(--panel-3); color: var(--muted); }
+.u-form .field { display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 24px; padding: 14px 0; margin: 0; border-bottom: 1px solid var(--line); align-items: start; }
+.u-form .field > label { grid-column: 1; grid-row: 1; font-size: 13.5px; text-transform: none; letter-spacing: 0; color: var(--text); font-weight: 500; margin: 8px 0 0; }
+.u-form .field > .help { grid-column: 1; grid-row: 2; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+.u-form .field > :not(label):not(.help) { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+.u-form .actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 16px; }
+.u-form .field:first-child { padding-top: 0; }
+.u-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.u-role { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.u-role.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.u-role input { margin-top: 3px; accent-color: var(--accent); }
+.u-role b { display: block; font-size: 13.5px; } .u-role span { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.u-perms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+.u-perm { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; } .u-perm input { accent-color: var(--accent); }
+.u-perm.ro { color: var(--text-2); cursor: default; }
+@media (max-width: 760px) { .u-roles, .u-perms { grid-template-columns: 1fr; } .u-form .field { grid-template-columns: 1fr; } .u-form .field > * { grid-column: 1 !important; grid-row: auto !important; } }

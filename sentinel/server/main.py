@@ -412,13 +412,79 @@ api = FastAPI(title="Sentinel NVR", lifespan=lifespan, docs_url="/api/docs", ope
 PUBLIC = ("/api/auth/login", "/api/auth/status")
 
 
+import re as _re  # noqa: E402
+
+# Which permission each API call needs: (method or "*", path regex, permission, camera from the path?).
+# The first match wins. Anything not listed only needs a signed-in user.
+_RULES = [
+    ("*", r"^/api/users", "users"),
+    ("*", r"^/api/(settings|test-stream|discover|system/restart|backup|logs|ai/backfill|ai/test)", "settings"),
+    ("*", r"^/api/cameras/(?P<cam>[^/]+)/(detect|record|zones)$", "settings"),
+    ("GET", r"^/api/cameras/(?P<cam>[^/]+)/reolink/debug$", "settings"),
+    ("*", r"^/api/cameras/(?P<cam>[^/]+)/(ptz|ptz/presets|reolink/ptz)$", "ptz"),
+    ("POST", r"^/api/cameras/(?P<cam>[^/]+)/(reolink|chimes/\d+)$", "controls"),
+    ("*", r"^/api/cameras/(?P<cam>[^/]+)/talk", "talk"),
+    ("GET", r"^/api/cameras/(?P<cam>[^/]+)/export\.mp4$", "export"),
+    ("GET", r"^/api/cameras/(?P<cam>[^/]+)/(recordings|timeline)$", "recordings"),
+    ("GET", r"^/api/cameras/(?P<cam>[^/]+)/", "live"),
+    ("DELETE", r"^/api/events/", "delete"),
+    ("GET", r"^/api/events/(?P<ev>[^/]+)/clip\.mp4$", "export"),
+    ("*", r"^/api/(events|episodes|recordings|search)", "recordings"),
+    ("GET", r"^/api/faces", "recordings"),
+    ("*", r"^/api/faces", "faces"),
+]
+_RULES = [(m, _re.compile(rx), perm) for m, rx, perm in _RULES]
+
+
+def needs(method: str, path: str) -> tuple[str | None, dict]:
+    for m, rx, perm in _RULES:
+        if m in ("*", method):
+            hit = rx.match(path)
+            if hit:
+                return perm, hit.groupdict()
+    return None, {}
+
+
+def user_of(request) -> dict | None:
+    return getattr(request.state, "user", None)
+
+
+def allowed_cams(request) -> set | None:
+    """None = every camera."""
+    u = user_of(request)
+    if not u or u.get("owner") or u.get("role") == "admin":
+        return None
+    return u["cameras"]
+
+
 @api.middleware("http")
 async def auth_mw(request: Request, call_next):
+    from .auth import can
     path = request.url.path
     if path.startswith("/api/") and path not in PUBLIC and app_state is not None:
         signable = path.startswith("/api/events/") and path.endswith(("/thumb.jpg", "/snap.jpg"))
-        if not app_state.auth.request_ok(request.headers, request.cookies, request.query_params, path if signable else None):
+        if signable and app_state.auth.signed_ok(path, request.query_params):
+            return await call_next(request)
+        user = app_state.auth.identify(request.headers, request.cookies, request.query_params)
+        if user is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        request.state.user = user
+        perm, g = needs(request.method, path)
+        cam = g.get("cam")
+        if not cam and g.get("ev"):
+            ev = app_state.db.event(g["ev"])
+            cam = ev["camera"] if ev else None
+        if not cam and path.startswith("/api/events/") and path.count("/") >= 3:
+            ev = app_state.db.event(path.split("/")[3])
+            cam = ev["camera"] if ev else None
+        if not cam and path.startswith("/api/recordings/"):
+            rec = app_state.db.query("SELECT camera FROM recordings WHERE id=?", (path.split("/")[3].split(".")[0],))
+            cam = rec[0]["camera"] if rec else None
+        if perm and not can(user, perm, cam):
+            from .auth import PERMS
+            what = PERMS.get(perm, perm)
+            return JSONResponse({"error": "forbidden", "detail": f"Your account isn't allowed to: {what.lower()}"
+                                 + (" on this camera" if cam and perm in user["perms"] else "")}, status_code=403)
     return await call_next(request)
 
 
@@ -451,11 +517,14 @@ def _is_reolink(c) -> bool:
 
 
 @api.get("/api/config")
-def get_config():
+def get_config(request: Request):
     a = A()
     labels = set()
     cams = []
+    ok = allowed_cams(request)
     for cid, c in a.cfg.cameras.items():
+        if ok is not None and cid not in ok:
+            continue
         labels.update(c.objects)
         cams.append({"id": cid, "name": c.name, "group": c.group, "objects": c.objects,
                      "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "talk_mode": c.talk, "width": c.detect_width,
@@ -470,16 +539,24 @@ def get_config():
             "detector": a.detector is not None,
             "packages": bool(a.package_detector or (a.detector and "package" in a.detector.labels)), "go2rtc": bool(a.go2rtc and a.go2rtc.healthy),
             "ai": {"enabled": a.ai.enabled, "describe": bool(a.ai.task("describe")), "embed": bool(a.ai.task("embed")),
-                   "query": bool(a.ai.task("query"))}}
+                   "query": bool(a.ai.task("query"))},
+            "me": _me(request)}
+
+
+def _me(request) -> dict:
+    from .auth import public_user
+    u = user_of(request) or A().auth.owner()
+    return public_user(u)
 
 
 @api.get("/api/status")
-def get_status():
+def get_status(request: Request):
     a = A()
+    ok = allowed_cams(request)
     det = a.detector.stats if a.detector else {"error": getattr(a, "detector_error", "not loaded")}
     det = {**det, "packages": (a.package_detector.stats if a.package_detector else
                                ("built into main model" if a.detector and "package" in a.detector.labels else "off"))}
-    return {"uptime": time.time() - a.started, "cameras": [c.info() for c in a.cameras.values()],
+    return {"uptime": time.time() - a.started, "cameras": [c.info() for cid, c in a.cameras.items() if ok is None or cid in ok],
             "detector": det, "storage": a.storage_stats,
             "mqtt": {"enabled": a.mqtt is not None, "connected": bool(a.mqtt and a.mqtt.connected)},
             "faces": a.faces is not None, "plates": a.plates is not None,
@@ -668,10 +745,15 @@ async def export_range(cam_id: str, start: float, end: float):
 
 # ------------------------------------------------------------------ events
 @api.get("/api/events")
-def list_events(camera: str | None = None, label: str | None = None, zone: str | None = None,
+def list_events(request: Request, camera: str | None = None, label: str | None = None, zone: str | None = None,
                 sub_label: str | None = None, after: float | None = None, before: float | None = None,
                 favorite: bool | None = None, limit: int = 100):
-    evs = A().db.events(camera, label, zone, sub_label, after, before, favorite, min(limit, 500))
+    ok = allowed_cams(request)
+    if ok is not None and camera and camera not in ok:
+        return []
+    evs = A().db.events(camera, label, zone, sub_label, after, before, favorite, min(limit, 500) * (1 if ok is None or camera else 4))
+    if ok is not None:
+        evs = [e for e in evs if e["camera"] in ok][:min(limit, 500)]
     for e in evs:
         e["active"] = e["id"] in A().active_events
     return evs
@@ -686,8 +768,19 @@ def get_event(event_id: str):
 
 
 @api.get("/api/episodes")
-def list_episodes(after: float | None = None, before: float | None = None, camera: str | None = None, limit: int = 50):
-    return A().episodes.list(after, before, camera, max(1, min(limit, 200)))
+def list_episodes(request: Request, after: float | None = None, before: float | None = None, camera: str | None = None, limit: int = 50):
+    eps = A().episodes.list(after, before, camera, max(1, min(limit, 200)))
+    ok = allowed_cams(request)
+    if ok is None:
+        return eps
+    out = []
+    for ep in eps:
+        evs = [e for e in ep["events"] if e["camera"] in ok]
+        if evs:
+            out.append({**ep, "events": evs, "cuts": [c for c in ep["cuts"] if c["camera"] in ok],
+                        "cameras": [c for c in ep["cameras"] if c in ok],
+                        "camera_names": [n for c, n in zip(ep["cameras"], ep["camera_names"]) if c in ok]})
+    return out
 
 
 @api.get("/api/episodes/{ep_id}")
@@ -757,6 +850,17 @@ async def event_stream(request: Request):
     """Server-sent events: live event + status updates for the UI."""
     q: asyncio.Queue = asyncio.Queue(maxsize=200)
     A().subscribers.add(q)
+    ok = allowed_cams(request)
+
+    def visible(data: str) -> bool:
+        if ok is None:
+            return True
+        try:
+            m = json.loads(data)
+        except ValueError:
+            return True
+        cam = (m.get("event") or {}).get("camera") or m.get("camera") or (m.get("notice") or {}).get("camera")
+        return not cam or cam in ok
 
     async def gen():
         try:
@@ -764,6 +868,8 @@ async def event_stream(request: Request):
             while not await request.is_disconnected():
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=15)
+                    if not visible(data):
+                        continue
                     yield f"data: {data}\n\n"
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"
@@ -775,8 +881,15 @@ async def event_stream(request: Request):
 
 # ------------------------------------------------------------------ notification centre
 @api.get("/api/notifications")
-def notifications(limit: int = 50, before: float | None = None, kinds: str = ""):
-    return A().notices.list(limit, before, [k for k in kinds.split(",") if k] or None)
+def notifications(request: Request, limit: int = 50, before: float | None = None, kinds: str = ""):
+    r = A().notices.list(limit, before, [k for k in kinds.split(",") if k] or None)
+    ok = allowed_cams(request)
+    u = user_of(request) or {}
+    if ok is not None:
+        r["items"] = [n for n in r["items"] if not n.get("camera") or n["camera"] in ok]
+    if not (u.get("owner") or "settings" in u.get("perms", ())):  # storage/detector notices are for whoever looks after the system
+        r["items"] = [n for n in r["items"] if n["kind"] not in ("storage", "detector", "system")]
+    return r
 
 
 @api.post("/api/notifications/read")
@@ -914,10 +1027,11 @@ from .auth import SESSION_COOKIE, SESSION_DAYS  # noqa: E402
 
 @api.get("/api/auth/status")
 def auth_status(request: Request):
+    from .auth import public_user
     a = A()
-    ok = a.auth.request_ok(request.headers, request.cookies, request.query_params)
-    return {"auth_required": a.auth.enabled, "authenticated": ok,
-            "username": a.cfg.auth.get("username") if ok else None}
+    u = a.auth.identify(request.headers, request.cookies, request.query_params)
+    return {"auth_required": a.auth.enabled, "authenticated": u is not None,
+            "username": u["username"] if u else None, "me": public_user(u) if u else None}
 
 
 @api.post("/api/auth/login")
@@ -926,11 +1040,12 @@ async def login(request: Request):
     a = A()
     if not a.auth.enabled:
         return {"ok": True, "token": None}
-    if not a.auth.check_password(str(body.get("username", "")), str(body.get("password", ""))):
+    who = a.auth.check_password(str(body.get("username", "")).strip(), str(body.get("password", "")))
+    if not who:
         await asyncio.sleep(1)  # slow down guessing
         raise HTTPException(401, "Wrong username or password")
     name = str(body.get("device") or request.headers.get("user-agent", "browser"))[:80]
-    token = a.auth.create(name, "session", SESSION_DAYS)
+    token = a.auth.create(name, "session", SESSION_DAYS, who["id"])
     resp = JSONResponse({"ok": True, "token": token})
     resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
                     secure=request.url.scheme == "https")
@@ -958,28 +1073,101 @@ def session_from_token(request: Request, next: str = "/"):
 
 
 @api.get("/api/auth/tokens")
-def list_tokens():
-    return {"api": A().auth.list("api"), "sessions": A().auth.list("session")}
+def list_tokens(request: Request):
+    uid = (user_of(request) or {}).get("id") or None
+    return {"api": A().auth.list("api", uid), "sessions": A().auth.list("session", uid)}
 
 
 @api.post("/api/auth/tokens")
 async def create_token(request: Request):
     name = str((await request.json()).get("name") or "API token")[:80]
-    return {"token": A().auth.create(name, "api")}
+    return {"token": A().auth.create(name, "api", None, (user_of(request) or {}).get("id"))}
 
 
 @api.delete("/api/auth/tokens/{token_id}")
-def delete_token(token_id: int):
+def delete_token(request: Request, token_id: int):
+    owner = A().auth.token_owner(token_id)
+    me = (user_of(request) or {}).get("id") or 0
+    if owner is None:
+        raise HTTPException(404)
+    if owner != me and not (user_of(request) or {}).get("owner"):
+        raise HTTPException(403, "That isn't your token")
     A().auth.revoke(token_id)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ users (admin)
+@api.get("/api/users")
+def list_users():
+    from .auth import PERMS, ROLES, public_user
+    a = A()
+    return {"users": [public_user(u) for u in a.auth.users()], "owner": a.auth.owner()["username"],
+            "perms": PERMS, "roles": ROLES}
+
+
+async def _save_user(request: Request, uid: int | None):
+    b = await request.json()
+    cams = b.get("cameras")
+    try:
+        new = A().auth.save_user(uid, str(b.get("username") or ""), str(b.get("role") or "member"), list(b.get("perms") or []),
+                                 [str(c) for c in cams] if isinstance(cams, list) else None, b.get("password") or None,
+                                 bool(b.get("disabled")), str(b.get("note") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        if "UNIQUE" in str(e):
+            raise HTTPException(400, "There's already a user with that name")
+        raise
+    return {"ok": True, "id": new}
+
+
+@api.post("/api/users")
+async def create_user(request: Request):
+    return await _save_user(request, None)
+
+
+@api.put("/api/users/{uid}")
+async def update_user(uid: int, request: Request):
+    if not A().auth.db.query("SELECT id FROM users WHERE id=?", (uid,)):
+        raise HTTPException(404)
+    return await _save_user(request, uid)
+
+
+@api.delete("/api/users/{uid}")
+def delete_user(uid: int):
+    A().auth.delete_user(uid)
+    return {"ok": True}
+
+
+@api.post("/api/me/password")
+async def change_my_password(request: Request):
+    """Any user changes their own password (the admin account uses Settings → Account)."""
+    from .auth import verify_password
+    u = user_of(request)
+    b = await request.json()
+    if not u or u.get("owner"):
+        raise HTTPException(400, "The admin account's password is changed in Settings → Account")
+    row = A().auth.db.query("SELECT pw FROM users WHERE id=?", (u["id"],))
+    if not row or not verify_password(str(b.get("current") or ""), row[0]["pw"]):
+        raise HTTPException(400, "Your current password isn't right")
+    try:
+        A().auth.set_password(u["id"], str(b.get("password") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ live (go2rtc proxy: WebRTC / MSE signalling)
 @api.websocket("/api/live/ws")
 async def live_ws(ws: WebSocket, src: str):
+    from .auth import can
     a = A()
-    if not a.auth.request_ok(ws.headers, ws.cookies, ws.query_params):
+    u = a.auth.identify(ws.headers, ws.cookies, ws.query_params)
+    if not u:
         await ws.close(code=4401)
+        return
+    if not can(u, "live", src.split("_sub")[0]):
+        await ws.close(code=4403)
         return
     if not a.go2rtc or not a.go2rtc.healthy or src.split("_sub")[0] not in a.cameras:
         await ws.close(code=4404)
@@ -1260,8 +1448,9 @@ async def _bc_clip(c, path: str):
 async def talk_ws(ws: WebSocket, cam_id: str):
     """Live talk over Reolink's protocol: the browser sends 16-bit mono PCM at the rate given in the "ready"
     message, as binary messages, and closes (or sends "stop") when done."""
+    from .auth import can
     a = A()
-    if not a.auth.request_ok(ws.headers, ws.cookies, ws.query_params):
+    if not can(a.auth.identify(ws.headers, ws.cookies, ws.query_params), "talk", cam_id):
         await ws.close(code=4401)
         return
     cam = a.cameras.get(cam_id)
@@ -1365,6 +1554,9 @@ async def ai_search(request: Request):
     if not q:
         raise HTTPException(400, "query required")
     res = await asyncio.to_thread(A().ai.search, q, str(b.get("tz") or "UTC"), int(b.get("limit", 60)))
+    ok = allowed_cams(request)
+    if ok is not None:
+        res["results"] = [e for e in res["results"] if e.get("camera") in ok]
     for e in res["results"]:
         e["active"] = e["id"] in A().active_events
     return res
@@ -1410,7 +1602,8 @@ async def push_register(request: Request):
     if not token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
         raise HTTPException(400, "expected an Expo push token")
     base = str(b.get("base_url") or "").strip()[:200]
-    A().push.register(token, str(b.get("name") or "Phone")[:80], str(b.get("platform") or ""), base if base.startswith(("http://", "https://")) else "")
+    A().push.register(token, str(b.get("name") or "Phone")[:80], str(b.get("platform") or ""), base if base.startswith(("http://", "https://")) else "",
+                      (user_of(request) or {}).get("id") or 0)
     return {"ok": True}
 
 
@@ -1422,27 +1615,44 @@ async def push_snooze(request: Request):
     return {"ok": True}
 
 
+def _my_devices(request) -> list[dict]:
+    """The admin sees every phone; other users only their own."""
+    u = user_of(request) or {}
+    devs = A().push.devices()
+    return devs if (u.get("owner") or u.get("role") == "admin") else [d for d in devs if d.get("user_id") == u.get("id")]
+
+
+def _my_device(request, token: str):
+    if not any(d["token"] == token for d in _my_devices(request)):
+        raise HTTPException(404, "Phone not found")
+
+
 @api.get("/api/push/devices")
-def push_devices():
-    return {"devices": A().push.devices(), "stats": A().push.stats}
+def push_devices(request: Request):
+    return {"devices": _my_devices(request), "stats": A().push.stats}
 
 
 @api.put("/api/push/devices")
 async def push_update(request: Request):
     b = await request.json()
+    _my_device(request, b["token"])
     A().push.update(b["token"], b.get("filters"), b.get("enabled"), b.get("name"))
     return {"ok": True}
 
 
 @api.post("/api/push/test")
 async def push_test(request: Request):
-    await asyncio.to_thread(A().push.test, (await request.json())["token"])
+    tok = (await request.json())["token"]
+    _my_device(request, tok)
+    await asyncio.to_thread(A().push.test, tok)
     return {"ok": True}
 
 
 @api.delete("/api/push/devices")
 async def push_delete(request: Request):
-    A().push.remove((await request.json())["token"])
+    tok = (await request.json())["token"]
+    _my_device(request, tok)
+    A().push.remove(tok)
     return {"ok": True}
 
 
@@ -1628,7 +1838,18 @@ def system_restart():
 
 
 # ------------------------------------------------------------------ UI state (dashboards, theme, layouts)
-def _ui_path() -> str:
+def _ui_path(request=None) -> str:
+    """Each user has their own dashboards and look; the admin account keeps ui.json."""
+    uid = (user_of(request) or {}).get("id") if request is not None else None
+    if uid:
+        p = os.path.join(A().storage, f"ui-user{uid}.json")
+        if not os.path.exists(p) and os.path.exists(os.path.join(A().storage, "ui.json")):
+            try:  # start new users from the admin's dashboards and theme
+                import shutil
+                shutil.copy(os.path.join(A().storage, "ui.json"), p)
+            except OSError:
+                pass
+        return p
     return os.path.join(A().storage, "ui.json")
 
 
@@ -1658,9 +1879,9 @@ def download_logs():
 
 
 @api.get("/api/ui")
-def get_ui():
+def get_ui(request: Request):
     try:
-        with open(_ui_path()) as f:
+        with open(_ui_path(request)) as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
@@ -1669,10 +1890,11 @@ def get_ui():
 @api.put("/api/ui")
 async def put_ui(request: Request):
     body = await request.json()
-    tmp = _ui_path() + ".tmp"
+    path = _ui_path(request)
+    tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(body, f)
-    os.replace(tmp, _ui_path())
+    os.replace(tmp, path)
     return {"ok": True}
 
 
