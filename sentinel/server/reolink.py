@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from .config import _expand_env
-from .ptz import creds_from_url
+from .ptz import HttpBroken as _PtzHttpBroken, creds_from_url
 
 log = logging.getLogger("sentinel.reolink")
 
@@ -30,6 +30,21 @@ LED_STATES = {"On": "On", "Off": "Off", "KeepOn": "Always on", "KeepOff": "Alway
 
 class ReolinkError(RuntimeError):
     pass
+
+
+class HttpBroken(ReolinkError, _PtzHttpBroken):
+    """The device's web server answers, but its API behind it doesn't (HTTP 5xx, or not JSON). Seen on Reolink NVRs
+    whose internal API service has died: the web page loads, logins fail with 'network error', the API returns 502.
+    Treated like a closed HTTP port: use Reolink's own protocol (port 9000) instead."""
+
+
+def _json(r):
+    if r.status_code >= 500:
+        raise HttpBroken(f"Camera answered HTTP {r.status_code}")
+    try:
+        return r.json()
+    except ValueError:
+        raise HttpBroken(f"Camera answered HTTP {r.status_code} without its API") from None
 
 
 class Session:
@@ -78,7 +93,7 @@ class Session:
                                        "so the device doesn't lock the account; change the password in settings to retry now)")
                 r = self._post("?cmd=Login", [{"cmd": "Login", "param": {
                     "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
-                d = r.json()[0]
+                d = _json(r)[0]
                 if d.get("code") != 0:
                     detail = str((d.get("error") or {}).get("detail", d))
                     if re.search(r"password|user|login|locked", detail, re.I):
@@ -96,10 +111,7 @@ class Session:
             return []
         body = [{"action": 0, **c} for c in cmds]
         r = self._post(f"?cmd={cmds[0]['cmd']}&token={self._token()}", body)
-        try:
-            out = r.json()
-        except ValueError:
-            raise ReolinkError(f"Camera answered HTTP {r.status_code}")
+        out = _json(r)
         if isinstance(out, dict):
             out = [out]
         if retry and any(str((o.get("error") or {}).get("detail", "")).lower().find("login") >= 0 or
@@ -223,11 +235,15 @@ class ReolinkCamera:
             self.bc_mode = False
             self.t.pop("_bc_only", None)
             return out
-        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            # HTTP API off or blocked (newer Reolink firmware ships with it off). Use Reolink's own protocol on
-            # port 9000 instead, like the Reolink app and camera.ui. Fewer controls, but lights, siren and presets work.
+        except (httpx.ConnectError, httpx.ConnectTimeout, HttpBroken) as e:
+            # HTTP API off or blocked (newer Reolink firmware ships with it off), or its API service has died (HTTP
+            # 502). Use Reolink's own protocol on port 9000 instead, like the Reolink app and camera.ui. Fewer
+            # controls, but lights, siren and presets work.
             from . import baichuan
-            self.http_error = f"{self.t['host']}:{self.s.port} refused ({e.__class__.__name__})"
+            self.http_error = (f"{self.t['host']}:{self.s.port} isn't working ({e})" if isinstance(e, HttpBroken)
+                               else f"{self.t['host']}:{self.s.port} refused ({e.__class__.__name__})")
+            if isinstance(e, HttpBroken):
+                log.warning("Reolink %s: web API broken (%s); using Reolink's protocol instead", self.t["host"], e)
             if not baichuan.AVAILABLE:
                 raise RuntimeError(f"The camera's HTTP API at {self.http_error}. Turn on HTTP or HTTPS in the Reolink app "
                                    "(Settings → Network → Advanced → Server settings) or update Sentinel for Reolink-protocol support.") from e

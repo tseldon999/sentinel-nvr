@@ -18,6 +18,19 @@ from .config import _expand_env
 log = logging.getLogger("sentinel.ptz")
 
 
+class HttpBroken(RuntimeError):
+    """The device's web server answers but its API doesn't (HTTP 5xx or not JSON): use Reolink's protocol instead."""
+
+
+def _json(r):
+    if r.status_code >= 500:
+        raise HttpBroken(f"Camera answered HTTP {r.status_code}")
+    try:
+        return r.json()
+    except ValueError:
+        raise HttpBroken(f"Camera answered HTTP {r.status_code} without its API") from None
+
+
 def creds_from_url(url: str) -> tuple[str | None, str | None, str | None]:
     try:
         p = urlsplit(_expand_env(url or ""))
@@ -75,7 +88,7 @@ class ReolinkPTZ(PTZ):
     def _login(self):
         r = self.http.post(f"{self.base}?cmd=Login", json=[{"cmd": "Login", "param": {
             "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
-        data = r.json()[0]
+        data = _json(r)[0]
         if data.get("code") != 0:
             raise RuntimeError(f"Reolink login failed: {data.get('error', data)}")
         tok = data["value"]["Token"]
@@ -98,7 +111,7 @@ class ReolinkPTZ(PTZ):
             return self._bc_cmd(cmd, param)
         try:
             return self._http_cmd(cmd, param, retry)
-        except (httpx.ConnectError, httpx.ConnectTimeout):
+        except (httpx.ConnectError, httpx.ConnectTimeout, HttpBroken):
             from . import baichuan
             if not baichuan.AVAILABLE:
                 raise
@@ -113,7 +126,7 @@ class ReolinkPTZ(PTZ):
             if not self.token or time.time() > self.token_exp:
                 try:
                     self._login()
-                except (httpx.ConnectError, httpx.ConnectTimeout):
+                except (httpx.ConnectError, httpx.ConnectTimeout, HttpBroken):
                     from . import baichuan
                     if not baichuan.AVAILABLE:
                         raise
@@ -127,7 +140,7 @@ class ReolinkPTZ(PTZ):
         if self.bc:
             return self._bc_cmd(cmd, param)
         r = self.http.post(f"{self.base}?cmd={cmd}&token={tok}", json=[{"cmd": cmd, "param": param}])
-        data = r.json()[0]
+        data = _json(r)[0]
         if data.get("code") != 0:
             if "token" in str(data).lower() or "login" in str(data).lower():
                 with self.lock:
