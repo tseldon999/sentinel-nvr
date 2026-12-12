@@ -208,7 +208,10 @@ def reolink_flv(c, storage: str) -> dict | None:
     stream_type: auto (sub always FLV, main FLV when H.264 <= 5MP), flv (both), rtsp (off)."""
     from urllib.parse import quote
     mode = (getattr(c, "stream_type", None) or "auto").lower()
-    if mode == "rtsp":
+    if mode != "flv":
+        # Automatic = RTSP. Seen on a real Reolink NVR: whenever Sentinel pulled the detection streams over
+        # HTTP-FLV, the NVR's web server fell over (HTTP 502, its own web login failing) until Sentinel stopped;
+        # on RTSP all channels ran steadily. FLV stays available per camera ("HTTP-FLV").
         return None
     try:
         from .reolink import target_for
@@ -235,8 +238,7 @@ def reolink_flv(c, storage: str) -> dict | None:
     # Automatic: detection (sub) stream over FLV, main stream over RTSP. Seen on a real NVR: with both streams
     # of every channel on RTSP the NVR runs out of RTSP sessions and every detection stream fails; with both on
     # FLV its web server can't keep up and everything drops every few minutes. Split, it was steady.
-    use_main = mode == "flv"
-    return {"main": base + "main.bcs" if use_main else None, "sub": base + "ext.bcs"}
+    return {"main": base + "main.bcs", "sub": base + "ext.bcs"}
 
 
 _port_cache: dict[tuple, tuple[float, bool]] = {}

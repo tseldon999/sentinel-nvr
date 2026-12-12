@@ -297,17 +297,21 @@ class App:
 
     # ------------------------------------------------------------------ snapshots
     def fetch_snapshot(self, cam) -> np.ndarray | None:
-        """Hi-res still: the Reolink API (logged-in session, works over HTTPS and with any password characters),
-        else the camera's snapshot URL. None if neither answers."""
-        try:
-            from .reolink import snapshot
-            data = snapshot(cam)
-            if data:
-                img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                if img is not None:
-                    return img
-        except Exception as e:  # noqa: BLE001
-            log.debug("[%s] Reolink snapshot failed: %s", cam.id, e)
+        """Hi-res still from the camera's main stream, through go2rtc (RTSP: no load on an NVR's web server, which
+        on Reolink NVRs falls over when it's asked for snapshots and streams). The camera's snapshot URL is only
+        the fallback when go2rtc isn't running. None if neither answers."""
+        import httpx
+        g = self.go2rtc
+        if g and g.healthy:
+            try:
+                r = httpx.get(f"{g.api}/api/frame.jpeg", params={"src": cam.id}, timeout=8)
+                if r.status_code == 200 and r.content:
+                    img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        return img
+            except Exception as e:  # noqa: BLE001
+                log.debug("[%s] go2rtc frame failed: %s", cam.id, e)
+            return None
         if not cam.snapshot_url:
             return None
         import httpx
@@ -1386,7 +1390,7 @@ async def reolink_state(cam_id: str, fresh: int = 0):
             raise HTTPException(502, f"Couldn't reach Home Assistant: {e}")
     rc = reolink_for(cam_id)
     try:
-        if fresh or time.time() - rc.probed > 4:
+        if fresh or time.time() - rc.probed > 30:  # the page polls; don't make the NVR answer every few seconds
             return await asyncio.to_thread(rc.refresh)
         return rc.state()
     except Exception as e:  # noqa: BLE001

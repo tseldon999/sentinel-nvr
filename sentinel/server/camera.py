@@ -541,6 +541,9 @@ class Camera:
         camera, in the background. Keeps the small one if the camera doesn't answer within a few seconds."""
         if getattr(self, "_hires_busy", False) or getattr(self, "_hires_off_until", 0) > time.time():
             return
+        if time.time() - getattr(self, "_hires_at", 0) < 15:  # at most one full-resolution grab per camera every 15 s
+            return
+        self._hires_at = time.time()
         self._hires_busy = True
 
         def job():
