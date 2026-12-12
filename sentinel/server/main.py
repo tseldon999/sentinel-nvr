@@ -152,8 +152,8 @@ class App:
             old.stop()
         self.ptz_cache.pop(cam_id, None)
         if self.go2rtc:
-            self.go2rtc.reload()
-            time.sleep(1.5)
+            if not self.go2rtc.update_camera(cam_id):
+                time.sleep(1.5)  # full restart: give go2rtc a moment before the camera reconnects
         c = self.cfg.cameras.get(cam_id)
         if c and c.enabled:
             cam = Camera(self, c)

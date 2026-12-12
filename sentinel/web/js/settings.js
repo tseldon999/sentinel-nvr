@@ -574,7 +574,7 @@ function CameraEditor(body, id) {
       if (!body2.detect_url) body2.detect_url = body2.record_url;
       try {
         const r = await api(`api/settings/cameras/${isNew ? newId : id}`, { method: "PUT", json: { ...body2, id: isNew ? newId : (body2.id || id) } });
-        S.config = await api("api/config"); note("Camera saved", "Streams restarted"); go(`#/settings/cameras/${r.id}`);
+        S.config = await api("api/config"); note("Camera saved", "Its streams were reconnected"); go(`#/settings/cameras/${r.id}`);
       } catch (e) { errToast(e); }
     } }, isNew ? "Add camera" : "Save camera")));
 }

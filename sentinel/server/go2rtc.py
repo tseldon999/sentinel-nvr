@@ -92,9 +92,41 @@ class Go2RTC:
             time.sleep(0.1)
 
     def reload(self):
-        """Rewrite the config and restart go2rtc (after camera changes)."""
+        """Rewrite the config and restart go2rtc. Drops every camera's streams: prefer update_camera()."""
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
+
+    def update_camera(self, cid: str) -> bool:
+        """Swap one camera's streams in the running go2rtc through its API, leaving every other camera's streams
+        (and the NVR sessions behind them) alone. Streams of cameras that no longer exist are removed too.
+        Falls back to a full reload if go2rtc isn't up or the API refuses."""
+        import httpx
+        if not (self.proc and self.proc.poll() is None and self.healthy):
+            self.reload()
+            return False
+        try:
+            conf = self.build_config()
+            want = conf["streams"]
+            with open(self.conf_path, "w") as f:  # so a later restart starts from the same streams
+                yaml.safe_dump(conf, f, sort_keys=False)
+            os.chmod(self.conf_path, 0o600)
+            with httpx.Client(base_url=self.api, timeout=5) as h:
+                have = h.get("/api/streams").json() or {}
+                for name in have:
+                    if name not in want:
+                        h.delete("/api/streams", params={"src": name})
+                for name in (cid, f"{cid}_sub"):
+                    if name in have:
+                        h.delete("/api/streams", params={"src": name})
+                    if name in want:
+                        params = [("name", name)] + [("src", s) for s in want[name] if s]
+                        h.put("/api/streams", params=params).raise_for_status()
+            log.info("updated streams for %s without restarting the others", cid)
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("couldn't update %s's streams in place (%s); restarting go2rtc", cid, e)
+            self.reload()
+            return False
 
     def stop(self):
         self.running = False
