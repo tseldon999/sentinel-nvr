@@ -263,7 +263,7 @@ class ReolinkCamera:
             ab = self.s.one("GetAbility", {"User": {"userName": self.t["username"]}}).get("Ability", {})
             chs = ab.get("abilityChn") or [{}]
             self.ability, self.chn = ab, (chs[self.ch] if self.ch < len(chs) else {})
-        res = self.s.batch([{"cmd": c, "action": self.ACTION.get(c, 0), "param": {"channel": self.ch}} for c in self.GETS])
+        res = self._gets(self.GETS)
         self.answers = {c: r for c, r in zip(self.GETS, res)}
         self.raw = {c: (r.get("value") or {}) for c, r in zip(self.GETS, res) if r.get("code") == 0}
         for c, r in zip(self.GETS, res):
@@ -276,6 +276,39 @@ class ReolinkCamera:
             self.raw["chimes"] = {c["deviceId"]: (o.get("value") or {}).get("DingDong", {}) for c, o in zip(chimes, opt) if o.get("code") == 0}
         self.probed = time.time()
         return self.state()
+
+    def _gets(self, cmds: list[str]) -> list[dict]:
+        """Read commands in one request; if the device's web service chokes on that (seen: an NVR answering HTTP 502
+        to a 25-command batch while single commands work), read them in small groups, then one at a time,
+        remembering any single command it can't answer so it isn't asked again."""
+        skip = getattr(self, "_skip_cmds", set())
+        want = [c for c in cmds if c not in skip]
+        mk = lambda c: {"cmd": c, "action": self.ACTION.get(c, 0), "param": {"channel": self.ch}}  # noqa: E731
+        got: dict[str, dict] = {}
+        chunk = getattr(self, "_chunk", len(want) or 1)
+        try:
+            for i in range(0, len(want), chunk):
+                part = want[i:i + chunk]
+                for c, r in zip(part, self.s.batch([mk(c) for c in part])):
+                    got[c] = r
+        except HttpBroken:
+            if chunk == 1:
+                raise
+            self._chunk = 5 if chunk > 5 else 1
+            log.info("Reolink %s ch%s: web API fails on %d commands at once; reading %d at a time",
+                     self.t["host"], self.ch, chunk, self._chunk)
+            for c in want:
+                if c in got:
+                    continue
+                try:
+                    got[c] = self.s.batch([mk(c)])[0]
+                except HttpBroken:
+                    skip.add(c)
+                    got[c] = {"cmd": c, "code": 1, "error": {"detail": "the device's web API fails on this command"}}
+            self._skip_cmds = skip
+            if len(skip) == len(want):
+                raise HttpBroken("Camera answered HTTP 502 to every command")
+        return [got.get(c, {"cmd": c, "code": 1, "error": {"detail": "skipped: the device's web API fails on it"}}) for c in cmds]
 
     def debug(self) -> dict:
         """What the camera answered to each command, for the Details view."""
