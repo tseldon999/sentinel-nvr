@@ -888,7 +888,7 @@ function CameraView(root, parts, q) {
   let mode = "live", follow = true, muted = true, overlays = view.boxes, rate = 1;
 
   // ---- stage
-  const stage = h("div", { class: "stage", "data-fit": view.fit, "data-rot": String(view.rotate), "data-badge": view.badge ? "1" : "0", style: { "--stage-h": localStorage.getItem("stageH") || "64vh" } });
+  const stage = h("div", { class: "stage", "data-fit": view.fit, "data-rot": String(view.rotate), "data-badge": view.badge ? "1" : "0", style: { "--stage-h": layout("stageH", "64vh") } });
   const blurBg = h("img", { class: "blur-bg", hidden: true, alt: "" });
   const scrubImg = h("img", { class: "scrub", hidden: true, alt: "" });
   const msg = h("div", { class: "msg", hidden: true }, iconEl("noVideo"), h("b", {}, "No recording"), h("span", {}, "Nothing was recorded at this time"));
@@ -1076,20 +1076,22 @@ function CameraView(root, parts, q) {
     onLive: () => enterLive(),
     onEvent: (ev) => enterPlayback(ev.start - pre),
   });
-  const zoomV = Number(localStorage.getItem("vtZoom") || 35);
+  const zoomV = Number(layout("vtZoom", 35));
   const sppOf = (v) => 0.2 * Math.pow(300, v / 100);
   vt.setZoom(sppOf(zoomV));
-  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); localStorage.setItem("vtZoom", e.target.value); } });
+  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom", +e.target.value) });
   vt.onZoom = () => (zoom.value = Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
   const dateIn = h("input", { type: "date", onchange: (e) => { if (!e.target.value) return; const t = new Date(e.target.value + "T12:00") / 1000; enterPlayback(Math.min(t, now() - 5)); } });
   const dateLbl = h("span", {});
   const detList = h("div", { class: "det-list", hidden: true });
   const findBox = h("div", { class: "det-list", hidden: true });
-  const tabs = ["Timeline", "Detections", "Find"].map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: (e) => {
-    tabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on");
+  const showRTab = (i, user) => {
+    tabs.forEach((b, j) => b.classList.toggle("on", j === i));
     vtHost.hidden = i !== 0; detList.hidden = i !== 1; findBox.hidden = i !== 2;
-    if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2) $("input", findBox)?.focus();
-  } }, n));
+    if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2 && user) $("input", findBox)?.focus();
+    if (user) setLayout("cvTab", i);
+  };
+  const tabs = ["Timeline", "Detections", "Find"].map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: () => showRTab(i, true) }, n));
   rbody.append(vtHost, detList, findBox);
   const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
   const right = h("div", { class: "cv-right" },
@@ -1134,7 +1136,7 @@ function CameraView(root, parts, q) {
   const dbody = h("div", { class: "dbody" });
   const canRec = can("recordings", camId);
   const dtabs = (canRec ? ["Recordings", "Cameras"] : ["Cameras"]).map((n, i) => h("button", { class: i === 0 ? "on" : "",
-    onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); n === "Cameras" ? showCams() : showRecs(); } }, n));
+    onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); setLayout("cvDrawer", n); n === "Cameras" ? showCams() : showRecs(); } }, n));
   let stopCams = null;
   async function showRecs() {
     stopCams?.(); stopCams = null;
@@ -1152,25 +1154,27 @@ function CameraView(root, parts, q) {
   const handle = h("div", { class: "drag-handle", title: "Drag to resize" });
   handle.addEventListener("pointerdown", (e) => {
     handle.setPointerCapture(e.pointerId); const sy = e.clientY, h0 = stage.offsetHeight;
-    const mv = (ev) => { const v = `${Math.max(200, Math.min(innerHeight - 200, h0 + ev.clientY - sy))}px`; stage.style.setProperty("--stage-h", v); localStorage.setItem("stageH", v); };
-    const up = () => { handle.removeEventListener("pointermove", mv); handle.removeEventListener("pointerup", up); };
+    const mv = (ev) => { const v = `${Math.max(200, Math.min(innerHeight - 200, h0 + ev.clientY - sy))}px`; stage.style.setProperty("--stage-h", v); last = v; };
+    let last = null;
+    const up = () => { handle.removeEventListener("pointermove", mv); handle.removeEventListener("pointerup", up); if (last) setLayout("stageH", last); };
     handle.addEventListener("pointermove", mv); handle.addEventListener("pointerup", up);
   });
 
   // Timeline width: drag the grip between the player and the timeline; the arrow hides it.
-  const cvEl = h("div", { class: "cv", style: { "--tl-w": `${Math.max(280, Math.min(900, +(localStorage.getItem("tlW") || 380)))}px` } });
-  const setCollapsed = (on) => { cvEl.classList.toggle("tl-hidden", on); localStorage.setItem("tlHidden", on ? "1" : ""); if (!on) requestAnimationFrame(() => vt.draw()); };
+  const cvEl = h("div", { class: "cv", style: { "--tl-w": `${Math.max(280, Math.min(900, +layout("tlW", 380) || 380))}px` } });
+  const setCollapsed = (on) => { cvEl.classList.toggle("tl-hidden", on); setLayout("tlHidden", on ? "1" : ""); if (!on) requestAnimationFrame(() => vt.draw()); };
   const vgrip = h("div", { class: "tl-grip", title: "Drag to resize the timeline", role: "separator", "aria-orientation": "vertical" });
   vgrip.addEventListener("pointerdown", (e) => {
     vgrip.setPointerCapture(e.pointerId); const sx = e.clientX, w0 = right.offsetWidth; vgrip.classList.add("on");
-    const mv = (ev) => { const w = Math.max(280, Math.min(Math.min(900, innerWidth - 600), w0 - (ev.clientX - sx))); cvEl.style.setProperty("--tl-w", `${w}px`); localStorage.setItem("tlW", w); vt.draw(); };
-    const up = () => { vgrip.classList.remove("on"); vgrip.removeEventListener("pointermove", mv); vgrip.removeEventListener("pointerup", up); };
+    let last = null;
+    const mv = (ev) => { const w = Math.max(280, Math.min(Math.min(900, innerWidth - 600), w0 - (ev.clientX - sx))); cvEl.style.setProperty("--tl-w", `${w}px`); last = w; vt.draw(); };
+    const up = () => { vgrip.classList.remove("on"); vgrip.removeEventListener("pointermove", mv); vgrip.removeEventListener("pointerup", up); if (last) setLayout("tlW", last); };
     vgrip.addEventListener("pointermove", mv); vgrip.addEventListener("pointerup", up);
   });
-  vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); localStorage.setItem("tlW", 380); vt.draw(); });
+  vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); setLayout("tlW", 380); vt.draw(); });
   cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
       h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs), dbody)), vgrip, right);
-  if (localStorage.getItem("tlHidden")) cvEl.classList.add("tl-hidden");
+  if (layout("tlHidden", "")) cvEl.classList.add("tl-hidden");
   root.append(cvEl);
 
   // ---- data + clocks
@@ -1213,7 +1217,12 @@ function CameraView(root, parts, q) {
         location.href = `api/cameras/${camId}/export.mp4?start=${s}&end=${e}`; m.close(); } }, "Download MP4"))), { width: "560px" });
   }
 
-  setBadge(); if (canRec) showRecs(); else { showCams(); cvEl.classList.add("tl-hidden", "no-rec"); }
+  setBadge();
+  if (!canRec) { showCams(); cvEl.classList.add("tl-hidden", "no-rec"); }
+  else if (layout("cvDrawer", "") === "Cameras" && dtabs[1]) dtabs[1].click();  // reopen the drawer tab you left on
+  else showRecs();
+  const rt = +layout("cvTab", 0) || 0;
+  if (canRec && rt) showRTab(rt, false);
   if (q.t) enterPlayback(Number(q.t)); else enterLive();
   loadTimeline(true);
   if (q.ptz && C.ptz) togglePtz();

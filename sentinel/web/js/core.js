@@ -111,7 +111,10 @@ function h(tag, attrs = {}, ...kids) {
     if (v == null || v === false) continue;
     if (k === "class") el.className = v;
     else if (k === "html") el.innerHTML = v;
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "style" && typeof v === "object") {
+      // CSS variables (--x) only take effect through setProperty; assigning them like normal properties is ignored.
+      for (const [sk, sv] of Object.entries(v)) { if (sk.startsWith("--")) el.style.setProperty(sk, sv); else el.style[sk] = sv; }
+    }
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "icon") el.prepend(iconEl(v, attrs.iconClass || "ic sm"));
     else if (k === "iconClass") continue;
@@ -314,8 +317,7 @@ const LOGO = '<svg viewBox="0 0 24 24" class="i" style="width:30px;height:30px;s
 // ============================================================================ shell
 const NAV = [
   ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections", "", "recordings"], ["film", "#/episodes", "Episodes", "", "recordings"], "sep",
-  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk", "recordings"], ["face", "#/faces", "Faces", "desk", "recordings"], ["server", "#/system", "System", "", "settings"], "sep",
-  ["gear", "#/settings", "Settings"],
+  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk", "recordings"], ["face", "#/faces", "Faces", "desk", "recordings"], ["server", "#/system", "System", "", "settings"],
 ];
 /** What the signed-in user may do (the admin account and admins can do everything). camera: limited to that camera too. */
 const can = (perm, camera) => {
@@ -340,6 +342,7 @@ function renderShell() {
   const who = S.user || "Account";
   const acct = h("button", { class: "acct", "aria-label": "Account menu", onclick: () => menu(acct, [
     ["user", `Signed in as ${who}`, () => go("#/settings/account")],
+    ["gear", "Settings", () => go("#/settings")],
     ["palette", "Appearance", () => go("#/settings/appearance")],
     ...(can("users") ? [["user", "Users", () => go("#/settings/users")]] : []),
     ["sidebar", $(".app").classList.contains("expanded") ? "Compact menu" : "Show menu labels", () => {
@@ -480,11 +483,55 @@ function browserNotify(ev) {
 // ============================================================================ router
 let cleanup = [];
 const onCleanup = (fn) => cleanup.push(fn);
+// Settings open as a popup over the page you were on: `mounted` is that page's hash, kept alive underneath.
+let mounted = null, sheet = null, sheetCleanup = [];
+const isSettings = (hash) => /^#\/settings(\/|\?|$)/.test(hash || "");
+function closeSettings() { location.hash = mounted || "#/home"; }
+function dropSheet() {
+  sheetCleanup.forEach((fn) => { try { fn(); } catch {} });
+  sheetCleanup = [];
+  sheet?.remove(); sheet = null;
+  document.body.classList.remove("sheet-open");
+}
+function openSheet(parts, q) {
+  sheetCleanup.forEach((fn) => { try { fn(); } catch {} });
+  $$(".popover").forEach((p) => p.remove());
+  if (!sheet) {
+    sheet = h("div", { class: "s-overlay", onmousedown: (e) => { if (e.target === sheet) closeSettings(); } },
+      h("div", { class: "s-sheet", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
+        h("div", { class: "s-sheet-body" }),
+        h("button", { class: "s-close icon-btn", title: "Close (Esc)", "aria-label": "Close settings", html: icon("x"), onclick: closeSettings })));
+    document.body.append(sheet);
+    document.body.classList.add("sheet-open");
+  }
+  const box = $(".s-sheet-body", sheet);
+  box.replaceChildren();
+  const under = cleanup; cleanup = [];
+  SettingsView(box, parts, q);
+  sheetCleanup = cleanup; cleanup = under;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && sheet && !$(".modal-bg, .popover")) closeSettings();
+});
 function route() {
+  const hash = location.hash || "#/home";
+  const [path0, query0] = hash.slice(2).split("?");
+  if (isSettings(hash) && !EMBED) {
+    if (!mounted) { mounted = "#/home"; mountView("#/home"); }  // opened straight from a link: put home behind it
+    openSheet(path0.split("/"), Object.fromEntries(new URLSearchParams(query0 || "")));
+    return;
+  }
+  const wasOpen = !!sheet;
+  dropSheet();
+  if (wasOpen && hash === mounted) return;  // closing settings: the page underneath is still there, as you left it
+  mountView(hash);
+}
+function mountView(hash) {
+  mounted = hash;
   cleanup.forEach((fn) => { try { fn(); } catch {} });
   cleanup = [];
   $$(".popover").forEach((p) => p.remove());
-  const [path, query] = location.hash.slice(2).split("?");
+  const [path, query] = hash.slice(2).split("?");
   const parts = path.split("/");
   const q = Object.fromEntries(new URLSearchParams(query || ""));
   const view = $("#view");
@@ -497,6 +544,9 @@ function route() {
   (views[section] || HomeView)(view, parts, q);
 }
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+/** Layout choices (panel sizes, open tabs) saved to the account, so they're the same in every browser and the app. */
+const layout = (key, def) => { const v = S.ui?.layout?.[key]; if (v !== undefined && v !== null) return v; try { const l = localStorage.getItem(key); if (l !== null && l !== "") return l; } catch {} return def; };
+const setLayout = (key, val) => { S.ui.layout = { ...(S.ui.layout || {}), [key]: val }; try { localStorage.setItem(key, val ?? ""); } catch {} saveUI(); };
 
 // ============================================================================ boot
 async function boot() {
