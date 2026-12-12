@@ -176,7 +176,10 @@ def reolink_flv(c, storage: str) -> dict | None:
     stream_type: auto (sub always FLV, main FLV when H.264 <= 5MP), flv (both), rtsp (off)."""
     from urllib.parse import quote
     mode = (getattr(c, "stream_type", None) or "auto").lower()
-    if mode == "rtsp":
+    if mode != "flv":
+        # Automatic = RTSP. FLV goes through the NVR's web server, which on some NVRs can't take every
+        # channel's streams at once and drops all of them (seen on a real NVR: steady on RTSP, dropping every
+        # few minutes on FLV). FLV stays available per camera for cameras whose RTSP is the flaky one.
         return None
     try:
         from .reolink import target_for
