@@ -54,6 +54,8 @@ const ICONS = {
   upload: '<path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 19.5h16"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  alert: '<path d="M12 3.5 2.8 19.5h18.4L12 3.5z"/><path d="M12 10v4.5M12 17h.01"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m14 6 4 4"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
@@ -184,14 +186,38 @@ const on = (fn) => { S.listeners.add(fn); return () => S.listeners.delete(fn); }
 const emit = (msg) => S.listeners.forEach((fn) => { try { fn(msg); } catch (e) { console.error(e); } });
 const saveUI = debounce(() => api("api/ui", { method: "PUT", json: S.ui }).catch(() => {}), 500);
 
-function toast(content, onclick, ms = 6000) {
-  const el = h("div", { class: "toast", onclick: () => { onclick?.(); el.remove(); } }, ...[].concat(content));
-  $("#toasts").append(el);
-  setTimeout(() => el.remove(), ms);
-  while ($("#toasts").children.length > 4) $("#toasts").firstChild.remove();
+/** Toasts: a small card at the bottom right. kind sets the icon and colour (success, error, warn, info),
+ *  or pass img (event thumbnail) / dot (notice colour). Hover pauses the timer; click opens, × closes. */
+const TOAST_KIND = { success: ["check", "var(--good)"], error: ["alert", "var(--bad)"], warn: ["alert", "var(--warn)"], info: ["info", "var(--live)"] };
+function toastX({ kind = "info", title: t = "", body = "", img = null, dot = null, label = null, onclick = null, ms = 5000 } = {}) {
+  const host = $("#toasts");
+  const [ic, col] = TOAST_KIND[kind] || TOAST_KIND.info;
+  const color = dot || (label ? colorOf(label) : col);
+  const lead = img
+    ? h("div", { class: "tst-img" }, h("img", { src: img, alt: "" }), label && h("span", { class: "tst-tag", style: { background: color }, html: icon(kindIcon(label), "ic") }))
+    : h("span", { class: "tst-ic", style: { color, background: `color-mix(in srgb, ${color} 16%, transparent)` }, html: icon(dot ? "bell" : ic, "ic") });
+  const bar = h("i", { class: "tst-bar", style: { background: color, animationDuration: `${ms}ms` } });
+  const close = () => { if (!el.isConnected || el.classList.contains("out")) return; el.classList.add("out"); setTimeout(() => el.remove(), 220); };
+  const el = h("div", { class: "tst" + (onclick ? " click" : ""), role: kind === "error" ? "alert" : "status",
+    onclick: (e) => { if (e.target.closest(".tst-x")) return; if (onclick) { onclick(); close(); } } },
+    lead, h("div", { class: "tst-txt" }, h("b", {}, t), body && h("span", {}, body)),
+    h("button", { class: "tst-x", "aria-label": "Dismiss", html: icon("x", "ic"), onclick: close }), bar);
+  // the timer is the bar's animation, so hovering (which pauses it) pauses the toast too
+  bar.addEventListener("animationend", close);
+  host.append(el);
+  while (host.children.length > 4) host.firstChild.remove();
+  return el;
 }
-const note = (msg, sub = "") => toast(h("div", {}, h("b", {}, msg), sub && h("span", {}, sub)), null, 4000);
-const errToast = (e) => note("Something went wrong", String(e.message || e));
+// Older callers: toast(content, onclick, ms) with [img|dot, div(b, span)] content.
+function toast(content, onclick, ms = 6000) {
+  const parts = [].concat(content).filter(Boolean);
+  const img = parts.find((p) => p.tagName === "IMG")?.src;
+  const dot = parts.find((p) => p.classList?.contains("nt-dot"))?.style.background;
+  const txt = parts.find((p) => p.tagName === "DIV");
+  return toastX({ title: $("b", txt)?.textContent || "", body: $("span", txt)?.textContent || "", img, dot, onclick, ms });
+}
+const note = (msg, sub = "", kind = "success") => toastX({ kind, title: msg, body: sub, ms: 4000 });
+const errToast = (e) => toastX({ kind: "error", title: "Something went wrong", body: String(e?.message || e), ms: 7000 });
 
 // ============================================================================ theme
 const DEFAULT_THEME = { mode: "dark", accent: "#e8264a", radius: 18, density: "normal", font: "system", tiles: "rounded",
@@ -416,20 +442,21 @@ function connectStream() {
       S.unread = (S.unread || 0) + 1; updateBell();
       // detections already have their own toast below; show the rest (camera offline, storage, ...)
       if (n.kind !== "detection" && n.kind !== "package_removed" && !msg.muted)
-        toast([h("i", { class: "nt-dot big", style: { background: NOTICE_COLOR[n.kind] } }), h("div", {}, h("b", {}, n.title), h("span", {}, n.body))], () => openNotice(n));
+        toastX({ kind: n.kind === "camera_online" ? "success" : ["camera_offline", "storage", "detector"].includes(n.kind) ? "warn" : "info",
+          title: n.title, body: n.body, onclick: () => openNotice(n), ms: 7000 });
     }
     if (msg.type === "notice_mute") { S.mutedUntil = msg.muted_until; updateBell(); }
     if ((S.mutedUntil || 0) > now() && msg.type?.startsWith("event_")) return;  // muted: no detection pop-ups
     if (msg.type === "event_package_removed") {
       const ev = msg.event;
-      toast([h("img", { src: `api/events/${ev.id}/thumb.jpg` }), h("div", {}, h("b", {}, "Package picked up"), h("span", {}, `${camName(ev.camera)} · ${fmtTime(ev.removed_at || now())}`))],
-        () => go(`#/camera/${ev.camera}?t=${Math.floor((ev.removed_at || now()) - 60)}`));
+      toastX({ img: `api/events/${ev.id}/thumb.jpg`, label: "package", title: "Package picked up", body: `${camName(ev.camera)} · ${fmtTime(ev.removed_at || now())}`,
+        onclick: () => go(`#/camera/${ev.camera}?t=${Math.floor((ev.removed_at || now()) - 60)}`), ms: 8000 });
     }
     if (msg.type === "event_new") {
       const ev = msg.event;
       const t = S.ui.theme?.toasts ?? true;
-      if (t) toast([h("img", { src: `api/events/${ev.id}/thumb.jpg?t=${Date.now()}` }),
-        h("div", {}, h("b", {}, `${title(ev.label)} detected`), h("span", {}, `${camName(ev.camera)} · ${fmtTime(ev.start)}`))], () => openEvent(ev.id));
+      if (t) toastX({ img: `api/events/${ev.id}/thumb.jpg?t=${Date.now()}`, label: ev.label, title: `${title(ev.sub_label || ev.label)} at ${camName(ev.camera)}`,
+        body: fmtTime(ev.start), onclick: () => openEvent(ev.id), ms: 6000 });
       browserNotify(ev);
     }
   };
