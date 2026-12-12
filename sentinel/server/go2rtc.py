@@ -226,6 +226,12 @@ def reolink_flv(c, storage: str) -> dict | None:
         # instead of using RTSP. Checked again whenever go2rtc's config is rebuilt.
         log.warning("Reolink %s: web port %s isn't answering, using RTSP only for %s", t["host"], t["port"], getattr(c, "name", ""))
         return None
+    why = _api_broken(t)
+    if why:
+        # The port answers but the web server behind it doesn't work (seen: HTTP 502 on every request, the NVR's own
+        # web login failing). FLV goes through that same server and would stall, so use RTSP only.
+        log.warning("Reolink %s: web API isn't working (%s), using RTSP only for %s", t["host"], why, getattr(c, "name", ""))
+        return None
     # Automatic: detection (sub) stream over FLV, main stream over RTSP. Seen on a real NVR: with both streams
     # of every channel on RTSP the NVR runs out of RTSP sessions and every detection stream fails; with both on
     # FLV its web server can't keep up and everything drops every few minutes. Split, it was steady.
@@ -250,6 +256,25 @@ def _port_open(host: str, port: int, timeout: float = 1.5) -> bool:
         ok = False
     _port_cache[key] = (time.time(), ok)
     return ok
+
+
+_api_cache: dict[tuple, tuple[float, str]] = {}
+
+
+def _api_broken(t: dict) -> str:
+    """'' if the Reolink HTTP API logs in, else why not (cached a minute: every channel of an NVR asks)."""
+    from .reolink import Session
+    key = (t["host"], int(t["port"]), t.get("username"))
+    hit = _api_cache.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    why = ""
+    try:
+        Session.get(t["host"], int(t["port"]), bool(t.get("https")), t["username"], t["password"] or "")._token()
+    except Exception as e:  # noqa: BLE001
+        why = str(e)[:120] or e.__class__.__name__
+    _api_cache[key] = (time.time(), why)
+    return why
 
 
 def _tag(url: str, tag: str) -> str:

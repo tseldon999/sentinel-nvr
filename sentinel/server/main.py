@@ -440,7 +440,7 @@ import re as _re  # noqa: E402
 # The first match wins. Anything not listed only needs a signed-in user.
 _RULES = [
     ("*", r"^/api/users", "users"),
-    ("*", r"^/api/(settings|test-stream|discover|system/restart|backup|logs|ai/backfill|ai/test)", "settings"),
+    ("*", r"^/api/(settings|test-stream|discover|system/restart|system/streams|backup|logs|ai/backfill|ai/test)", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(detect|record|zones)$", "settings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/reolink/debug$", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(ptz|ptz/presets|reolink/ptz)$", "ptz"),
@@ -578,13 +578,49 @@ def get_status(request: Request):
     det = a.detector.stats if a.detector else {"error": getattr(a, "detector_error", "not loaded")}
     det = {**det, "packages": (a.package_detector.stats if a.package_detector else
                                ("built into main model" if a.detector and "package" in a.detector.labels else "off"))}
-    return {"uptime": time.time() - a.started, "cameras": [c.info() for cid, c in a.cameras.items() if ok is None or cid in ok],
+    return {"version": sentinel_version(), "uptime": time.time() - a.started, "cameras": [c.info() for cid, c in a.cameras.items() if ok is None or cid in ok],
             "detector": det, "storage": a.storage_stats,
             "mqtt": {"enabled": a.mqtt is not None, "connected": bool(a.mqtt and a.mqtt.connected)},
             "faces": a.faces is not None, "plates": a.plates is not None,
             "active_events": len(a.active_events), "system": a.system_stats(),
             "go2rtc": {"available": bool(a.go2rtc and a.go2rtc.available), "healthy": bool(a.go2rtc and a.go2rtc.healthy)},
             "ai": a.ai.stats, "push": a.push.stats}
+
+
+@api.get("/api/system/streams")
+def system_streams():
+    """What go2rtc is doing with each camera stream: which source is connected, how much it has received and who
+    is watching. Addresses only, never logins. For working out why a stream drops."""
+    import httpx
+    from urllib.parse import urlsplit
+    g = A().go2rtc
+    if not (g and g.proc and g.proc.poll() is None):
+        return {"running": False, "streams": {}}
+
+    def where(u: str) -> str:
+        u = (u or "").split("#")[0]
+        if u.startswith("ffmpeg:"):
+            u = u[7:]
+        try:
+            p = urlsplit(u)
+            return f"{p.scheme}://{p.hostname or ''}{':' + str(p.port) if p.port else ''}{p.path}"
+        except ValueError:
+            return u.split(":")[0]
+    try:
+        raw = httpx.get(f"{g.api}/api/streams", timeout=5).json() or {}
+    except Exception as e:  # noqa: BLE001
+        return {"running": True, "error": str(e), "streams": {}}
+    out = {}
+    for name, s in raw.items():
+        s = s or {}
+        prods = []
+        for p in s.get("producers") or []:
+            prods.append({"source": where(p.get("url") or p.get("source") or ""),
+                          "connected": bool(p.get("medias") or p.get("receivers") or p.get("bytes_recv")),
+                          "bytes": p.get("bytes_recv") or sum((r.get("bytes") or 0) for r in (p.get("receivers") or [])),
+                          "error": str(p.get("error") or "")[:200]})
+        out[name] = {"producers": prods, "consumers": len(s.get("consumers") or [])}
+    return {"running": True, "streams": out}
 
 
 @api.post("/api/cameras/{cam_id}/detect")
