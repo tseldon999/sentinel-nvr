@@ -267,7 +267,9 @@ function CameraEditor(body, id) {
     } }, "Test");
     return [btn, out];
   };
-  const urlField = (k, l, help, p) => { const [b, out] = testBox(k); const f = formField({ k, l, t: "text", h: help, p }, d); f.querySelector("input").after(h("div", { style: { marginTop: "8px" } }, b)); f.append(out); return f; };
+  const urlField = (k, l, help, p) => {
+    const [b, out] = testBox(k); const f = formField({ k, l, t: "text", h: help, p }, d);
+    const inp = f.querySelector("input"); const row = h("div", { class: "in-row" }); inp.replaceWith(row); row.append(inp, b); f.append(out); return f; };
   body.append(h("h1", {}, isNew ? "Add camera" : `Camera · ${d.name || title(id)}`));
 
   // Reolink quick setup
@@ -275,8 +277,8 @@ function CameraEditor(body, id) {
   const rptz = h("input", { type: "checkbox" }), rtalk = h("input", { type: "checkbox" });
   body.append(secBlock("Reolink quick setup", h("p", {}, "Fill the stream URLs for a Reolink camera from its IP address. RTSP and HTTP must be on in the camera's network settings (Advanced → Server settings)."),
     h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "IP address"), ip), h("div", { class: "field" }, h("label", {}, "Username"), ru), h("div", { class: "field" }, h("label", {}, "Password"), rp)),
-    h("div", { class: "row", style: { gap: "22px", flexWrap: "wrap" } }, h("label", { class: "row" }, h("label", { class: "switch" }, rptz, h("span")), "PTZ camera"),
-      h("label", { class: "row" }, h("label", { class: "switch" }, rtalk, h("span")), "Has a speaker (two-way talk)")),
+    h("div", { class: "field inline" }, h("div", {}, h("label", {}, "PTZ camera")), h("label", { class: "switch" }, rptz, h("span"))),
+    h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Has a speaker (two-way talk)")), h("label", { class: "switch" }, rtalk, h("span"))),
     h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: () => {
       const a = ip.value.trim(); if (!a) return errToast(new Error("Enter the camera's IP address"));
       const auth = `${encodeURIComponent(ru.value)}:${rp.value.startsWith("{") ? rp.value : encodeURIComponent(rp.value)}`;
@@ -284,7 +286,7 @@ function CameraEditor(body, id) {
       d.detect_url = `rtsp://${auth}@${a}:554/Preview_01_sub`;
       d.snapshot_url = `http://${a}/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=sentinel&user=${ru.value}&password=${rp.value}`;
       if (rptz.checked) d.ptz = { type: "reolink", host: a, port: 80, channel: 0 };
-      if (rtalk.checked) { d.talk = "rtsp"; }
+      if (rtalk.checked) { d.talk = "reolink"; d.reolink = { ...(d.reolink || {}), direct: a }; }
       rerender(); note("Stream URLs filled in", "Press Test on each, then Save");
     } }, "Fill in"))));
   const form = h("div");
@@ -304,14 +306,15 @@ function CameraEditor(body, id) {
         isNew ? null : (() => {
           const out = h("span", { class: "muted", style: { fontSize: "13.5px" } });
           const b = h("button", { class: "pill sm", type: "button", onclick: async () => {
-            b.disabled = true; out.textContent = "Asking the camera…";
+            b.disabled = true; out.textContent = "Asking the camera…"; out.style.color = "";
             try {
               const r = await api(`api/cameras/${id}/talk/check`);
               out.style.color = r.supported ? "var(--good)" : "var(--warn)"; out.textContent = r.detail;
               if (r.supported && d.talk === "off") { d.talk = r.mode === "reolink" ? "reolink" : "rtsp"; rerender(); note("Two-way talk turned on", "Save to keep it"); }
             } catch (e) { out.textContent = e.message; }
-            b.disabled = false; } }, "Check this camera");
-          return h("div", { class: "row", style: { gap: "12px", margin: "0 0 14px", flexWrap: "wrap" } }, b, out);
+            b.disabled = false; } }, "Check");
+          return h("div", { class: "field" }, h("label", {}, "Check this camera"), h("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } }, b, out),
+            h("div", { class: "help" }, "Asks the camera which talk method it supports"));
         })(),
         formField({ k: "talk", l: "Talk method", t: "select", o: [["off", "Off"], ["reolink", "Reolink protocol (port 9000, like the Reolink app)"], ["rtsp", "RTSP / ONVIF backchannel (doorbells, Dahua, Amcrest, Hikvision)"], ["exec", "Custom command (e.g. neolink)"]] }, d, () => rerender()),
         d.talk === "rtsp" && formField({ k: "talk_url", l: "Talk stream (optional)", t: "text", h: "Defaults to the main stream URL" }, d),
