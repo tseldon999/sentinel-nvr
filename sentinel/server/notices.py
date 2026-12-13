@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 SYSTEM_KINDS = {"camera_offline", "camera_online", "storage", "system", "detector"}
 
 
+FOREVER = 4102444800.0  # 2100-01-01: "muted until turned back on"
+
+
 class Notices:
     def __init__(self, app):
         self.app = app
@@ -100,7 +103,8 @@ class Notices:
             self.db.execute("DELETE FROM notices")
 
     def mute(self, minutes: float) -> float:
-        until = time.time() + minutes * 60 if minutes > 0 else 0
+        """Mute phone (push) alerts. minutes < 0 = until someone turns them back on."""
+        until = FOREVER if minutes < 0 else time.time() + minutes * 60 if minutes > 0 else 0
         self.set_kv("muted_until", until)
         self.app.broadcast({"type": "notice_mute", "muted_until": until})
         return until

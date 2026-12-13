@@ -137,7 +137,7 @@ class Auth:
         u, p = str(self.cfg.auth.get("username") or ""), str(self.cfg.auth.get("password") or "")
         if u and p and secrets.compare_digest(username.lower(), u.lower()) and secrets.compare_digest(password, p):
             return self.owner()
-        rows = self.db.query("SELECT * FROM users WHERE username=? AND disabled=0", (username,))
+        rows = self.db.query("SELECT * FROM users WHERE lower(username)=lower(?) AND disabled=0", (username,))
         if rows and verify_password(password, rows[0]["pw"]):
             self.db.execute("UPDATE users SET last_login=? WHERE id=?", (time.time(), rows[0]["id"]))
             return self._user(rows[0])

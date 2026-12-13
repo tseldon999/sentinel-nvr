@@ -468,7 +468,7 @@ _RULES = [
     ("POST", r"^/api/cameras/(?P<cam>[^/]+)/(reolink|chimes/\d+)$", "controls"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/talk", "talk"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/export\.mp4$", "export"),
-    ("GET", r"^/api/cameras/(?P<cam>[^/]+)/(recordings|timeline)$", "recordings"),
+    ("GET", r"^/api/cameras/(?P<cam>[^/]+)/(recordings|timeline|days)$", "recordings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/", "live"),
     ("DELETE", r"^/api/events/", "delete"),
     ("GET", r"^/api/events/(?P<ev>[^/]+)/clip\.mp4$", "export"),
@@ -776,6 +776,22 @@ async def live_mp4(cam_id: str, request: Request):
 def recordings(cam_id: str, start: float, end: float):
     cam_or_404(cam_id)
     return A().db.recordings(cam_id, start, end)
+
+
+@api.get("/api/cameras/{cam_id}/days")
+def camera_days(cam_id: str, start: float, end: float, tz: float = 0):
+    """Per local day in [start, end): seconds recorded and number of detections, for the calendar.
+    tz = the browser's UTC offset in minutes (JS getTimezoneOffset); days are numbered from the epoch in local time."""
+    cam_or_404(cam_id)
+    db, off = A().db, -tz * 60
+    rec = db.query("SELECT CAST((start + ?) / 86400 AS INTEGER) AS d, SUM(MIN(end, ?) - MAX(start, ?)) AS secs FROM recordings "
+                   "WHERE camera=? AND start<? AND end>? GROUP BY d", (off, end, start, cam_id, end, start))
+    ev = db.query("SELECT CAST((start + ?) / 86400 AS INTEGER) AS d, COUNT(*) AS n FROM events "
+                  "WHERE camera=? AND start>=? AND start<? GROUP BY d", (off, cam_id, start, end))
+    first = db.query("SELECT MIN(start) AS t FROM recordings WHERE camera=?", (cam_id,))
+    return {"recordings": {str(r["d"]): round(r["secs"] or 0) for r in rec},
+            "events": {str(r["d"]): r["n"] for r in ev},
+            "oldest": (first[0]["t"] if first else None)}
 
 
 @api.get("/api/cameras/{cam_id}/timeline")
@@ -1147,7 +1163,8 @@ def auth_status(request: Request):
     a = A()
     u = a.auth.identify(request.headers, request.cookies, request.query_params)
     return {"auth_required": a.auth.enabled, "authenticated": u is not None,
-            "username": u["username"] if u else None, "me": public_user(u) if u else None}
+            "username": u["username"] if u else None, "me": public_user(u) if u else None,
+            "version": sentinel_version()}
 
 
 @api.post("/api/auth/login")
@@ -2205,7 +2222,12 @@ async def restore(file: UploadFile):
 # ------------------------------------------------------------------ static web UI
 @api.get("/")
 def index():
-    return FileResponse(os.path.join(WEB_DIR, "index.html"), headers={"Cache-Control": "no-cache"})
+    # Version-stamp the scripts and styles so a browser never keeps running last release's UI after an update.
+    v = sentinel_version()
+    html = open(os.path.join(WEB_DIR, "index.html")).read()
+    for f in ("app.css", "js/core.js", "js/players.js", "js/views.js", "js/settings.js"):
+        html = html.replace(f'"{f}"', f'"{f}?v={v}"')
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 api.mount("/", StaticFiles(directory=WEB_DIR), name="web")

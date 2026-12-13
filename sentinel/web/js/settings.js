@@ -268,7 +268,7 @@ async function UsersPage(body) {
 // ============================================================================ appearance
 function AppearancePage(body) {
   const t = { ...DEFAULT_THEME, ...(S.ui.theme || {}) };
-  const apply = () => { S.ui.theme = { ...t }; applyTheme(); saveUI(); };
+  const apply = () => { S.ui.theme = { ...t }; applyTheme(); saveUI(); preview?.isConnected && showPreview(); };
   const seg = (k, opts) => { const btns = opts.map(([v, l]) => h("button", { class: t[k] === v ? "on" : "", onclick: (e) => { t[k] = v; btns.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); apply(); } }, l)); return h("div", { class: "seg" }, btns); };
   const accents = ["#e8264a", "#ff6b35", "#f5b13d", "#34d399", "#14b8a6", "#1aa3ff", "#6366f1", "#a855f7", "#ec4899", "#94a3b8"];
   const sw = accents.map((c) => h("span", { class: "swatch" + (t.accent === c ? " on" : ""), style: { background: c }, onclick: () => { t.accent = c; sw.forEach((s) => s.classList.remove("on")); sw[accents.indexOf(c)].classList.add("on"); custom.value = c; apply(); } }));
@@ -277,6 +277,18 @@ function AppearancePage(body) {
   const css = h("textarea", { class: "in", placeholder: ".cam-tile .nm { font-size: 15px; }\n:root { --bg: #000; }" }, t.css || "");
   const font = h("select", { class: "in", onchange: (e) => { t.font = e.target.value; apply(); } }, ...[["system", "System (Inter)"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]].map(([v, l]) => h("option", { value: v, selected: t.font === v }, l)));
   const toasts = h("input", { type: "checkbox", onchange: (e) => { t.toasts = e.target.checked; apply(); } }); toasts.checked = t.toasts ?? true;
+  const preview = h("span", {});
+  const showPreview = () => { preview.textContent = `Looks like: ${fmtDate(now(), { weekday: "long" })} · ${fmtTime(now())}`; };
+  const dateSel = h("select", { class: "in", onchange: (e) => { t.dateFormat = e.target.value; apply(); showPreview(); } },
+    ...DATE_FORMATS.map(([v, l]) => h("option", { value: v, selected: (t.dateFormat || "auto") === v }, l)));
+  const cooldown = h("select", { class: "in", onchange: (e) => { t.toastCooldown = +e.target.value; apply(); } },
+    ...[[0, "No cooldown"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [600, "10 minutes"], [1800, "30 minutes"]]
+      .map(([v, l]) => h("option", { value: v, selected: +(t.toastCooldown ?? 30) === v }, l)));
+  const muteHelp = h("div", { class: "help" });
+  const muteBtn = h("button", { class: "pill", icon: "bell-off" }, "Mute…");
+  const drawMute = () => { muteHelp.textContent = toastsMuted() ? `Muted ${muteText(S.ui.toastMute)}` : "Silence pop-ups for a while, or until you turn them back on"; };
+  muteBtn.onclick = () => muteMenu(muteBtn, drawMute);
+  drawMute(); showPreview();
   body.append(h("h1", {}, "Appearance"),
     sGroup("Theme", "Colours and shapes. Changes apply straight away, on this browser.",
       secBlock("Colour", h("div", { class: "field" }, h("label", {}, "Mode"), seg("mode", [["dark", "Dark"], ["light", "Light"], ["auto", "Match system"]])),
@@ -287,8 +299,13 @@ function AppearancePage(body) {
       secBlock("Spacing & tiles", h("div", { class: "field" }, h("label", {}, "Density"), seg("density", [["compact", "Compact"], ["normal", "Normal"], ["comfy", "Comfortable"]])),
         h("div", { class: "field" }, h("label", {}, "Camera tiles"), seg("tiles", [["rounded", "Rounded"], ["square", "Square"]])),
         h("div", { class: "field" }, h("label", {}, "Camera names on tiles"), seg("names", [["show", "Show"], ["hide", "Hide"]]))),
-      secBlock("Time & alerts", h("div", { class: "field" }, h("label", {}, "Time format"), seg("clock", [["12h", "12-hour"], ["24h", "24-hour"]])),
-        h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Pop-up alerts in the app"), h("div", { class: "help" }, "Show a toast with a thumbnail when something is detected")), h("label", { class: "switch" }, toasts, h("span"))))),
+      secBlock("Date & time", h("div", { class: "field" }, h("label", {}, "Time format"), seg("clock", [["12h", "12-hour (1:30 PM)"], ["24h", "24-hour (13:30)"]])),
+        h("div", { class: "field" }, h("label", {}, "Date format"), dateSel, h("div", { class: "help" }, preview)),
+        h("div", { class: "field" }, h("label", {}, "Week starts on"), seg("weekStart", [["sun", "Sunday"], ["mon", "Monday"]])))),
+    sGroup("Pop-up alerts", "Toasts in this app. Phone push alerts are set up separately under Notifications.",
+      secBlock("Pop-ups", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Detection pop-ups"), h("div", { class: "help" }, "Show a toast with a thumbnail when something is detected")), h("label", { class: "switch" }, toasts, h("span"))),
+        h("div", { class: "field" }, h("label", {}, "Cooldown per camera"), cooldown, h("div", { class: "help" }, "After a pop-up for a camera, stay quiet about that camera for this long. Notices like a camera going offline use the same cooldown.")),
+        h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Mute pop-ups"), muteHelp), muteBtn))),
     sGroup("Advanced", null, secBlock("Custom CSS", h("p", {}, "Restyle anything. Every colour, radius and spacing is a CSS variable (--accent, --bg, --panel, --radius…)."), css,
       h("div", { class: "actions" }, h("button", { class: "pill", onclick: async () => { if (await confirmBox("Reset all appearance settings?", "Reset")) { S.ui.theme = { ...DEFAULT_THEME }; applyTheme(); saveUI(); route(); } } }, "Reset to defaults"),
         h("button", { class: "pill primary", onclick: () => { t.css = css.value; apply(); note("Custom CSS applied"); } }, "Apply CSS")))));
@@ -297,6 +314,13 @@ function AppearancePage(body) {
 // ============================================================================ notifications
 async function NotificationsPage(body) {
   body.append(h("h1", {}, "Notifications"));
+  {
+    const help = h("div", { class: "help" }), btn = h("button", { class: "pill", icon: "bell-off" }, "Mute…");
+    const draw = () => { help.textContent = isMuted(S.mutedUntil) ? `Muted ${muteText(S.mutedUntil)}` : "Phone push alerts are on. Pop-ups in the app are separate (Appearance → Pop-up alerts)."; };
+    btn.onclick = () => muteMenu(btn, draw);
+    api("api/notifications?limit=1").then((r) => { S.mutedUntil = r.muted_until; draw(); }).catch(draw);
+    body.append(sGroup("Mute", null, secBlock(null, h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Mute phone alerts"), help), btn))));
+  }
   const devBox = h("div", {});
   const load = async () => {
     const r = await api("api/push/devices");

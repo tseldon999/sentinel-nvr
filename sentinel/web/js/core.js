@@ -21,6 +21,7 @@ const ICONS = {
   route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/>',
   'chev-down': '<path d="m6 9 6 6 6-6"/>',
   'chev-right': '<path d="m9 6 6 6-6 6"/>',
+  'chev-left': '<path d="m15 6-6 6 6 6"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
   logs: '<path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/>',
   rotate: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/>',
@@ -61,6 +62,7 @@ const ICONS = {
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
   shield: '<path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/>',
   palette: '<path d="M12 3a9 9 0 0 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-1.3-1-1.6-1-2.6 0-.9.7-1.6 1.6-1.6H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7.5" r="1.2" fill="currentColor"/>',
+  monitor: '<rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8.5 21h7M12 17v4"/>',
   phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18h2"/>',
   cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>',
   disk: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
@@ -151,13 +153,36 @@ const fmtTime = (t, sec = false) => {
   const hh = d.getHours() % 12 || 12;
   return `${pad(hh)}:${pad(d.getMinutes())}${sec ? ":" + pad(d.getSeconds()) : ""} ${d.getHours() < 12 ? "AM" : "PM"}`;
 };
-const fmtClock = (t) => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const fmtClock = (t) => fmtTime(t, true);
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** Date formats the user can pick in Appearance. */
+const DATE_FORMATS = [["auto", "System default"], ["mdy-long", "Dec 31, 2026"], ["dmy-long", "31 Dec 2026"], ["mdy", "12/31/2026"], ["dmy", "31/12/2026"], ["ymd", "2026-12-31"], ["dmy-dot", "31.12.2026"]];
+const dateFmt = () => S.ui?.theme?.dateFormat || "auto";
+/** A date in the chosen format. weekday: "long" | "short" | false; year: false hides it on the long styles. */
+function fmtDate(t, { weekday = false, year = true } = {}) {
+  const d = new Date(t * 1000), Y = d.getFullYear(), M = d.getMonth(), D = d.getDate(), f = dateFmt();
+  const mon = MONTHS[M].slice(0, 3);
+  let s;
+  switch (f) {
+    case "mdy-long": s = `${mon} ${D}${year ? `, ${Y}` : ""}`; break;
+    case "dmy-long": s = `${D} ${mon}${year ? ` ${Y}` : ""}`; break;
+    case "mdy": s = `${pad(M + 1)}/${pad(D)}/${Y}`; break;
+    case "dmy": s = `${pad(D)}/${pad(M + 1)}/${Y}`; break;
+    case "ymd": s = `${Y}-${pad(M + 1)}-${pad(D)}`; break;
+    case "dmy-dot": s = `${pad(D)}.${pad(M + 1)}.${Y}`; break;
+    default: s = d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) });
+  }
+  if (!weekday) return s;
+  const wd = weekday === "short" ? WEEKDAYS[d.getDay()].slice(0, 3) : WEEKDAYS[d.getDay()];
+  return f === "auto" ? d.toLocaleDateString(undefined, { weekday, month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) }) : `${wd}, ${s}`;
+}
 const fmtDay = (t, long = false) => {
   const d = new Date(t * 1000), today = new Date(); today.setHours(0, 0, 0, 0);
   const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
   if (!long && diff === 0) return "Today";
   if (!long && diff === 1) return "Yesterday";
-  return d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  return fmtDate(t, { weekday: "long", year: d.getFullYear() !== today.getFullYear() || ["mdy", "dmy", "ymd", "dmy-dot"].includes(dateFmt()) });
 };
 const fmtDur = (s) => { s = Math.max(0, Math.round(s)); if (s < 60) return `${s}s`; if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`; return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
 const fmtBytes = (b) => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`; };
@@ -224,7 +249,7 @@ const errToast = (e) => toastX({ kind: "error", title: "Something went wrong", b
 
 // ============================================================================ theme
 const DEFAULT_THEME = { mode: "dark", accent: "#e8264a", radius: 18, density: "normal", font: "system", tiles: "rounded",
-  names: "show", clock: "12h", css: "" };
+  names: "show", clock: "12h", dateFormat: "auto", weekStart: "sun", toastCooldown: 30, css: "" };
 const FONTS = { system: 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
   rounded: 'ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif', mono: 'ui-monospace, "JetBrains Mono", Menlo, monospace',
   serif: 'ui-serif, Georgia, "Times New Roman", serif' };
@@ -297,20 +322,109 @@ function prompt2(heading, value = "", placeholder = "") {
   });
 }
 
+// ============================================================================ calendar
+/**
+ * Month calendar pop-over. days(startTs, endTs) resolves to { recordings: {dayIndex: secs}, events: {dayIndex: n}, oldest }
+ * where dayIndex = local days since 1970. onPick(dayStartTs) is called with local midnight of the chosen day.
+ */
+function calendarPicker(anchor, { value = now(), days, onPick }) {
+  const sel = new Date(value * 1000); sel.setHours(0, 0, 0, 0);
+  let y = sel.getFullYear(), m = sel.getMonth(), info = null, req = 0;
+  const dayIdx = (d) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
+  const startDow = () => (S.ui?.theme?.weekStart === "mon" ? 1 : 0);
+  const title = h("b", { class: "cal-title" }), grid = h("div", { class: "cal-grid" }), foot = h("div", { class: "cal-foot muted" });
+  const box = h("div", { class: "cal" },
+    h("div", { class: "cal-head" },
+      h("button", { class: "icon-btn sm", title: "Previous month", html: icon("chev-left"), onclick: () => step(-1) }), title,
+      h("button", { class: "icon-btn sm cal-next", title: "Next month", html: icon("chev-right"), onclick: () => step(1) })),
+    grid,
+    h("div", { class: "cal-legend" }, h("span", {}, h("i", { class: "lg-rec" }), "Recordings"), h("span", {}, h("i", { class: "lg-ev" }), "Detections"),
+      h("button", { class: "pill sm", onclick: () => pick(new Date()) }, "Today")),
+    foot);
+  const p = popover(anchor, box, "cal-pop");
+  function pick(d) { d = new Date(d); d.setHours(0, 0, 0, 0); p.remove(); onPick(d / 1000); }
+  function step(n) { m += n; if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; } draw(); load(); }
+  function cells() {
+    const first = new Date(y, m, 1), off = (first.getDay() - startDow() + 7) % 7;
+    return Array.from({ length: 42 }, (_, i) => new Date(y, m, 1 - off + i));
+  }
+  function draw() {
+    title.textContent = `${MONTHS[m]} ${y}`;
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    $(".cal-next", box).disabled = y > today.getFullYear() || (y === today.getFullYear() && m >= today.getMonth());
+    const heads = Array.from({ length: 7 }, (_, i) => h("span", { class: "cal-dow" }, WEEKDAYS[(i + startDow()) % 7].slice(0, 2)));
+    let recDays = 0, evTotal = 0;
+    const list = cells().map((d) => {
+      const k = dayIdx(d), secs = info?.recordings?.[k] || 0, evs = info?.events?.[k] || 0;
+      const inMonth = d.getMonth() === m, future = d > today;
+      if (inMonth && secs) recDays++; if (inMonth) evTotal += evs;
+      const cov = Math.min(1, secs / 86400);
+      const tip = [fmtDate(d / 1000, { weekday: "long" }), secs ? `${fmtDur(secs)} recorded` : "No recordings", evs ? `${evs} detection${evs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+      return h("button", { class: ["cal-d", inMonth ? "" : "out", secs ? "rec" : "", +d === +sel ? "sel" : "", +d === +today ? "today" : ""].join(" "),
+        disabled: future, title: tip, onclick: () => pick(d) },
+        h("span", { class: "n" }, d.getDate()),
+        secs ? h("i", { class: "bar", style: { "--cov": `${Math.max(.15, cov) * 100}%` } }) : null,
+        evs ? h("i", { class: "dot" }) : null);
+    });
+    fill(grid, heads, list);
+    foot.textContent = info ? (recDays || evTotal ? `${recDays} day${recDays === 1 ? "" : "s"} with recordings · ${evTotal} detection${evTotal === 1 ? "" : "s"} this month` : "Nothing recorded this month")
+      + (info.oldest ? ` · oldest recording ${fmtDate(info.oldest)}` : "") : "Loading…";
+  }
+  async function load() {
+    info = null; draw();
+    const c = cells(), mine = ++req;
+    const r = await days(c[0] / 1000, (+c[41] + 864e5) / 1000).catch(() => ({ recordings: {}, events: {} }));
+    if (mine === req) { info = r; draw(); }
+  }
+  load();
+  return p;
+}
+
 // ============================================================================ login
-function showLogin() {
+function showLogin(reason) {
   if ($(".login")) return;
-  const u = h("input", { class: "in", placeholder: "Username", autocomplete: "username", value: "admin" });
-  const p = h("input", { class: "in", type: "password", placeholder: "Password", autocomplete: "current-password" });
-  const err = h("div", { class: "err" });
-  const el = h("div", { class: "login" }, h("form", { onsubmit: async (e) => {
-    e.preventDefault(); err.textContent = "";
-    try { await api("api/auth/login", { json: { username: u.value, password: p.value, device: navigator.userAgent.slice(0, 60) } }); el.remove(); boot(); }
-    catch (ex) { err.textContent = ex.message; }
-  } }, h("div", { class: "logo", html: LOGO }), h("h2", { style: { margin: "0 0 4px" } }, "Welcome back"), h("div", { class: "muted", style: { marginBottom: "10px" } }, "Sign in to Sentinel"), u, p, err,
-    h("button", { class: "pill primary", style: { justifyContent: "center" } }, "Sign in")));
+  const last = localStorage.getItem("lastUser") || "";
+  const u = h("input", { class: "in", name: "username", placeholder: "Username", autocomplete: "username", autocapitalize: "none", spellcheck: "false", value: last });
+  const p = h("input", { class: "in", name: "password", type: "password", placeholder: "Password", autocomplete: "current-password" });
+  const eye = h("button", { type: "button", class: "lg-eye", title: "Show password", html: icon("eye"), onclick: () => {
+    p.type = p.type === "password" ? "text" : "password"; eye.classList.toggle("on", p.type === "text"); p.focus(); } });
+  const err = h("div", { class: "lg-err", role: "alert" });
+  const btn = h("button", { class: "lg-btn", type: "submit" }, h("span", {}, "Sign in"));
+  const fail = (m) => { err.textContent = m; form.classList.remove("shake"); void form.offsetWidth; form.classList.add("shake"); };
+  if (sessionStorage.getItem("justSignedIn")) {
+    sessionStorage.removeItem("justSignedIn");
+    fail("You signed in, but the browser didn't keep the session. If you use the http:// address, try the https:// one (or the other way round) and allow cookies for this site.");
+  } else if (reason) err.textContent = reason;
+  const form = h("form", { class: "lg-card", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!u.value.trim() || !p.value) return fail("Enter your username and password.");
+    btn.disabled = true; btn.classList.add("busy"); err.textContent = "";
+    try {
+      const r = await fetch("api/auth/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: u.value.trim(), password: p.value, device: navigator.userAgent.slice(0, 60) }) });
+      if (!r.ok) {
+        let m = r.status === 401 ? "Wrong username or password." : `Sign-in failed (${r.status}).`;
+        try { const j = await r.json(); if (r.status !== 401) m = j.error || j.detail || m; } catch {}
+        throw new Error(m);
+      }
+      localStorage.setItem("lastUser", u.value.trim());
+      sessionStorage.setItem("justSignedIn", "1");
+      location.reload();
+    } catch (ex) {
+      btn.disabled = false; btn.classList.remove("busy");
+      fail(ex instanceof TypeError ? "Can't reach Sentinel. Check the server is running." : ex.message);
+      p.select();
+    }
+  } },
+    h("div", { class: "lg-brand" }, h("div", { class: "logo", html: LOGO }), h("div", {}, h("b", {}, "Sentinel"), h("span", { class: "lg-ver" }, ""))),
+    h("h1", {}, "Sign in"), h("p", { class: "muted" }, "Use your Sentinel account to see your cameras."),
+    h("label", { class: "lg-field" }, h("span", {}, "Username"), u),
+    h("label", { class: "lg-field" }, h("span", {}, "Password"), h("div", { class: "lg-pw" }, p, eye)),
+    err, btn);
+  const el = h("div", { class: "login" }, h("div", { class: "lg-bg" }), form);
   document.body.append(el);
-  setTimeout(() => p.focus(), 50);
+  fetch("api/auth/status").then((r) => r.json()).then((st) => { if (st.version) $(".lg-ver", el).textContent = `v${st.version}`; }).catch(() => {});
+  setTimeout(() => (u.value ? p : u).focus(), 50);
 }
 const LOGO = '<svg viewBox="0 0 24 24" class="i" style="width:30px;height:30px;stroke-width:2.2"><path d="M12 2.5 4 6v6c0 5 3.4 8.6 8 9.5 4.6-.9 8-4.5 8-9.5V6l-8-3.5Z"/><circle cx="12" cy="11" r="3" fill="currentColor"/></svg>';
 
@@ -347,11 +461,12 @@ function renderShell() {
     ...(can("users") ? [["user", "Users", () => go("#/settings/users")]] : []),
     ["sidebar", $(".app").classList.contains("expanded") ? "Compact menu" : "Show menu labels", () => {
       $(".app").classList.toggle("expanded"); localStorage.setItem("expanded", $(".app").classList.contains("expanded") ? "1" : ""); }],
+    ...(S.version ? [["server", `Sentinel v${S.version}`, () => go("#/system")]] : []),
     ["power", "Sign out", logout]]) },
     h("span", { class: "av" }, who.slice(0, 1).toUpperCase()), h("span", { class: "nm" }, who), iconEl("chev-down", "ic sm"));
   const top = h("header", { class: "topbar" }, acct,
     h("div", { class: "search-box" }, iconEl(S.config.ai?.enabled ? "sparkle" : "search"), searchIn, h("kbd", {}, "/")),
-    bell, themeBtn);
+    S.version ? h("a", { class: "ver-chip", href: "#/system", title: "Sentinel version (open System)" }, `v${S.version}`) : null, bell, themeBtn);
   document.body.prepend(h("div", { class: "app" + (localStorage.getItem("expanded") ? " expanded" : "") + (EMBED ? " embed" : "") }, rail, top, h("main", { id: "view" })));
   document.addEventListener("keydown", (e) => { if (e.key === "/" && !e.target.matches("input,textarea,select")) { e.preventDefault(); searchIn.focus(); } });
 }
@@ -361,10 +476,17 @@ async function logout() { await api("api/auth/logout", { method: "POST" }).catch
 const NOTICE_COLOR = { detection: "#8b8b93", package_removed: "#f5b13d", camera_offline: "#ff8a1f", camera_online: "#2f8cff",
   storage: "#f5b13d", system: "#a98bff", detector: "#ff4d5e" };
 const fmtShortAgo = (t) => { const s = Math.max(0, now() - t); return s < 3600 ? `${Math.floor(s / 60)}min` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`; };
+const FOREVER = 4102444800;
+const isMuted = (until) => (until || 0) > now();
+const toastsMuted = () => isMuted(S.ui?.toastMute);
+const muteText = (until) => until >= FOREVER - 1 ? "until you turn them back on" : `until ${fmtDay(until) === "Today" ? "" : fmtDay(until) + " "}${fmtTime(until)}`.replace("until  ", "until ");
 function updateBell() {
   const pip = $(".topbar .pip"); if (!pip) return;
   pip.hidden = !S.unread; pip.textContent = "";
-  $(".topbar .bell-btn")?.classList.toggle("muted", (S.mutedUntil || 0) > now());
+  const b = $(".topbar .bell-btn"); if (!b) return;
+  b.classList.toggle("muted", toastsMuted());
+  b.classList.toggle("push-muted", isMuted(S.mutedUntil));
+  b.title = [toastsMuted() && `Pop-ups muted ${muteText(S.ui.toastMute)}`, isMuted(S.mutedUntil) && `Phone alerts muted ${muteText(S.mutedUntil)}`].filter(Boolean).join(" · ") || "Notifications";
 }
 function refreshUnread() { api("api/notifications?limit=1").then((r) => { S.unread = r.unread; S.mutedUntil = r.muted_until; updateBell(); }).catch(() => {}); }
 function openNotice(n, close) {
@@ -381,14 +503,30 @@ function noticeRow(n, close) {
     h("div", { class: "nt-txt" }, h("b", {}, n.title), h("span", {}, n.body)),
     h("div", { class: "nt-meta" }, n.read ? null : h("i", { class: "nt-unread" }), h("span", {}, fmtShortAgo(n.ts))));
 }
+const MUTE_FOR = [[30, "30 minutes"], [60, "1 hour"], [480, "8 hours"], [1440, "24 hours"], [-1, "Until I turn them back on"]];
+/** Pop-ups in the app and phone push alerts are muted separately. */
 function muteMenu(anchor, after) {
-  const muted = (S.mutedUntil || 0) > now();
-  const set = (m) => api("api/notifications/mute", { json: { minutes: m } }).then((r) => { S.mutedUntil = r.muted_until; updateBell(); after?.();
-    note(m ? `Muted until ${fmtTime(r.muted_until)}` : "Notifications back on", m ? "No pop-ups or phone alerts until then" : ""); });
-  menu(anchor, [
-    muted && ["bell", "Unmute now", () => set(0)],
-    ["bell-off", "Mute for 30 minutes", () => set(30)], ["bell-off", "Mute for 1 hour", () => set(60)],
-    ["bell-off", "Mute for 8 hours", () => set(480)], ["bell-off", "Mute for 24 hours", () => set(1440)]]);
+  const box = h("div", { class: "mute-pop" });
+  const draw = () => {
+    const tUntil = S.ui.toastMute || 0, pUntil = S.mutedUntil || 0;
+    const block = (ic, title, help, until, set) => h("div", { class: "mute-sec" },
+      h("div", { class: "mute-h" }, iconEl(ic, "ic sm"), h("div", {}, h("b", {}, title),
+        h("span", { class: isMuted(until) ? "mute-st on" : "mute-st" }, isMuted(until) ? `Muted ${muteText(until)}` : help))),
+      isMuted(until) ? h("button", { class: "mute-opt on", onclick: () => set(0) }, iconEl("bell", "ic sm"), "Turn back on") : null,
+      ...MUTE_FOR.map(([m, l]) => h("button", { class: "mute-opt", onclick: () => set(m) }, iconEl("bell-off", "ic sm"), m < 0 ? l : `Mute for ${l}`)));
+    fill(box, [
+      block("monitor", "Pop-ups in the app", "On", tUntil, (m) => {
+        S.ui.toastMute = m < 0 ? FOREVER : m ? now() + m * 60 : 0; saveUI(); updateBell(); draw(); after?.();
+        note(m ? `Pop-ups muted ${muteText(S.ui.toastMute)}` : "Pop-ups back on", m ? "Phone alerts are not affected" : "");
+      }),
+      block("phone", "Phone push alerts", "On", pUntil, (m) => api("api/notifications/mute", { json: { minutes: m } }).then((r) => {
+        S.mutedUntil = r.muted_until; updateBell(); draw(); after?.();
+        note(m ? `Phone alerts muted ${muteText(r.muted_until)}` : "Phone alerts back on", m ? "Pop-ups in the app are not affected" : "");
+      }).catch(errToast)),
+    ]);
+  };
+  draw();
+  popover(anchor, box, "menu mute-menu");
 }
 function openNotifications(anchor) {
   const list = h("div", { class: "nt-list" }, h("div", { class: "empty" }, "Loading…"));
@@ -401,13 +539,13 @@ function openNotifications(anchor) {
         if (await confirmBox("Clear all notifications?", "Clear all")) { await api("api/notifications", { method: "DELETE" }); load(); } } })),
     list,
     h("div", { class: "nt-foot" }, h("button", { class: "nt-all", onclick: () => { p.remove(); go("#/notifications"); } }, "Show all"))), "nt-popover");
-  muteBtn.onclick = () => muteMenu(muteBtn, load);
+  muteBtn.onclick = () => muteMenu($(".topbar .bell-btn") || muteBtn);  // the list closes; anchor the menu on the bell
   async function load() {
     const r = await api("api/notifications?limit=30").catch(() => null); if (!r) return;
     S.unread = r.unread; S.mutedUntil = r.muted_until; updateBell();
     badge.textContent = r.unread > 99 ? "99+" : r.unread; badge.hidden = !r.unread;
-    muteBtn.classList.toggle("on", r.muted_until > now());
-    muteBtn.title = r.muted_until > now() ? `Muted until ${fmtTime(r.muted_until)}` : "Mute notifications";
+    muteBtn.classList.toggle("on", toastsMuted() || isMuted(r.muted_until));
+    muteBtn.title = "Mute pop-ups or phone alerts";
     fill(list, r.items.length ? r.items.map((n) => noticeRow(n, () => p.remove())) : [h("div", { class: "empty" }, "You're all caught up")]);
   }
   load();
@@ -451,25 +589,32 @@ function connectStream() {
       const n = msg.notice;
       S.unread = (S.unread || 0) + 1; updateBell();
       // detections already have their own toast below; show the rest (camera offline, storage, ...)
-      if (n.kind !== "detection" && n.kind !== "package_removed" && !msg.muted)
+      if (n.kind !== "detection" && n.kind !== "package_removed" && toastAllowed(`n:${n.kind}:${n.camera || ""}`))
         toastX({ kind: n.kind === "camera_online" ? "success" : ["camera_offline", "storage", "detector"].includes(n.kind) ? "warn" : "info",
           title: n.title, body: n.body, onclick: () => openNotice(n), ms: 7000 });
     }
     if (msg.type === "notice_mute") { S.mutedUntil = msg.muted_until; updateBell(); }
-    if ((S.mutedUntil || 0) > now() && msg.type?.startsWith("event_")) return;  // muted: no detection pop-ups
-    if (msg.type === "event_package_removed") {
+    if (msg.type === "event_package_removed" && toastAllowed(`p:${msg.event.camera}`)) {
       const ev = msg.event;
       toastX({ img: `api/events/${ev.id}/thumb.jpg`, label: "package", title: "Package picked up", body: `${camName(ev.camera)} · ${fmtTime(ev.removed_at || now())}`,
         onclick: () => go(`#/camera/${ev.camera}?t=${Math.floor((ev.removed_at || now()) - 60)}`), ms: 8000 });
     }
     if (msg.type === "event_new") {
       const ev = msg.event;
-      const t = S.ui.theme?.toasts ?? true;
-      if (t) toastX({ img: `api/events/${ev.id}/thumb.jpg?t=${Date.now()}`, label: ev.label, title: `${title(ev.sub_label || ev.label)} at ${camName(ev.camera)}`,
+      if ((S.ui.theme?.toasts ?? true) && toastAllowed(`e:${ev.camera}`)) toastX({ img: `api/events/${ev.id}/thumb.jpg?t=${Date.now()}`, label: ev.label, title: `${title(ev.sub_label || ev.label)} at ${camName(ev.camera)}`,
         body: fmtTime(ev.start), onclick: () => openEvent(ev.id), ms: 6000 });
       browserNotify(ev);
     }
   };
+}
+/** Pop-ups: not while muted, and at most one per camera (or per kind of notice) per cooldown period. */
+const _lastToast = {};
+function toastAllowed(key) {
+  if (toastsMuted()) return false;
+  const cd = +(S.ui.theme?.toastCooldown ?? 30);
+  if (cd > 0 && now() - (_lastToast[key] || 0) < cd) return false;
+  _lastToast[key] = now();
+  return true;
 }
 function browserNotify(ev) {
   const n = S.ui.browserNotify;
@@ -555,7 +700,8 @@ async function boot() {
   const st = await fetch("api/auth/status").then((r) => r.json()).catch(() => null);
   if (!st) { document.body.append(h("div", { class: "empty" }, "Can't reach Sentinel.")); return; }
   if (st.auth_required && !st.authenticated) { showLogin(); return; }
-  S.user = st.username;
+  sessionStorage.removeItem("justSignedIn");
+  S.user = st.username; S.version = st.version;
   [S.config, S.ui] = await Promise.all([api("api/config"), api("api/ui")]);
   S.me = S.config.me || st.me || { admin: true, owner: true, perms: [] };
   S.ui = S.ui || {};

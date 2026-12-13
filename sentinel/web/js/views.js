@@ -586,18 +586,18 @@ function SearchView(root, parts, q) {
 
 // ============================================================================ CAMERA VIEW
 class VTimeline {
-  constructor(host, { onScrub, onLive, onEvent }) {
+  constructor(host, { onScrub, onLive, onEvent, onDate }) {
     this.host = host; this.onScrub = onScrub; this.onLive = onLive; this.onEvent = onEvent;
     this.t = now(); this.spp = 1; this.live = true; this.ranges = []; this.events = []; this.thumbs = new Map(); this.icons = new Map();
     this.canvas = h("canvas"); this.layer = h("div", { style: { position: "absolute", inset: 0 } });
     this.pill = h("div", { class: "ph-pill" }); this.liveBtn = h("button", { class: "live-btn", title: "Back to live", html: icon("up"), onclick: (e) => { e.stopPropagation(); this.onLive(); } });
-    this.dayChip = h("div", { class: "day-chip" }); this.gapLabels = h("div");
+    this.dayChip = h("button", { class: "day-chip", title: "Pick a day", onclick: (e) => { e.stopPropagation(); onDate?.(this.dayChip); } }); this.gapLabels = h("div");
     this.el = h("div", { class: "vt" }, this.canvas, this.layer, this.gapLabels, this.pill, this.liveBtn, this.dayChip);
     host.append(this.el);
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(this.el);
     let sy = null, st = 0, moved = false;
     this.el.addEventListener("pointerdown", (e) => {
-      if (e.target.closest(".th,.live-btn")) return;
+      if (e.target.closest(".th,.live-btn,.day-chip")) return;
       sy = e.clientY; st = this.t; moved = false; this.el.setPointerCapture(e.pointerId); this.dragging = true;
     });
     this.el.addEventListener("pointermove", (e) => {
@@ -638,7 +638,7 @@ class VTimeline {
       const yy = Math.round(y(t)) + .5, major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
       c.strokeStyle = major ? muted : line; c.lineWidth = major ? 1.5 : 1;
       c.beginPath(); c.moveTo(8, yy); c.lineTo(major ? 30 : 18, yy); c.stroke();
-      if (major) { c.fillStyle = muted; c.fillText(step >= 60 ? fmtClock(t).slice(0, step >= 3600 ? 5 : 8) : fmtClock(t), 36, yy); }
+      if (major) { c.fillStyle = muted; c.fillText(fmtTime(t, step < 60), 36, yy); }
     }
     // recording track (dotted) + gaps
     const vis = this.ranges.filter(([s, e]) => e > bottom && s < top);
@@ -689,8 +689,7 @@ class VTimeline {
     this.pill.style.top = `${phY}px`; this.pill.textContent = this.live ? "LIVE" : fmtClock(this.t);
     this.pill.style.background = this.live ? accent : live;
     this.liveBtn.hidden = this.live; this.liveBtn.style.left = `${colX + 100}px`; this.liveBtn.style.top = "24px";
-    const d = new Date(this.t * 1000);
-    this.dayChip.textContent = d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "2-digit" });
+    this.dayChip.textContent = fmtDate(this.t, { weekday: "short", year: new Date(this.t * 1000).getFullYear() !== new Date().getFullYear() });
   }
   destroy() { this.ro.disconnect(); }
 }
@@ -1075,14 +1074,30 @@ function CameraView(root, parts, q) {
     onScrub: (t, final) => { if (!final) { preview(t); return; } enterPlayback(t); },
     onLive: () => enterLive(),
     onEvent: (ev) => enterPlayback(ev.start - pre),
+    onDate: (anchor) => openCalendar(anchor),
   });
   const zoomV = Number(layout("vtZoom", 35));
   const sppOf = (v) => 0.2 * Math.pow(300, v / 100);
   vt.setZoom(sppOf(zoomV));
   const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom", +e.target.value) });
   vt.onZoom = () => (zoom.value = Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
-  const dateIn = h("input", { type: "date", onchange: (e) => { if (!e.target.value) return; const t = new Date(e.target.value + "T12:00") / 1000; enterPlayback(Math.min(t, now() - 5)); } });
+  // Pick a day from a month calendar that shows which days have recordings and detections.
+  const openCalendar = (anchor) => calendarPicker(anchor, {
+    value: vt.t,
+    days: (s, e) => api(`api/cameras/${camId}/days?start=${s}&end=${e}&tz=${new Date((s + e) * 500).getTimezoneOffset()}`),
+    onPick: async (day) => {
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      if (day >= today / 1000) return enterLive();
+      // land on the day's last recording (or its evening) so the whole day is above/below the playhead
+      const r = await api(`api/cameras/${camId}/timeline?start=${day}&end=${day + 86400}`).catch(() => null);
+      const last = r?.ranges?.length ? r.ranges[r.ranges.length - 1][1] - 30 : r?.events?.length ? r.events[r.events.length - 1].start : day + 86400 - 60;
+      await enterPlayback(Math.max(day, Math.min(last, day + 86400 - 1)));
+      loaded = [0, 0]; loadTimeline(true);
+      if (!detList.hidden) loadDetections();
+    },
+  });
   const dateLbl = h("span", {});
+  const dateBtn = h("button", { class: "date", title: "Pick a day", onclick: (e) => openCalendar(e.currentTarget) }, iconEl("calendar", "ic sm"), dateLbl, iconEl("chev-down", "ic sm"));
   const detList = h("div", { class: "det-list", hidden: true });
   const findBox = h("div", { class: "det-list", hidden: true });
   const showRTab = (i, user) => {
@@ -1096,7 +1111,7 @@ function CameraView(root, parts, q) {
   const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
   const right = h("div", { class: "cv-right" },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
-    h("div", { class: "rhead" }, h("label", { class: "date" }, iconEl("calendar", "ic sm"), dateLbl, dateIn), h("div", { class: "spacer" }), zoom, collapseBtn),
+    h("div", { class: "rhead" }, dateBtn, h("div", { class: "spacer" }), zoom, collapseBtn),
     h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
 
   // detections tab
@@ -1108,7 +1123,7 @@ function CameraView(root, parts, q) {
       h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, fmtTime(ev.start, true)), h("div", { class: "d" }, ev.end ? fmtDur(ev.end - ev.start) : "In progress"),
         h("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } }, labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)), ev.loitering && h("span", { class: "tag bad" }, "Loitering"), ...ev.zones.map((z) => h("span", { class: "tag" }, title(z)))),
         ev.description && h("div", { class: "desc" }, ev.description))); r._ev = ev; return r; });
-    fill(detList, ...(rowEls.length ? rowEls : [h("div", { class: "empty" }, `No detections on ${fmtDay(vt.t)}`)]));
+    fill(detList, ...(rowEls.length ? rowEls : [h("div", { class: "empty" }, `No detections on ${fmtDay(vt.t, true)}`)]));
   }
   function highlight(t) {
     for (const r of rowEls) { const cur = t >= r._ev.start - pre && t <= (r._ev.end || now()) + 2; if (cur !== r.classList.contains("cur")) r.classList.toggle("cur", cur); }
