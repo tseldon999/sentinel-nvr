@@ -426,7 +426,7 @@ function showLogin(reason) {
   fetch("api/auth/status").then((r) => r.json()).then((st) => { if (st.version) $(".lg-ver", el).textContent = `v${st.version}`; }).catch(() => {});
   setTimeout(() => (u.value ? p : u).focus(), 50);
 }
-const LOGO = '<svg viewBox="0 0 24 24" class="i" style="width:30px;height:30px;stroke-width:2.2"><path d="M12 2.5 4 6v6c0 5 3.4 8.6 8 9.5 4.6-.9 8-4.5 8-9.5V6l-8-3.5Z"/><circle cx="12" cy="11" r="3" fill="currentColor"/></svg>';
+const LOGO = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="width:30px;height:30px"><path d="M15 9C20 13 23 15 26 15H38C41 15 44 13 49 9C51 18 51 24 50 32C50 46 42 55 32 55S14 46 14 32C13 24 13 18 15 9Z" stroke-width="4.4"/><circle cx="24.5" cy="26" r="7.5" stroke-width="4"/><circle cx="24.5" cy="26" r="2.6" fill="currentColor" stroke="none"/><circle cx="39.5" cy="26" r="7.5" stroke-width="4"/><circle cx="39.5" cy="26" r="3.4" stroke-width="2.6"/><path d="M32 30L34.6 34 32 38.5 29.4 34Z" fill="currentColor" stroke-width="1.5"/><path d="M6 59H58" stroke-width="4.4"/></svg>';
 
 // ============================================================================ shell
 const NAV = [
@@ -466,6 +466,7 @@ function renderShell() {
     h("span", { class: "av" }, who.slice(0, 1).toUpperCase()), h("span", { class: "nm" }, who), iconEl("chev-down", "ic sm"));
   const top = h("header", { class: "topbar" }, acct,
     h("div", { class: "search-box" }, iconEl(S.config.ai?.enabled ? "sparkle" : "search"), searchIn, h("kbd", {}, "/")),
+    h("a", { class: "upd-chip", href: "#/settings/updates", hidden: true, title: "A new version of Sentinel is ready to install" }, iconEl("download", "ic sm"), h("span", {})),
     S.version ? h("a", { class: "ver-chip", href: "#/system", title: "Sentinel version (open System)" }, `v${S.version}`) : null, bell, themeBtn);
   document.body.prepend(h("div", { class: "app" + (localStorage.getItem("expanded") ? " expanded" : "") + (EMBED ? " embed" : "") }, rail, top, h("main", { id: "view" })));
   document.addEventListener("keydown", (e) => { if (e.key === "/" && !e.target.matches("input,textarea,select")) { e.preventDefault(); searchIn.focus(); } });
@@ -593,6 +594,7 @@ function connectStream() {
         toastX({ kind: n.kind === "camera_online" ? "success" : ["camera_offline", "storage", "detector"].includes(n.kind) ? "warn" : "info",
           title: n.title, body: n.body, onclick: () => openNotice(n), ms: 7000 });
     }
+    if (msg.type === "update") { S.update = msg.update; updateChip(); }
     if (msg.type === "notice_mute") { S.mutedUntil = msg.muted_until; updateBell(); }
     if (msg.type === "event_package_removed" && toastAllowed(`p:${msg.event.camera}`)) {
       const ev = msg.event;
@@ -693,6 +695,54 @@ const go = (hash) => { if (location.hash === hash) route(); else location.hash =
 const layout = (key, def) => { const v = S.ui?.layout?.[key]; if (v !== undefined && v !== null) return v; try { const l = localStorage.getItem(key); if (l !== null && l !== "") return l; } catch {} return def; };
 const setLayout = (key, val) => { S.ui.layout = { ...(S.ui.layout || {}), [key]: val }; try { localStorage.setItem(key, val ?? ""); } catch {} saveUI(); };
 
+// ============================================================================ updates
+/** Admins: ask the server whether a newer Sentinel is out (it checks GitHub every few hours) and show the top-bar chip. */
+async function checkUpdate(refresh = false) {
+  if (!can("settings")) return null;
+  clearTimeout(checkUpdate.timer);
+  checkUpdate.timer = setTimeout(() => checkUpdate(), 30 * 60 * 1000);
+  try { S.update = await api(`api/system/update${refresh ? "?refresh=1" : ""}`); } catch { return null; }
+  updateChip();
+  return S.update;
+}
+function updateChip() {
+  const chip = $(".topbar .upd-chip"); if (!chip) return;
+  const u = S.update, on = !!(u && u.available && u.latest && u.latest !== S.version);
+  chip.hidden = !on;
+  if (on) $("span", chip).textContent = `Update to v${u.latest}`;
+}
+/** Install the newest version: confirm, start it, then follow its progress through the service restart. */
+async function runUpdate(target) {
+  if (!(await confirmBox(`Update Sentinel from v${S.version} to v${target}? Recording and live view stop for a minute or two while it installs and restarts. Your configuration is backed up first.`, "Update now"))) return;
+  try { await api("api/system/update", { method: "POST" }); } catch (e) { errToast(e); return; }
+  const stepEl = h("span", {}, "Starting…");
+  const logEl = h("pre", { class: "upd-log" });
+  const det = h("details", { class: "upd-det" }, h("summary", {}, "Show details"), logEl);
+  const m = modal("Updating Sentinel", h("div", {}, h("div", { class: "row", style: { gap: "16px", padding: "10px 0" } },
+    h("div", { class: "spin", style: { position: "static", margin: 0 } }), stepEl), det), { width: "560px" });
+  let lost = false;
+  for (let i = 0; i < 600 && m.el.isConnected; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    let st;
+    try { st = await fetch("api/system/update/status", { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null)); } catch { st = null; }
+    if (!st) { lost = true; stepEl.textContent = "Restarting Sentinel…"; continue; }
+    if (st.log) { logEl.textContent = st.log; logEl.scrollTop = logEl.scrollHeight; }
+    stepEl.textContent = st.step || "Working…";
+    if (st.state === "failed") {
+      m.close();
+      modal("Update failed", h("div", {}, h("p", {}, st.step || "The update didn't finish."), h("p", { class: "muted" }, "Sentinel is still on the old version. The full log is in /var/log/sentinel-update.log."),
+        h("pre", { class: "upd-log" }, st.log || "")), { width: "620px" });
+      return;
+    }
+    if (st.state === "done" && (st.current === target || (lost && st.current !== S.version))) {
+      stepEl.textContent = `Updated to v${st.current}. Reloading…`;
+      await new Promise((r) => setTimeout(r, 1200));
+      location.reload();
+      return;
+    }
+  }
+}
+
 // ============================================================================ boot
 async function boot() {
   try { S.ui.theme = JSON.parse(localStorage.getItem("theme") || "null") || undefined; } catch {}
@@ -708,7 +758,7 @@ async function boot() {
   applyTheme();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
   if (!$(".app")) renderShell();
-  connectStream(); refreshUnread();
+  connectStream(); refreshUnread(); checkUpdate();
   window.addEventListener("hashchange", () => { document.querySelectorAll(".modal-bg").forEach((m) => m.remove()); route(); });
   if (!location.hash) location.hash = "#/home"; else route();
 }

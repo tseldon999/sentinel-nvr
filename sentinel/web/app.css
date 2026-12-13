@@ -968,3 +968,12 @@ a.sys-issue:hover { background: var(--panel-2); }
   .sys-tw { margin: 0 -16px; }
   .sys-tbl th:first-child, .sys-tbl td:first-child { padding-left: 16px; }
 }
+
+/* update available: top-bar chip and the Updates page */
+.upd-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 650; text-decoration: none; white-space: nowrap;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+.upd-chip:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.upd-chip[hidden] { display: none; }
+@media (max-width: 560px) { .upd-chip span { display: none; } .upd-chip { padding: 6px; } }
+.upd-notes, .upd-log { white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; max-height: 320px; overflow: auto; }
+.upd-det summary { cursor: pointer; color: var(--muted); font-size: 13px; }

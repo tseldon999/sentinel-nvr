@@ -18,6 +18,8 @@ The script downloads this repo, creates a Debian LXC, passes through the iGPU an
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/tseldon999/sentinel-nvr/main/ct/sentinel.sh)" -- --update <ctid>
 ```
 
+From 2.15.0 on you can also update from the web UI: **Settings → Updates**, or the "Update to vX" chip in the top bar.
+
 **Options** (put them after `--`):
 
 | Option | Effect |
@@ -36,5 +38,6 @@ For a **private repo**, run it as `GITHUB_TOKEN=ghp_… bash -c "…"`. The raw 
 | `ct/sentinel.sh` | Proxmox host installer |
 | `sentinel/` | The server, web UI and in-container `install.sh` |
 | `sentinel-app/` | Expo companion app (iOS / Android) |
+| `CHANGELOG.md` | What changed in each version |
 
 See `sentinel/README.md` and `sentinel-app/README.md` for details.

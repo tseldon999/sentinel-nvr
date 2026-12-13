@@ -130,6 +130,8 @@ class App:
             cam.start()
         threading.Thread(target=self._maintenance, name="maintenance", daemon=True).start()
         self.notices.startup(sentinel_version())
+        from . import updater
+        updater.watch(self)
         if self.mqtt and self.cfg.effective_section("mqtt").get("reolink_controls"):
             threading.Thread(target=self._reolink_mqtt_loop, name="reolink-mqtt", daemon=True).start()
         elif self.mqtt:
@@ -496,7 +498,7 @@ import re as _re  # noqa: E402
 # The first match wins. Anything not listed only needs a signed-in user.
 _RULES = [
     ("*", r"^/api/users", "users"),
-    ("*", r"^/api/(settings|test-stream|discover|system/restart|system/streams|plugins|backup|logs|ai/backfill|ai/test)", "settings"),
+    ("*", r"^/api/(settings|test-stream|discover|system/restart|system/streams|system/update|plugins|backup|logs|ai/backfill|ai/test)", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(detect|record|zones)$", "settings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/reolink/debug$", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(ptz|ptz/presets|reolink/ptz)$", "ptz"),
@@ -2154,6 +2156,30 @@ async def discover_nvr(request: Request):
 def system_restart():
     A().restart()
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ updates
+@api.get("/api/system/update")
+async def update_info(refresh: bool = False):
+    from . import updater
+    info = await asyncio.to_thread(updater.check, refresh)
+    ok, why = updater.can_install()
+    return {**info, "can_install": ok, "cannot_install_reason": why, "status": updater.read_status(A().storage)}
+
+
+@api.post("/api/system/update")
+async def update_install():
+    from . import updater
+    try:
+        return await asyncio.to_thread(updater.start_install, A().storage)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
+@api.get("/api/system/update/status")
+def update_status():
+    from . import updater
+    return {**updater.read_status(A().storage), "current": sentinel_version(), "log": updater.log_tail(40)}
 
 
 # ------------------------------------------------------------------ UI state (dashboards, theme, layouts)

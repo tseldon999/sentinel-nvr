@@ -20,6 +20,7 @@ const SETTINGS_NAV = [
   ["users", "user", "Users", "Who can sign in, and what each person may see and do."],
   ["Maintenance"],
   ["logs", "logs", "Logs", "What Sentinel and its parts are doing. Kept for 7 days."],
+  ["updates", "download", "Updates", "Check for a new version of Sentinel and install it."],
   ["backup", "backup", "Backup & restore", "Download, restore and restart."],
 ];
 let SETTINGS = null;
@@ -50,7 +51,7 @@ async function SettingsView(root, parts) {
   else SETTINGS = { sections: {}, cameras: {} };
   const back = innerWidth <= 760 ? h("button", { class: "pill sm", icon: "back", style: { margin: "0 0 12px 8px" }, onclick: () => go("#/settings") }, "Settings") : null;
   const fn = { account: AccountPage, appearance: AppearancePage, notifications: NotificationsPage, cameras: CamerasPage, detection: DetectionPage,
-    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, logs: LogsPage, users: UsersPage, "plugin-reolink": ReolinkPluginPage }[sec];
+    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, updates: UpdatesPage, logs: LogsPage, users: UsersPage, "plugin-reolink": ReolinkPluginPage }[sec];
   if (back) body.append(back);
   fn ? fn(body, parts.slice(2)) : body.append(h("div", { class: "empty" }, "Not found"));
   // Page header: the title each page adds, with its one-line description underneath.
@@ -963,6 +964,40 @@ function BackupPage(body) {
     sGroup("Service", null,
       secBlock("Restart", h("p", {}, "Restarts all camera, detection and live processes."), h("div", { class: "actions" },
         h("button", { class: "pill", icon: "power", onclick: async () => { if (await confirmBox("Restart Sentinel now?", "Restart")) { await api("api/system/restart", { method: "POST" }); await waitRestart(); } } }, "Restart Sentinel")))));
+}
+
+// ============================================================================ updates
+function UpdatesPage(body) {
+  body.append(h("h1", {}, "Updates"));
+  const box = h("div", {}, h("div", { class: "empty" }, "Checking for updates…"));
+  body.append(box);
+  const ago = (t) => { if (!t) return "never"; const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleString(); };
+  const kv = (label, value) => h("div", { class: "field" }, h("label", {}, label), h("div", { style: { paddingTop: "8px" } }, value));
+  async function draw(refresh) {
+    const u = await checkUpdate(refresh);
+    if (!body.isConnected) return;
+    if (!u) { fill(box, h("div", { class: "empty" }, "Couldn't ask Sentinel about updates.")); return; }
+    const avail = u.available && u.latest;
+    const status = u.error ? h("span", { style: { color: "var(--bad)" } }, u.error)
+      : avail ? h("b", { style: { color: "var(--accent)" } }, `v${u.latest} is available`) : h("span", {}, "You're up to date");
+    const checkBtn = h("button", { class: "pill", icon: "search", onclick: async () => { checkBtn.disabled = true; checkBtn.textContent = "Checking…"; await draw(true); } }, "Check now");
+    const installBtn = avail && u.can_install ? h("button", { class: "pill primary", icon: "download", onclick: () => runUpdate(u.latest) }, `Update to v${u.latest}`) : null;
+    const cmd = `bash -c "$(curl -fsSL https://raw.githubusercontent.com/${u.repo}/${u.branch}/ct/sentinel.sh)" -- --update <ctid>`;
+    const last = u.status && u.status.state && u.status.state !== "idle" ? u.status : null;
+    fill(box,
+      sGroup("Sentinel", `Sentinel checks GitHub (${u.repo}, ${u.branch} branch) every 6 hours and tells you in the top bar when a new version is out.`,
+        secBlock("Version",
+          kv("Installed", `v${u.current}`),
+          kv("Latest", u.latest ? `v${u.latest}` : "—"),
+          kv("Status", status),
+          kv("Last checked", ago(u.checked)),
+          !u.can_install && avail ? h("p", {}, `This install can't update itself: ${u.cannot_install_reason} Run this on the Proxmox host instead: `, h("code", {}, cmd)) : null,
+          h("div", { class: "actions" }, checkBtn, installBtn)),
+        avail && u.notes ? secBlock("What's new", h("pre", { class: "upd-notes" }, u.notes)) : null,
+        last ? secBlock("Last update", kv("Result", last.state === "done" ? `Updated to v${last.target}` : last.state === "failed" ? h("span", { style: { color: "var(--bad)" } }, last.step) : last.step || last.state),
+          kv("When", ago(last.finished || last.started))) : null));
+  }
+  draw(false);
 }
 
 // ============================================================================ logs

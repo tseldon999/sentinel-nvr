@@ -3,7 +3,7 @@
     "name": "Sentinel",
     "slug": "sentinel",
     "scheme": "sentinel",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -26,7 +26,7 @@
     "android": {
       "package": "com.tseldon999.sentinel",
       "adaptiveIcon": {
-        "backgroundColor": "#0e0e0f",
+        "backgroundColor": "#0E141B",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
