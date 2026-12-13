@@ -235,7 +235,10 @@ RENAME = [(r"^infra ?red lights in night mode$", "Infrared at night"), (r"^ptz (
           (r"^doorbell led$", "Button light"), (r"^led$", "Light"), (r"^day night mode$", "Day / night"),
           (r"^day night state$", "Day or night now"), (r"^floodlight turn on brightness$", "Floodlight brightness"),
           (r"^auto quick reply", "Auto reply"), (r"^play quick reply message$", "Play a quick reply"),
-          (r"^doorbell button sound$", "Sound when pressed"), (r" on event$", " on detection"), (r"^fluent$", "Fluent stream")]
+          (r"^doorbell button sound$", "Sound when pressed"), (r" on event$", " on detection"), (r"^fluent$", "Fluent stream"),
+          (r"^floodlight turn on brightness$", "Floodlight brightness"), (r"^speak volume$", "Talk volume"),
+          (r"^guard set current position$", "Set guard position"), (r"^gaurd", "Guard"), (r"sensititvity", "sensitivity"),
+          (r"^auto quick reply message$", "Auto reply message"), (r"^play quick reply message$", "Play a quick reply")]
 
 
 def capability(s: dict, dev: dict, sub: dict | None) -> dict | None:

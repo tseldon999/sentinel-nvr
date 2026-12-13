@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import logging
 import os
 import secrets
@@ -571,7 +572,7 @@ _RULES = [
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(detect|record|zones)$", "settings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/reolink/debug$", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(ptz|ptz/presets|reolink/ptz)$", "ptz"),
-    ("POST", r"^/api/cameras/(?P<cam>[^/]+)/(reolink|reolink/entity|chimes/\d+)$", "controls"),
+    ("POST", r"^/api/cameras/(?P<cam>[^/]+)/(reolink|reolink/entity|reolink/capabilities|chimes/\d+)$", "controls"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/talk", "talk"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/export\.mp4$", "export"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/(recordings|timeline|days)$", "recordings"),
@@ -1705,6 +1706,73 @@ async def reolink_set(cam_id: str, request: Request):
         raise HTTPException(400, "feature is required")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e))
+
+
+def _quick(caps: list[dict], roles: dict | None = None) -> dict:
+    """The big buttons on top of the controls: the floodlight and siren, when the camera has them."""
+    roles = roles or {}
+    ids = {c["id"] for c in caps}
+    fl = roles.get("floodlight") or next((c["id"] for c in caps if c["domain"] == "light" and re.search(r"floodlight", c["id"]) and not c["sub"]), None)
+    si = roles.get("siren") or next((c["id"] for c in caps if c["domain"] == "siren" and not c["sub"]), None)
+    return {k: v for k, v in (("floodlight", fl), ("siren", si)) if v and v in ids}
+
+
+def _caps_direct(cam_id: str, fresh: bool) -> dict:
+    from . import baichuan
+    from .reolink import target_for
+    from . import hass
+    if hass.settings(A()).get("enabled") is False:
+        raise HTTPException(404, "The Reolink plugin is turned off (Settings → Plugins → Reolink)")
+    t = target_for(cam_or_404(cam_id).cfg)
+    if not t:
+        raise HTTPException(404, "This camera isn't set up as a Reolink")
+    if not baichuan.AVAILABLE:
+        raise HTTPException(501, "Reolink support needs the reolink_aio package. Update Sentinel.")
+    r = baichuan.capabilities(t, fresh)
+    return {"via": "reolink", **r, "quick": _quick(r["capabilities"]), "note": None, "updated": time.time()}
+
+
+@api.get("/api/cameras/{cam_id}/reolink/capabilities")
+async def reolink_capabilities(cam_id: str, fresh: int = 0):
+    """Every control this camera has, with its current value. Asked from the camera / NVR through reolink_aio
+    (or from Home Assistant when the plugin is set to go through it)."""
+    cfg = via_ha(cam_id)
+    try:
+        if cfg is not None:
+            from . import hass
+            st = await asyncio.to_thread(hass.state, A(), cfg)
+            return {"via": "home_assistant", "capabilities": st["capabilities"], "device": st["device"], "note": st["note"],
+                    "quick": _quick(st["capabilities"], st["entities"]), "updated": st["updated"]}
+        return await asyncio.to_thread(_caps_direct, cam_id, bool(fresh))
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Couldn't read the camera's controls: {e}")
+
+
+@api.post("/api/cameras/{cam_id}/reolink/capabilities")
+async def reolink_capability_set(cam_id: str, request: Request):
+    """Change one control. {"id": capability id from GET, "value": ...}"""
+    b = await request.json()
+    cid = str(b.get("id") or "")
+    cfg = via_ha(cam_id)
+    try:
+        if cfg is not None:
+            from . import hass
+            await asyncio.to_thread(hass.control, A(), cfg, cid, b.get("value"))
+            await asyncio.sleep(0.6)
+        else:
+            from . import baichuan
+            from .reolink import target_for
+            t = target_for(cam_or_404(cam_id).cfg)
+            if not t:
+                raise HTTPException(404, "This camera isn't set up as a Reolink")
+            await asyncio.to_thread(baichuan.capability_set, t, cid, b.get("value"))
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+    return await reolink_capabilities(cam_id)
 
 
 @api.post("/api/cameras/{cam_id}/reolink/entity")

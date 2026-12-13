@@ -707,111 +707,39 @@ function needHttps() {
 
 /** Reolink camera controls: lights, siren, IR, LEDs, image, the camera's own switches. A drawer over the live view. */
 function openControls(stage, camId, onClose) {
+  // Every control the camera has, read from the camera / NVR itself (or from Home Assistant when the Reolink plugin
+  // goes through it). A doorbell shows doorbell, quick-reply and chime controls; a PTZ camera its PTZ, guard and
+  // tracking settings; nothing is shown that the camera doesn't have.
   const C = cam(camId);
   const body = h("div", { class: "ctl-body" }, h("div", { class: "row", style: { gap: "12px", padding: "30px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Asking the camera…"));
   const el = h("div", { class: "ctl" },
     h("div", { class: "ctl-head" }, h("b", {}, "Camera controls"), h("div", { class: "spacer" }),
-      h("button", { class: "icon-btn sm", title: "Refresh", html: icon("rotate"), onclick: () => load(true) }),
+      h("button", { class: "icon-btn sm", title: "Read again from the camera", html: icon("rotate"), onclick: () => load(true) }),
       h("button", { class: "icon-btn sm", title: "Close", html: icon("x"), onclick: () => close() })), body);
   stage.append(el);
   let st = null, busy = false;
   const close = () => { el.remove(); clearInterval(poll); onClose?.(); };
-  const set = async (feature, value, label) => {
-    if (busy) return; busy = true; el.classList.add("busy");
-    try { st = await api(`api/cameras/${camId}/reolink`, { json: { feature, value } }); if (feature !== "reboot") render(); if (label) note(label); }
-    catch (e) { note(`Camera said no: ${feature.replace(/_/g, " ")}`, String(e.message || e)); render(); }
-    busy = false; el.classList.remove("busy");
-  };
   const sw = (on, fn) => { const i = h("input", { type: "checkbox" }); i.checked = !!on; i.onchange = () => fn(i.checked); return h("label", { class: "switch" }, i, h("span")); };
   const seg = (val, opts, fn) => h("div", { class: "seg sm" }, ...opts.map(([v, l]) => h("button", { class: String(v) === String(val) ? "on" : "", onclick: () => String(v) !== String(val) && fn(v) }, l)));
-  const slider = (val, fn) => { const r = h("input", { type: "range", min: 0, max: 100, value: val ?? 50 }); const o = h("span", { class: "mono muted" }, `${val ?? "–"}`);
-    r.oninput = () => (o.textContent = r.value); r.onchange = () => fn(+r.value); return h("div", { class: "ctl-slider" }, r, o); };
-  const row = (ic, label, ctl, sub) => h("div", { class: "ctl-row" }, h("span", { class: "ctl-ic", html: icon(ic, "ic sm") }),
-    h("div", { class: "ctl-l" }, h("span", {}, label), sub && h("small", {}, sub)), ctl);
-  const sec = (t, ...rows) => rows.some(Boolean) ? h("div", { class: "ctl-sec" }, h("h6", {}, t), ...rows) : null;
-  const LBL = { "Black&White": "B&W", Auto: "Auto", Color: "Color", On: "On", Off: "Off", KeepOn: "Always on", KeepOff: "Always off", Always: "Always" };
-
-  function render() {
-    const f = st.features;
-    const fl = f.floodlight, sir = f.siren;
-    const quick = h("div", { class: "ctl-quick" },
-      fl && h("button", { class: "ctl-big" + (fl.on ? " on" : ""), onclick: () => set("floodlight", { on: !fl.on }, fl.on ? "Floodlight off" : "Floodlight on") }, iconEl("bulb"), h("span", {}, fl.on ? "Floodlight on" : "Floodlight")),
-      sir && h("button", { class: "ctl-big warn", onclick: () => set("siren", { action: "play", times: 1 }, "Siren sounded") }, iconEl("siren"), h("span", {}, "Sound siren")),
-      sir && h("button", { class: "ctl-big", title: "Siren on until you stop it", onclick: () => set("siren", { action: "off" }, "Siren stopped") }, iconEl("mute"), h("span", {}, "Stop siren")));
-    const viaHA = st.via === "home_assistant";
-    if (viaHA && st.capabilities) return renderHA(quick, fl || sir);
-    fill(body,
-      st.note && h("div", { class: "ctl-note" }, iconEl("alert", "ic sm"), h("span", {}, st.note)),
-      (fl || sir) ? quick : null,
-      sec("Lights",
-        fl && row("bulb", "Floodlight", sw(fl.on, (v) => set("floodlight", { on: v }))),
-        fl && fl.brightness != null && row("sun", "Brightness", slider(fl.brightness, (v) => set("floodlight", { brightness: v }))),
-        fl && fl.mode != null && row("clock", "Floodlight mode", h("select", { class: "in sm", onchange: (e) => set("floodlight", { mode: +e.target.value }) },
-          ...Object.entries(fl.modes).map(([k, l]) => h("option", { value: k, selected: +k === fl.mode }, l)))),
-        f.ir && row("ir", "Infrared (night vision)", seg(f.ir.value, f.ir.options.map((o) => [o, o]), (v) => set("ir", v))),
-        f.status_led && row("power", "Status light", seg(f.status_led.value, f.status_led.options.map((o) => [o, LBL[o] || o]), (v) => set("status_led", v)))),
-      sec("Image",
-        f.daynight && row("moon", "Day / night", seg(f.daynight.value, f.daynight.options.map((o) => [o, LBL[o] || o]), (v) => set("daynight", v))),
-        f.hdr && row("hd", "HDR", seg(f.hdr.value, Object.entries(f.hdr.options), (v) => set("hdr", +v))),
-        f.privacy_mask && row("eye", "Privacy mask", sw(f.privacy_mask.on, (v) => set("privacy_mask", v)), "Blacks out the masked areas set in the Reolink app")),
-      sec("Sound",
-        f.volume && row("speaker", "Speaker volume", slider(f.volume.value, (v) => set("volume", v))),
-        f.talk_volume && row("mic", "Talk volume", slider(f.talk_volume.value, (v) => set("talk_volume", v))),
-        f.siren_on_alarm && row("siren", "Siren on alarm", sw(f.siren_on_alarm.on, (v) => set("siren_on_alarm", v)), "The camera sounds its siren on its own detections")),
-      sec("Focus",
-        f.autofocus && row("eye", "Autofocus", sw(f.autofocus.on, (v) => set("autofocus", v))),
-        (f.autofocus || f.focus) && row("search", "Focus", h("div", { class: "row", style: { gap: "6px" } },
-          f.focus && h("button", { class: "pill sm", title: "Focus nearer", onclick: () => set("focus_step", -1) }, "Near"),
-          f.focus && h("button", { class: "pill sm", title: "Focus further", onclick: () => set("focus_step", 1) }, "Far"),
-          f.autofocus && h("button", { class: "pill sm primary", title: "Make the camera focus again by itself", onclick: () => set("refocus", true, "Refocusing") }, "Auto focus"))),
-        f.focus && row("search", "Focus position", slider(Math.round(100 * (f.focus.value - f.focus.min) / Math.max(1, f.focus.max - f.focus.min)),
-          (v) => set("focus", Math.round(f.focus.min + v / 100 * (f.focus.max - f.focus.min)))), "Moving this turns autofocus off")),
-      sec("Doorbell",
-        f.doorbell_light && row("bulb", "Button light", seg(f.doorbell_light.value, f.doorbell_light.options.map((o) => [o, f.doorbell_light.labels[o] || o]), (v) => set("doorbell_light", v))),
-        f.ring_volume && row("bell", "Ring volume", slider(f.ring_volume.value, (v) => set("ring_volume", v)), "How loud the doorbell itself rings"),
-        f.button_sound && row("speaker", "Sound when pressed", sw(f.button_sound.on, (v) => set("button_sound", v)), "The tone visitors hear when they press the button")),
-      f.quick_reply && sec("Quick replies",
-        f.quick_reply.files.length ? row("speaker", "Play a message", (() => {
-          const sel = h("select", { class: "in sm" }, ...f.quick_reply.files.map((x) => h("option", { value: x.id }, x.name)));
-          return h("div", { class: "row", style: { gap: "6px" } }, sel, h("button", { class: "pill sm primary", onclick: () => set("quick_reply_play", +sel.value, "Playing message") }, "Play"));
-        })(), "Messages are recorded in the Reolink app") : row("speaker", "Messages", h("span", { class: "muted", style: { fontSize: "13px" } }, "None yet"), "Record quick-reply messages in the Reolink app"),
-        f.quick_reply.files.length ? row("clock", "Auto reply", sw(f.quick_reply.auto.on, (v) => set("auto_reply", { on: v, file_id: f.quick_reply.auto.file_id >= 0 ? f.quick_reply.auto.file_id : f.quick_reply.files[0].id })),
-          "Plays a message if nobody answers the doorbell") : null,
-        f.quick_reply.auto.on && row("speaker", "Auto reply message", h("select", { class: "in sm", onchange: (e) => set("auto_reply", { on: true, file_id: +e.target.value }) },
-          ...f.quick_reply.files.map((x) => h("option", { value: x.id, selected: x.id === f.quick_reply.auto.file_id }, x.name)))),
-        f.quick_reply.auto.on && row("clock", "Reply after", h("select", { class: "in sm", onchange: (e) => set("auto_reply", { on: true, timeout: +e.target.value }) },
-          ...[5, 10, 15, 20, 30, 45, 60].map((v) => h("option", { value: v, selected: v === f.quick_reply.auto.timeout }, `${v} s`))))),
-      f.chimes && sec("Doorbell chime", chimePanel(camId)),
-      sec("Tracking",
-        f.auto_track && row("joystick", "Auto-tracking", sw(f.auto_track.on, (v) => set("auto_track", v)), "Follows people and vehicles")),
-      sec("The camera's own features",
-        f.push && row("bell", "Reolink app notifications", sw(f.push.on, (v) => set("push", v))),
-        f.recording && row("rec", "Record to SD card / NVR", sw(f.recording.on, (v) => set("recording", v))),
-        f.email && row("share", "Email alerts", sw(f.email.on, (v) => set("email", v))),
-        f.ftp && row("upload", "FTP upload", sw(f.ftp.on, (v) => set("ftp", v)))),
-      !viaHA && sec("Maintenance",
-        row("power", "Restart camera", h("button", { class: "pill sm", onclick: async () => { if (await confirmBox(`Restart ${C.name}? It's offline for about a minute.`, "Restart")) set("reboot", true, "Restarting camera"); } }, "Restart"))),
-      h("p", { class: "muted ctl-foot" }, viaHA ? `Through Home Assistant · ${Object.keys(st.entities || {}).length} entities` : st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`, " · ",
-        h("a", { href: "#", style: { color: "var(--accent)" }, onclick: (e) => { e.preventDefault(); showDetails(); } }, "Details")));
-  }
-  // Home Assistant mode: every capability HA has for this camera's device, grouped. A doorbell shows its doorbell
-  // light, quick replies and chime; a PTZ camera its guard and tracking settings; nothing is shown that the camera lacks.
+  const slider = (val, fn, lo = 0, hi = 100, step = 1, fmt = (v) => `${v}`) => {
+    const r = h("input", { type: "range", min: lo, max: hi, step, value: val ?? lo }); const o = h("span", { class: "mono muted" }, val == null ? "–" : fmt(val));
+    r.oninput = () => (o.textContent = fmt(r.value)); r.onchange = () => fn(+r.value); return h("div", { class: "ctl-slider" }, r, o); };
   const GROUP_IC = { Lights: "bulb", Sound: "speaker", Doorbell: "bell", Chime: "bell", PTZ: "joystick", Image: "moon", Detection: "person",
     "Recording & alerts": "rec", Device: "cpu", Status: "pulse", Other: "sliders" };
   const OPEN = ["Lights", "Sound", "Doorbell", "Chime", "PTZ"];
   const OPT = { stayoff: "Off", stayon: "On", alwayson: "Always on", alwaysoff: "Always off", keepon: "Always on", keepoff: "Always off", blackwhite: "Black & white",
     onatnight: "On at night", originaltune: "Original tune", pianokey: "Piano key", citybird: "City bird", hophop: "Hop hop", goodday: "Good day",
     waybackhome: "Way back home", autoadaptive: "Auto adaptive", auto: "Auto", color: "Color", off: "Off", on: "On", schedule: "Schedule" };
-  const nice = (o) => { const k = String(o); if (OPT[k.toLowerCase()]) return OPT[k.toLowerCase()]; const t = k.replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
+  const nice = (o, c) => { const k = String(o); if (c?.labels?.[k]) return c.labels[k]; if (OPT[k.toLowerCase()]) return OPT[k.toLowerCase()]; const t = k.replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
+  const numFmt = (v, c) => `${+(+v).toFixed((c.step || 1) < 1 ? 1 : 0)}${c.unit ? (c.unit === "%" ? "%" : " " + c.unit) : ""}`;
   const ctl = async (id, value, label) => {
     if (busy) return; busy = true; el.classList.add("busy");
-    try { st = await api(`api/cameras/${camId}/reolink/entity`, { json: { entity_id: id, value } }); render(); if (label) note(label); }
-    catch (e) { note("Home Assistant said no", String(e.message || e)); render(); }
+    try { st = await api(`api/cameras/${camId}/reolink/capabilities`, { json: { id, value } }); render(); if (label) note(label); }
+    catch (e) { note("The camera said no", String(e.message || e)); render(); }
     busy = false; el.classList.remove("busy");
   };
-  const numFmt = (v, c) => `${+(+v).toFixed(c.step < 1 ? 1 : 0)}${c.unit ? (c.unit === "%" ? "%" : " " + c.unit) : ""}`;
   function capCtl(c) {
-    if (!c.available) return h("span", { class: "ctl-na" }, "Unavailable");
+    if (!c.available) return h("span", { class: "ctl-na", title: c.error || "" }, "Unavailable");
     const on = c.state === "on";
     switch (c.domain) {
       case "switch": return sw(on, (v) => ctl(c.id, v, `${c.name} ${v ? "on" : "off"}`));
@@ -819,30 +747,35 @@ function openControls(stage, camId, onClose) {
       case "siren": return h("div", { class: "row", style: { gap: "6px" } },
         h("button", { class: "pill sm" + (on ? " primary" : ""), onclick: () => ctl(c.id, true, `${c.name} sounding`) }, "Sound"),
         h("button", { class: "pill sm", onclick: () => ctl(c.id, false, `${c.name} stopped`) }, "Stop"));
-      case "button": return h("button", { class: "pill sm", onclick: () => ctl(c.id, null, c.name) }, "Run");
+      case "button": return h("button", { class: "pill sm", onclick: async () => {
+        if (/reboot|restart/i.test(c.id) && !(await confirmBox(`Restart ${C.name}? It's offline for about a minute.`, "Restart"))) return;
+        ctl(c.id, null, c.name); } }, /reboot|restart/i.test(c.id) ? "Restart" : "Run");
       case "select": {
         const opts = c.options || [];
-        if (opts.length && opts.length <= 3 && opts.every((o) => String(o).length <= 9))
-          return seg(c.state, opts.map((o) => [o, nice(o)]), (v) => ctl(c.id, v, `${c.name}: ${nice(v)}`));
-        return h("select", { class: "in sm ctl-sel", onchange: (e) => ctl(c.id, e.target.value, `${c.name}: ${nice(e.target.value)}`) },
-          !opts.includes(c.state) && h("option", { value: "", selected: true, disabled: true }, opts.length ? "Choose…" : "None"),
-          ...opts.map((o) => h("option", { value: o, selected: o === c.state }, nice(o))));
+        if (opts.length && opts.length <= 3 && opts.every((o) => nice(o, c).length <= 10))
+          return seg(c.state, opts.map((o) => [o, nice(o, c)]), (v) => ctl(c.id, v, `${c.name}: ${nice(v, c)}`));
+        return h("select", { class: "in sm ctl-sel", onchange: (e) => ctl(c.id, e.target.value, `${c.name}: ${nice(e.target.value, c)}`) },
+          !opts.includes(String(c.state)) && h("option", { value: "", selected: true, disabled: true }, opts.length ? "Choose…" : "None"),
+          ...opts.map((o) => h("option", { value: o, selected: o === String(c.state) }, nice(o, c))));
       }
       case "number": {
         const v = parseFloat(c.state);
-        const r = h("input", { type: "range", min: c.min, max: c.max, step: c.step || 1, value: isNaN(v) ? c.min : v });
-        const o = h("span", { class: "mono muted" }, isNaN(v) ? "–" : numFmt(v, c));
-        r.oninput = () => (o.textContent = numFmt(r.value, c)); r.onchange = () => ctl(c.id, +r.value, `${c.name}: ${numFmt(r.value, c)}`);
-        return h("div", { class: "ctl-slider" }, r, o);
+        return slider(isNaN(v) ? null : v, (x) => ctl(c.id, x, `${c.name}: ${numFmt(x, c)}`), c.min ?? 0, c.max ?? 100, c.step || 1, (x) => numFmt(x, c));
       }
       case "binary_sensor": return h("span", { class: "ctl-chip" + (on ? " on" : "") }, on ? "Detected" : "Clear");
-      case "sensor": return h("span", { class: "mono", style: { fontSize: "13px" } }, `${nice(c.state)}${c.unit ? " " + c.unit : ""}`);
+      case "sensor": return h("span", { class: "mono", style: { fontSize: "13px" } }, c.state == null ? "–" : `${nice(c.state, c)}${c.unit ? " " + c.unit : ""}`);
     }
-    return h("span", { class: "muted" }, c.state);
+    return h("span", { class: "muted" }, String(c.state ?? ""));
   }
-  function renderHA(quick, hasQuick) {
+  function render() {
+    const byId = Object.fromEntries(st.capabilities.map((c) => [c.id, c]));
+    const fl = byId[st.quick?.floodlight], sir = byId[st.quick?.siren];
+    const quick = (fl || sir) && h("div", { class: "ctl-quick" },
+      fl && h("button", { class: "ctl-big" + (fl.state === "on" ? " on" : ""), onclick: () => ctl(fl.id, { on: fl.state !== "on" }, fl.state === "on" ? "Floodlight off" : "Floodlight on") }, iconEl("bulb"), h("span", {}, fl.state === "on" ? "Floodlight on" : "Floodlight")),
+      sir && h("button", { class: "ctl-big warn", onclick: () => ctl(sir.id, true, "Siren sounding") }, iconEl("siren"), h("span", {}, "Sound siren")),
+      sir && h("button", { class: "ctl-big", onclick: () => ctl(sir.id, false, "Siren stopped") }, iconEl("mute"), h("span", {}, "Stop siren")));
     // the PTZ pad does the moves, and the big buttons above sound the siren
-    const caps = st.capabilities.filter((c) => !/_ptz_(left|right|up|down|stop|zoom_in|zoom_out)(_\d+)?$/.test(c.id) && !(hasQuick && c.id === st.entities?.siren));
+    const caps = st.capabilities.filter((c) => !/ptz_(left|right|up|down|stop|zoom_in|zoom_out|left_up|left_down|right_up|right_down)(_\d+)?$/.test(c.id) && c.id !== sir?.id);
     const groups = [];
     for (const c of caps) { let g = groups.find((x) => x.name === c.group); if (!g) groups.push(g = { name: c.group, items: [] }); g.items.push(c); }
     let openState = {};
@@ -851,55 +784,42 @@ function openControls(stage, camId, onClose) {
       const d = h("details", { class: "ctl-grp", open: openState[g.name] ?? OPEN.includes(g.name) },
         h("summary", {}, iconEl(GROUP_IC[g.name] || "sliders", "ic sm"), h("span", {}, g.name), h("em", {}, g.items.length), iconEl("chev-down", "ic sm chev")),
         ...g.items.map((c) => {
-          const extra = c.domain === "light" && c.brightness != null && c.available && c.state === "on"
-            ? h("div", { class: "ctl-sub" }, h("span", {}, "Brightness"), slider(c.brightness, (v) => ctl(c.id, { brightness: v }, `${c.name}: ${v}%`))) : null;
+          const extra = c.domain === "light" && c.brightness != null && c.available
+            ? h("div", { class: "ctl-sub" }, h("span", {}, "Brightness"), slider(c.brightness, (v) => ctl(c.id, { brightness: v }, `${c.name}: ${v}%`), 0, 100, 1, (v) => `${v}%`)) : null;
           return h("div", { class: "ctl-row" + (c.available ? "" : " na") },
-            h("div", { class: "ctl-l" }, h("span", {}, c.name), c.sub && g.name !== "Chime" && h("small", {}, c.sub)), capCtl(c), extra);
+            h("div", { class: "ctl-l" }, h("span", {}, c.name), (c.sub && g.name !== "Chime" || c.advanced) && h("small", {}, [c.sub && g.name !== "Chime" ? c.sub : "", c.advanced ? "Advanced" : ""].filter(Boolean).join(" · "))),
+            capCtl(c), extra);
         }));
       d.addEventListener("toggle", () => { openState[g.name] = d.open; try { localStorage.setItem("ctlGroups", JSON.stringify(openState)); } catch {} });
       return d;
     };
     const dev = st.device;
+    const where = st.via === "home_assistant"
+      ? (dev ? `${dev.name}${dev.model ? " · " + dev.model : ""} in Home Assistant` : "Home Assistant")
+      : dev ? [dev.model, dev.nvr ? `${dev.nvr}, channel ${dev.channel + 1}` : dev.host].filter(Boolean).join(" · ") : "";
     fill(body,
       st.note && h("div", { class: "ctl-note" }, iconEl("alert", "ic sm"), h("span", {}, st.note)),
-      hasQuick ? quick : null,
-      groups.length ? groups.map(det) : h("p", { class: "muted", style: { padding: "12px 2px" } }, "Home Assistant has no controls for this camera. Pick its device in Settings → Plugins → Reolink."),
-      h("p", { class: "muted ctl-foot" }, dev ? `${dev.name}${dev.model ? " · " + dev.model : ""} in Home Assistant · ${caps.length} controls` : `Matched by name in Home Assistant · ${caps.length} controls`, " · ",
+      quick,
+      groups.length ? groups.map(det) : h("p", { class: "muted", style: { padding: "12px 2px" } }, "The camera didn't report any controls."),
+      h("p", { class: "muted ctl-foot" }, `${where} · ${caps.length} controls · `,
         h("a", { href: "#", style: { color: "var(--accent)" }, onclick: (e) => { e.preventDefault(); showDetails(); } }, "Details")));
   }
-  async function showDetails() {
-    if (st?.via === "home_assistant" && st.capabilities) {
-      const dev = st.device;
-      modal("Home Assistant", h("div", {},
-        h("p", { class: "muted", style: { margin: "0 0 12px" } }, dev ? `This camera is the “${dev.name}” device${dev.model ? ` (${dev.model})` : ""} in Home Assistant's Reolink integration. Every control below comes from it.`
-          : "No Home Assistant device matched this camera's name, so entities named after it are used."),
-        h("div", { class: "kv-list" }, ...st.capabilities.map((c) => h("div", { class: "kv" }, h("span", { class: "muted" }, `${c.group} · ${c.name}`), h("code", {}, c.id)))),
-        h("div", { class: "actions" }, h("a", { class: "pill", href: "#/settings/plugin-reolink" }, "Open Reolink settings"))), { width: "620px" });
-      return;
-    }
-    if (st?.via === "home_assistant") {  // never ask the NVR itself in this mode
-      const names = { floodlight: "Floodlight", siren: "Siren", ir: "Infrared", status_led: "Status light", preset: "PTZ presets" };
-      modal("Home Assistant entities", h("div", {}, h("p", { class: "muted", style: { margin: "0 0 12px" } }, "Sentinel controls this camera through these entities. Change them in Settings → Reolink."),
-        h("div", { class: "kv-list" }, ...Object.entries(st.entities || {}).map(([r, e]) => h("div", { class: "kv" }, h("span", { class: "muted" }, names[r] || r), h("code", {}, e)))),
-        h("div", { class: "actions" }, h("a", { class: "pill", href: "#/settings/plugin-reolink" }, "Open Reolink settings"))), { width: "520px" });
-      return;
-    }
-    const box = h("pre", { class: "mono", style: { fontSize: "12px", whiteSpace: "pre-wrap", maxHeight: "60vh", overflow: "auto", margin: 0 } }, "Asking the camera…");
-    modal("What the camera answers", h("div", {}, h("p", { class: "muted", style: { margin: "0 0 10px" } },
-      "Each command Sentinel sends and the camera's (or NVR's) answer. A control only shows when its Get command answers ok. Copy this if something doesn't work."), box), { width: "620px" });
-    try {
-      const d = await api(`api/cameras/${camId}/reolink/debug`);
-      box.textContent = `Target: ${d.target.https ? "https" : "http"}://${d.target.host}:${d.target.port}  channel ${d.target.channel}  user ${d.target.username}\n\n` +
-        Object.entries(d.answers).filter(([k]) => k !== "_ability").map(([k, v]) => `${k.padEnd(20)} ${v}`).join("\n") +
-        `\n\nAbilities: ${Object.keys(d.answers._ability || {}).join(", ") || "none reported"}`;
-    } catch (e) { box.textContent = String(e.message || e); }
+  function showDetails() {
+    const dev = st.device;
+    modal(st.via === "home_assistant" ? "Home Assistant" : "What the camera reports", h("div", {},
+      h("p", { class: "muted", style: { margin: "0 0 12px" } }, st.via === "home_assistant"
+        ? (dev ? `This camera is the “${dev.name}” device${dev.model ? ` (${dev.model})` : ""} in Home Assistant's Reolink integration.` : "Matched by entity names in Home Assistant.")
+        : `Read from ${dev?.nvr ? `the NVR ${dev.nvr} (${dev.host}), channel ${dev.channel + 1}` : `the camera at ${dev?.host}`}${dev?.model ? `, a ${dev.model}` : ""}. The camera's capability list decides which controls show.`),
+      h("div", { class: "kv-list" }, ...st.capabilities.map((c) => h("div", { class: "kv" }, h("span", { class: "muted" }, `${c.group} · ${c.name}`),
+        h("code", {}, c.available ? `${c.id} = ${c.state ?? "–"}` : `${c.id} (unavailable${c.error ? ": " + c.error : ""})`)))),
+      h("div", { class: "actions" }, h("a", { class: "pill", href: "#/settings/plugin-reolink" }, "Reolink settings"))), { width: "640px" });
   }
   async function load(fresh) {
-    try { st = await api(`api/cameras/${camId}/reolink${fresh ? "?fresh=1" : ""}`); render(); }
+    try { st = await api(`api/cameras/${camId}/reolink/capabilities${fresh ? "?fresh=1" : ""}`); render(); }
     catch (e) { fill(body, h("div", { class: "test-result", style: { color: "var(--bad)" } }, String(e.message || e))); }
   }
-  load(true);
-  const poll = setInterval(() => !busy && document.visibilityState === "visible" && load(false), 15000);
+  load(false);
+  const poll = setInterval(() => !busy && document.visibilityState === "visible" && !el.querySelector("select:focus,input:active") && load(false), 15000);
   return { close };
 }
 

@@ -873,7 +873,7 @@ function ReolinkPluginPage(body) {
   const d = all.reolink = { enabled: true, backend: "direct", ha_url: "", ha_token: "", map: {}, ...(all.reolink || {}) };
   d.map = d.map || {};
   body.append(h("div", { class: "s-head" }, h("h1", {}, "Reolink"), h("span", { class: "s-badge" }, "Plugin")),
-    h("p", { class: "s-desc" }, "Lights, sirens, infrared, status lights and PTZ presets for Reolink cameras and NVRs. Live video and recording don't use the plugin: they always come straight from the cameras over RTSP."));
+    h("p", { class: "s-desc" }, "Every control each Reolink camera reports: lights, sirens, doorbell, chime, PTZ, image, detection and more, per camera. Live video and recording don't use the plugin: they always come straight from the cameras over RTSP."));
   const paneHA = h("div", {});
   const paneDirect = h("div", {});
   const connBox = h("div", {});
@@ -961,7 +961,7 @@ function ReolinkPluginPage(body) {
     }), h("div", { class: "help", style: { padding: "2px 2px 6px" } }, "One login per NVR, shared by controls, PTZ, talk and chimes. The NVR pushes doorbell presses, detections and setting changes, so Sentinel doesn't have to keep asking its web server."));
   }
   function draw() {
-    fill(backendBox, card("direct", "Directly", "Sentinel keeps one connection to each NVR and camera, shares it for every control, and gets doorbell presses and changes pushed by the NVR."),
+    fill(backendBox, card("direct", "Directly", "Sentinel asks each camera (or the NVR) what it can do and shows every control it reports, per camera. One shared connection per NVR; doorbell presses and changes are pushed by the NVR."),
       card("home_assistant", "Through Home Assistant", "Uses Home Assistant's Reolink integration, so only Home Assistant talks to the NVR. Each camera gets every control its own Home Assistant device has."));
     paneHA.hidden = d.backend !== "home_assistant";
     paneDirect.hidden = d.backend === "home_assistant";

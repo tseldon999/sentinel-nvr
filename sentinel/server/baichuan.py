@@ -790,3 +790,203 @@ async def _chime_set(ep, user, pw, chime_id: int, v: dict):
 
 def chime_set(t, chime_id: int, v: dict) -> dict:
     return _call(t, _chime_set, int(chime_id), dict(v), timeout=30)
+
+
+# ---------------------------------------------------------------------------------------------- capabilities
+# Every control a camera (or NVR channel) has, asked from the device itself through reolink_aio: the capability
+# scan (get_host_data) says what each channel supports, get_states reads the current values. The list of controls
+# and how to read/change each one is reolink_caps.CAPS (the same calls Home Assistant's Reolink integration makes).
+CAPS_REFRESH = 30          # at most one state read per device this often, shared by all its channels
+_states_at: dict[tuple, float] = {}
+_states_locks: dict[tuple, asyncio.Lock] = {}
+
+GROUPS = [
+    ("PTZ", r"ptz|guard|gaurd|zoom|auto_track|focus|calibrat|patrol"),
+    ("Doorbell", r"quick_reply|doorbell|visitor|hardwired_chime|buzzer|hub_.*ringtone"),
+    ("Lights", r"floodlight|status_led|ir_|infra|spotlight|led"),
+    ("Sound", r"siren|volume|record_audio|noise|cry"),
+    ("Detection", r"sensitiv|motion|pir|_delay|ai_|tamper|person_type|vehicle_type|animal_type"),
+    ("Image", r"day_night|hdr|exposure|flicker|binning|image_|privacy"),
+    ("Recording & alerts", r"record|email|ftp|push|frame_rate|bit_rate|encoding|post_rec"),
+    ("Device", r"reboot|battery|wifi|work_mode|firmware"),
+]
+_OPTION_WORDS = {"auto": "Auto", "off": "Off", "on": "On"}
+
+
+def _arity(fn) -> int:
+    import inspect
+    try:
+        return len(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _cl(fn, base: list, *extra):
+    """Call a capability lambda with as many of (api, channel, sub_channel) as it takes, then the extra args."""
+    n = _arity(fn) - len(extra)
+    return fn(*base[:max(0, n)], *extra)
+
+
+async def _maybe(x):
+    return await x if asyncio.iscoroutine(x) or isinstance(x, asyncio.Future) else x
+
+
+def _cap_group(c: dict) -> str:
+    k = c["key"]
+    if c["platform"] == "sensor":
+        return "Status"
+    for g, rx in GROUPS:
+        if re.search(rx, k):
+            return g
+    return "Other"
+
+
+def _caps_for(h, ch: int, own_device: bool) -> list[tuple[str, dict, list, str | None]]:
+    """(id, cap, call base, sub-device name) for every capability this channel has."""
+    from .reolink_caps import CAPS
+    out, seen = [], set()
+    for c in CAPS:
+        bases = []
+        if c["kind"] == "channel":
+            bases = [([h, ch, None], f"{c['platform']}.{c['key']}", None)]
+        elif c["kind"] == "host" and own_device:
+            bases = [([h], f"host.{c['platform']}.{c['key']}", None)]
+        elif c["kind"] == "chime":
+            for chime in (h.chime_list or []):
+                if getattr(chime, "channel", None) == ch:
+                    bases.append(([chime], f"chime{chime.dev_id}.{c['platform']}.{c['key']}", getattr(chime, "name", None) or "Chime"))
+        for base, cid, sub in bases:
+            if cid in seen:
+                continue
+            try:
+                ok = _cl(c["supported"], base) if "supported" in c else True
+            except Exception:  # noqa: BLE001 - a capability the library can't evaluate for this device
+                ok = False
+            if ok:
+                seen.add(cid)
+                out.append((cid, c, base, sub))
+    return out
+
+
+def _describe(h, ch: int, own_device: bool) -> list[dict]:
+    items = []
+    for cid, c, base, sub in _caps_for(h, ch, own_device):
+        plat = c["platform"]
+        from .hass import _nice
+        it = {"id": cid, "domain": plat, "name": _nice(c["label"]), "group": "Chime" if sub else _cap_group(c), "sub": sub,
+              "available": True, "advanced": c.get("entity_registry_enabled_default") is False,
+              "category": c.get("entity_category")}
+        try:
+            if plat == "light":
+                it["state"] = "on" if _cl(c["is_on_fn"], base) else "off"
+                if "get_brightness_fn" in c:
+                    b = _cl(c["get_brightness_fn"], base)
+                    it["brightness"] = b
+            elif plat == "siren":
+                try:
+                    it["state"] = "on" if h.baichuan.siren_state(ch) else "off"
+                except Exception:  # noqa: BLE001
+                    it["state"] = "off"
+            elif plat == "button":
+                it["state"] = "unknown"
+            elif "value" in c:
+                v = _cl(c["value"], base)
+                if plat == "switch":
+                    it["state"] = "on" if v else "off"
+                else:
+                    it["state"] = v if v is None or isinstance(v, (int, float, str, bool)) else str(v)
+            else:
+                it["state"] = None
+            if plat == "select":
+                opts = c.get("get_options")
+                opts = _cl(opts, base) if callable(opts) else (opts or [])
+                it["options"] = [str(o) for o in opts]
+                st = c.get("states") or {}
+                it["labels"] = {o: st.get(o) or st.get(str(o).lower()) or _OPTION_WORDS.get(str(o).lower()) or str(o).replace("_", " ").capitalize()
+                                for o in it["options"]}
+            elif plat == "number":
+                lo = _cl(c["get_min_value"], base) if "get_min_value" in c else c.get("native_min_value", 0)
+                hi = _cl(c["get_max_value"], base) if "get_max_value" in c else c.get("native_max_value", 100)
+                it.update(min=lo, max=hi, step=c.get("native_step", 1), unit=c.get("native_unit_of_measurement"))
+            elif plat == "sensor":
+                it["unit"] = c.get("native_unit_of_measurement")
+        except Exception as e:  # noqa: BLE001 - the device didn't report this value
+            it["available"], it["state"] = False, None
+            it["error"] = str(e)[:120]
+        items.append(it)
+    order = ["Lights", "Sound", "Doorbell", "Chime", "PTZ", "Image", "Detection", "Recording & alerts", "Device", "Other", "Status"]
+    items.sort(key=lambda x: (order.index(x["group"]) if x["group"] in order else 99, x["advanced"], x["name"].lower()))
+    return items
+
+
+async def _caps(ep, user, pw, fresh: bool) -> dict:
+    h = await _host(ep, user, pw)
+    key = _key(ep, user)
+    lock = _states_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        if fresh or time.time() - _states_at.get(key, 0) > CAPS_REFRESH:
+            try:
+                await h.get_states()
+            except Exception as e:  # noqa: BLE001 - keep what we know; say why the values may be old
+                log.info("Reolink %s: reading states failed: %s", ep[0], err_text(e))
+            _states_at[key] = time.time()
+    ch = ep[4]
+    own = bool(ep[5]) or not h.is_nvr
+    presets = {}
+    try:
+        presets = h.ptz_presets(ch) if h.supported(ch, "ptz_presets") else {}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"capabilities": _describe(h, ch, own), "presets": [{"id": v, "name": k} for k, v in presets.items()],
+            "device": {"name": h.camera_name(ch), "model": h.camera_model(ch), "channel": None if own else ch,
+                       "host": ep[0], "nvr": None if own else h.nvr_name}}
+
+
+def capabilities(t: dict, fresh: bool = False) -> dict:
+    ep = endpoints(t)["control"]
+    try:
+        return run(_caps(ep, *creds(t, ep), fresh), timeout=45)
+    except Exception as e:
+        raise RuntimeError(err_text(e)) from e
+
+
+async def _cap_set(ep, user, pw, cid: str, value):
+    h = await _host(ep, user, pw)
+    ch = ep[4]
+    own = bool(ep[5]) or not h.is_nvr
+    found = next(((c, base) for i, c, base, _ in _caps_for(h, ch, own) if i == cid), None)
+    if not found:
+        raise RuntimeError(f"this camera doesn't have {cid}")
+    c, base = found
+    plat = c["platform"]
+    on = value in (True, "on", 1, "1", "true")
+    if plat == "button":
+        await _maybe(_cl(c["method"], base))
+    elif plat == "switch":
+        await _maybe(_cl(c["method"], base, on))
+    elif plat == "select":
+        await _maybe(_cl(c["method"], base, str(value)))
+    elif plat == "number":
+        v = float(value)
+        await _maybe(_cl(c["method"], base, int(v) if v.is_integer() else v))
+    elif plat == "light":
+        v = value if isinstance(value, dict) else {"on": on}
+        bright = v.get("brightness")
+        state = v.get("on", True) if bright is None else True
+        await _maybe(_cl(c["turn_on_off_fn"], base, bool(state), None if bright is None else max(0, min(100, int(bright)))))
+    elif plat == "siren":
+        target = None if c["kind"] == "host" else ch
+        if isinstance(value, dict) and value.get("duration"):
+            await h.set_siren(target, True, int(value["duration"]))
+        else:
+            await h.set_siren(target, on, None)
+    else:
+        raise RuntimeError(f"{c['label']} can only be read")
+
+
+def capability_set(t: dict, cid: str, value) -> None:
+    ep = endpoints(t)["control"]
+    try:
+        run(_cap_set(ep, *creds(t, ep), cid, value), timeout=25)
+    except Exception as e:
+        raise RuntimeError(err_text(e)) from e
