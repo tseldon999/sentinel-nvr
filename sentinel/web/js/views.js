@@ -1089,12 +1089,12 @@ function CameraView(root, parts, q) {
     onEvent: (ev) => enterPlayback(ev.start - pre),
     onDate: (anchor) => openCalendar(anchor),
   });
-  // left = zoomed all the way in (seconds), right = zoomed all the way out (hours)
-  const zoomV = Number(layout("vtZoom2", 35));
-  const sppOf = (v) => 0.2 * Math.pow(300, v / 100);
+  // slider left = hours in view, right = seconds
+  const zoomV = Number(layout("vtZoom3", 65));
+  const sppOf = (v) => 0.2 * Math.pow(300, (100 - v) / 100);
   vt.setZoom(sppOf(zoomV));
-  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom2", +e.target.value) });
-  vt.onZoom = () => (zoom.value = Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
+  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom3", +e.target.value) });
+  vt.onZoom = () => (zoom.value = 100 - Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
   // Pick a day from a month calendar that shows which days have recordings and detections.
   const openCalendar = (anchor) => calendarPicker(anchor, {
     value: vt.t,
@@ -1133,7 +1133,7 @@ function CameraView(root, parts, q) {
   const right = h("div", { class: "cv-right" },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
     h("div", { class: "rhead" }, dateBtn, h("div", { class: "spacer" }),
-      h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), collapseBtn),
+      zoom, collapseBtn),
     h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
 
   // detections tab
