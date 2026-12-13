@@ -522,42 +522,70 @@ def media_frame(block: bytes) -> bytes:
 class TalkSession:
     """One push-to-talk conversation with a camera. Use from the Baichuan loop (see open_talk/feed/close)."""
 
-    def __init__(self, h, ch: int, ability: dict):
+    def __init__(self, h, ch: int, ability: dict, variant: dict | None = None):
         self.h, self.ch, self.a = h, ch, ability
         self.enc = AdpcmEncoder(ability["length"] // 2)
         self.mess_id = None
         self.until = 0.0  # when the camera will have played everything sent so far
         self.closed = False
+        # How the audio is framed. Cameras differ (firmware with full AES wants the audio encrypted too); the talk
+        # test tries each and the working one is remembered per camera (_talk_variant).
+        self.v = {"enc": False, "ch0": False, "per_msg": 1, **(variant or {})}
+        self.trace: list[str] | None = None
+        self.frames = 0
+        self.queue: list[bytes] = []
+
+    @property
+    def ch_id(self) -> int:
+        return self.ch if self.v["ch0"] else self.ch + 1
 
     async def start(self):
         bc = self.h.baichuan
         body = config_xml(self.ch, self.a)
         try:
-            await bc.send(TALK_CONFIG, extension=_EXT.format(ch=self.ch), body=body, ch_id=self.ch + 1, retry=1)
+            r = await bc.send(TALK_CONFIG, extension=_EXT.format(ch=self.ch), body=body, ch_id=self.ch_id, retry=1)
         except Exception as e:
             if "422" not in str(e):
                 raise
             # Someone else is talking, or an earlier session never ended: reset and retry like the Reolink app.
+            self._t(f"config refused ({e}); resetting")
             await self.reset()
-            await bc.send(TALK_CONFIG, extension=_EXT.format(ch=self.ch), body=body, ch_id=self.ch + 1, retry=1)
+            r = await bc.send(TALK_CONFIG, extension=_EXT.format(ch=self.ch), body=body, ch_id=self.ch_id, retry=1)
+        self._t(f"config accepted{': ' + r[:160] if r else ''}")
         self.mess_id = (bc._mess_id + 1) % 16777216
+
+    def _t(self, msg: str):
+        if self.trace is not None and len(self.trace) < 60:
+            self.trace.append(msg)
 
     async def reset(self):
         try:
-            await self.h.baichuan.send(TALK_RESET, extension=_EXT.format(ch=self.ch), ch_id=self.ch + 1, retry=1)
+            await self.h.baichuan.send(TALK_RESET, extension=_EXT.format(ch=self.ch), ch_id=self.ch_id, retry=1)
         except Exception as e:
             log.debug("talk reset: %s", e)
 
     async def send_pcm(self, pcm: bytes, flush: bool = False):
         rate = self.a["rate"]
-        for block in self.enc.feed(pcm, flush):
+        self.queue += [media_frame(b) for b in self.enc.feed(pcm, flush)]
+        n = self.v["per_msg"]
+        while len(self.queue) >= n or (flush and self.queue):
+            chunk, self.queue = self.queue[:n], self.queue[n:]
             now = time.monotonic()
             # Don't run more than ~0.5 s ahead of the camera, or it drops audio.
             if self.until - now > 0.5:
                 await asyncio.sleep(self.until - now - 0.4)
-            await self.h.baichuan.send(TALK_DATA, extension=_EXT_BIN.format(ch=self.ch), payload=media_frame(block),
-                                       ch_id=self.ch + 1, mess_id=self.mess_id, retry=1)
-            self.until = max(self.until, time.monotonic()) + self.enc.samples / rate
+            payload = b"".join(chunk)
+            bc = self.h.baichuan
+            ext = _EXT_BIN.format(ch=self.ch)
+            if self.v["enc"]:
+                ext = ext.replace("<binaryData>1</binaryData>", f"<binaryData>1</binaryData>\n<encryptLen>{len(payload)}</encryptLen>")
+                payload = bc._aes_encrypt(payload)
+            t0 = time.monotonic()
+            r = await bc.send(TALK_DATA, extension=ext, payload=payload, ch_id=self.ch_id, mess_id=self.mess_id, retry=1)
+            self.frames += len(chunk)
+            if self.frames <= 3 * n or self.frames % 40 == 0:
+                self._t(f"audio {self.frames} blocks sent, camera answered in {int((time.monotonic() - t0) * 1000)} ms{': ' + r[:120] if r else ' (200 OK)'}")
+            self.until = max(self.until, time.monotonic()) + len(chunk) * self.enc.samples / rate
 
     async def close(self):
         if self.closed:
@@ -579,15 +607,74 @@ async def _ability(ep, user, pw) -> dict | None:
     return parse_ability(xml)
 
 
-async def _open(ep, user, pw) -> TalkSession:
+_talk_variant: dict[str, dict] = {}  # host:channel -> framing that worked in a talk test
+
+
+async def _open(ep, user, pw, variant: dict | None = None, trace: list | None = None) -> TalkSession:
     a = await _ability(ep, user, pw)
     if not a:
         raise RuntimeError("The camera says it can't do two-way talk")
     if a["type"] != "adpcm":
         raise RuntimeError(f"The camera wants {a['type']} audio for talk; Sentinel only sends ADPCM")
-    s = TalkSession(await _host(ep, user, pw, full=False), ep[4], a)
+    if trace is not None:
+        trace.append(f"ability: {a}")
+    s = TalkSession(await _host(ep, user, pw, full=False), ep[4], a, variant or _talk_variant.get(f"{ep[0]}:{ep[4]}"))
+    s.trace = trace
     await s.start()
     return s
+
+
+def _tone(rate: int, seconds: float = 1.6) -> bytes:
+    """A friendly two-note chime as 16-bit PCM, for the talk test."""
+    import math
+    out = bytearray()
+    n = int(rate * seconds)
+    for i in range(n):
+        t = i / rate
+        f = 660 if t < seconds / 2 else 880
+        env = min(1.0, t * 20, (seconds - t) * 20) * (0.9 if t < seconds / 2 else 1.0)
+        out += struct.pack("<h", int(14000 * env * math.sin(2 * math.pi * f * t)))
+    return bytes(out)
+
+
+VARIANTS = {
+    "a": {"enc": False, "ch0": False, "per_msg": 1},
+    "b": {"enc": True, "ch0": False, "per_msg": 1},
+    "c": {"enc": False, "ch0": False, "per_msg": 4},
+    "d": {"enc": True, "ch0": False, "per_msg": 4},
+    "e": {"enc": False, "ch0": True, "per_msg": 1},
+}
+
+
+async def _test(ep, user, pw, variant: dict, trace: list):
+    s = await _open(ep, user, pw, variant, trace)
+    try:
+        pcm = _tone(s.a["rate"])
+        step = s.a["rate"] // 10 * 2  # 0.1 s at a time, like a microphone
+        for i in range(0, len(pcm), step):
+            await s.send_pcm(pcm[i:i + step])
+    finally:
+        await s.close()
+    trace.append(f"done: {s.frames} blocks ({s.frames * s.enc.samples / s.a['rate']:.1f} s of audio)")
+
+
+async def talk_test(t: dict, name: str) -> dict:
+    """Play a short chime on the camera with one way of framing the audio. Returns what the camera answered."""
+    ep = talk_target(t)
+    v = VARIANTS[name]
+    trace: list[str] = [f"target {ep[0]} channel {ep[4]} ({'camera' if ep[5] else 'through NVR'}), variant {name} {v}"]
+    try:
+        await run_async(_test(ep, *creds(t, ep), v, trace), timeout=40)
+        ok = True
+    except Exception as e:  # noqa: BLE001
+        trace.append(f"failed: {err_text(e) if not isinstance(e, asyncio.TimeoutError) else 'timed out'}")
+        ok = False
+    return {"ok": ok, "trace": trace}
+
+
+def remember_variant(t: dict, name: str):
+    ep = talk_target(t)
+    _talk_variant[f"{ep[0]}:{ep[4]}"] = VARIANTS[name]
 
 
 def talk_target(t: dict) -> tuple:

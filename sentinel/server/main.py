@@ -1978,7 +1978,7 @@ async def talk_ws(ws: WebSocket, cam_id: str):
                 break
             if m.get("bytes"):
                 await baichuan.talk_pcm(s, m["bytes"])
-    except (WebSocketDisconnect, RuntimeError):
+    except WebSocketDisconnect:
         pass
     except Exception as e:  # noqa: BLE001
         log.warning("talk on %s: %s", cam_id, e)
@@ -1995,6 +1995,27 @@ async def talk_ws(ws: WebSocket, cam_id: str):
             await ws.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+@api.post("/api/cameras/{cam_id}/talk/test")
+async def talk_test(cam_id: str, request: Request):
+    """Play a short chime on the camera's speaker, framing the audio one of a few ways (variant a-e), and report
+    what the camera answered. {"variant": "a", "remember": false}"""
+    from . import baichuan
+    cam = cam_or_404(cam_id)
+    if cam.cfg.talk != "reolink":
+        raise HTTPException(400, "Talk isn't set to Reolink protocol for this camera")
+    b = await request.json()
+    name = str(b.get("variant") or "a")
+    if name not in baichuan.VARIANTS:
+        raise HTTPException(400, "variant must be one of " + ", ".join(baichuan.VARIANTS))
+    if b.get("remember"):
+        baichuan.remember_variant(_bc_target(cam.cfg), name)
+        A().cfg  # noqa: B018
+        return {"ok": True, "remembered": name}
+    r = await baichuan.talk_test(_bc_target(cam.cfg), name)
+    log.info("talk test on %s, variant %s: %s", cam_id, name, " | ".join(r["trace"])[:900])
+    return r
 
 
 @api.post("/api/cameras/{cam_id}/talk/clip")
