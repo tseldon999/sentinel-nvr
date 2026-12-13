@@ -442,7 +442,7 @@ const LOGO = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-
 
 // ============================================================================ shell
 const NAV = [
-  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections", "", "recordings"], ["film", "#/episodes", "Episodes", "", "recordings"], "sep",
+  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections", "", "recordings"], ["film", "#/episodes", "Episodes", "", "recordings"], ["disk", "#/recordings", "Recordings", "", "recordings"], "sep",
   ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk", "recordings"], ["face", "#/faces", "Faces", "desk", "recordings"], ["server", "#/system", "System", "", "settings"],
 ];
 /** What the signed-in user may do (the admin account and admins can do everything). camera: limited to that camera too. */
@@ -707,7 +707,7 @@ function mountView(hash) {
   const section = parts[0] || "home";
   $$(".rail a").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
   const views = { home: HomeView, cameras: CamviewView, detections: DetectionsView, camera: CameraView, search: SearchView,
-    faces: FacesView, system: SystemView, settings: SettingsView, notifications: NotificationsView, episodes: EpisodesView };
+    faces: FacesView, system: SystemView, settings: SettingsView, notifications: NotificationsView, episodes: EpisodesView, recordings: RecordingsView };
   (views[section] || HomeView)(view, parts, q);
 }
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };

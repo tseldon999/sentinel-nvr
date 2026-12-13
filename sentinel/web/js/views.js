@@ -1483,3 +1483,155 @@ function SystemView(root) {
   }
   onCleanup(statusLoop(render, 3000));
 }
+
+// ============================================================================ recordings
+/** Every recorded day per camera, with what it holds and how much room it takes; delete days, hours or everything
+ *  older than a date. */
+function RecordingsView(root, parts, q) {
+  const tz = new Date().getTimezoneOffset();
+  const allCams = () => S.config.cameras || [];
+  const canDel = can("delete");
+  const COLORS = ["#5b9bff", "#34d399", "#f5b13d", "#e47be0", "#ff8a5b", "#2dd4bf", "#a78bfa", "#f472b6", "#94a3b8", "#facc15", "#60a5fa", "#4ade80"];
+  const colorOf = (id) => COLORS[Math.max(0, allCams().findIndex((c) => c.id === id)) % COLORS.length];
+  const ymd = (d) => new Date(d * 864e5).toISOString().slice(0, 10).split("-").map(Number);
+  const dayStart = (d) => { const [y, m, dd] = ymd(d); return new Date(y, m - 1, dd) / 1000; };
+  const dayEnd = (d) => { const [y, m, dd] = ymd(d); return new Date(y, m - 1, dd + 1) / 1000; };
+  const hm = (s) => { s = Math.round(s / 60); const hh = Math.floor(s / 60), mm = s % 60; return hh ? `${hh} h ${mm ? mm + " m" : ""}`.trim() : `${mm} m`; };
+  let data = null, filter = q.camera || "", sel = new Map();  // key -> {camera, start, end, bytes, label}
+  const open = new Set();
+
+  const sub = h("div", { class: "muted rc-sub" });
+  const chips = h("div", { class: "rc-chips" });
+  const selBar = h("div", { class: "rc-selbar", hidden: true });
+  const list = h("div", { class: "rc-list" });
+  const cleanBtn = canDel && h("button", { class: "pill", icon: "trash", onclick: () => cleanup() }, "Delete older than…");
+  root.append(h("div", { class: "page rc-page" },
+    h("div", { class: "dash-head rc-head" }, h("div", {}, h("h1", { class: "h1" }, "Recordings"), sub), h("div", { class: "spacer" }), cleanBtn),
+    chips, list, selBar));
+
+  async function load() {
+    try { data = await api(`api/recordings/summary?tz=${tz}`); }
+    catch (e) { fill(list, h("div", { class: "empty" }, e.message)); return; }
+    draw();
+  }
+  function rows() { return data.days.filter((d) => !filter || d.camera === filter); }
+  function draw() {
+    const all = data.days, tot = all.reduce((a, d) => a + d.bytes, 0), secs = all.reduce((a, d) => a + d.seconds, 0);
+    const oldest = all.length ? Math.min(...all.map((d) => d.first)) : null;
+    fill(sub, `${fmtBytes(tot)} of video · ${Math.round(secs / 3600).toLocaleString()} hours`,
+      oldest ? ` · since ${fmtDate(oldest)}` : "", data.disk?.free != null ? ` · ${fmtBytes(data.disk.free)} free` : "",
+      data.retain_days ? ` · kept ${data.retain_days} days` : "");
+    const camIds = [...new Set(all.map((d) => d.camera))];
+    fill(chips, h("button", { class: "rc-chip" + (!filter ? " on" : ""), onclick: () => { filter = ""; draw(); } }, "All cameras"),
+      ...camIds.map((id) => h("button", { class: "rc-chip" + (filter === id ? " on" : ""), onclick: () => { filter = id; draw(); } },
+        h("i", { style: { background: colorOf(id) } }), camName(id))));
+    const byDay = new Map();
+    for (const d of rows()) { if (!byDay.has(d.day)) byDay.set(d.day, []); byDay.get(d.day).push(d); }
+    if (!byDay.size) { fill(list, h("div", { class: "empty" }, "No recordings")); drawSel(); return; }
+    fill(list, ...[...byDay].map(([day, items]) => {
+      const t0 = dayStart(day), bytes = items.reduce((a, d) => a + d.bytes, 0);
+      const allKey = items.every((d) => sel.has(`${d.camera}|${d.day}`));
+      return h("section", { class: "rc-day" },
+        h("div", { class: "rc-dh" },
+          canDel && h("input", { type: "checkbox", class: "rc-cb", checked: allKey, title: "Select the whole day", onchange: (e) => { items.forEach((d) => toggleDay(d, e.target.checked)); draw(); } }),
+          h("b", {}, fmtDay(t0 + 43200, true)), h("span", { class: "muted" }, `${items.length} camera${items.length === 1 ? "" : "s"} · ${fmtBytes(bytes)}`)),
+        h("div", { class: "rc-rows card" }, ...items.map((d) => dayRow(d, t0))));
+    }));
+    drawSel();
+  }
+  function toggleDay(d, on) {
+    const k = `${d.camera}|${d.day}`, t0 = dayStart(d.day);
+    [...sel.keys()].filter((x) => x.startsWith(`${d.camera}|${d.day}|`)).forEach((x) => sel.delete(x));  // whole day replaces its hours
+    if (on) sel.set(k, { camera: d.camera, start: t0, end: dayEnd(d.day), bytes: d.bytes, label: `${camName(d.camera)}, ${fmtDay(t0 + 43200, true)}` });
+    else sel.delete(k);
+  }
+  function dayRow(d, t0) {
+    const k = `${d.camera}|${d.day}`, isOpen = open.has(k);
+    const hoursBox = h("div", { class: "rc-hours" });
+    const row = h("div", { class: "rc-row" + (isOpen ? " open" : "") },
+      h("div", { class: "rc-main", onclick: (e) => { if (e.target.closest("input,button")) return; isOpen ? open.delete(k) : open.add(k); draw(); } },
+        canDel ? h("input", { type: "checkbox", class: "rc-cb", checked: sel.has(k), onchange: (e) => { toggleDay(d, e.target.checked); draw(); } }) : h("span"),
+        h("span", { class: "rc-cam" }, h("i", { style: { background: colorOf(d.camera) } }), camName(d.camera)),
+        h("div", { class: "rc-cov", title: `${hm(d.seconds)} of 24 h recorded` }, h("i", { style: { width: `${Math.min(100, d.seconds / 864)}%`, background: colorOf(d.camera) } })),
+        h("span", { class: "rc-n" }, hm(d.seconds)),
+        h("span", { class: "rc-n rc-gb" }, fmtBytes(d.bytes)),
+        h("span", { class: "rc-n muted" }, d.events ? `${d.events} detection${d.events === 1 ? "" : "s"}` : "—"),
+        h("button", { class: "icon-btn sm", title: "Watch this day", html: icon("play"), onclick: () => go(`#/camera/${d.camera}?t=${Math.floor(Math.min(d.last - 60, now() - 10))}`) }),
+        !canDel ? h("span") : h("button", { class: "icon-btn sm rc-del", title: "Delete this day", html: icon("trash"), onclick: () => remove([{ camera: d.camera, start: t0, end: dayEnd(d.day), bytes: d.bytes, label: `${camName(d.camera)}, ${fmtDay(t0 + 43200, true)}` }]) }),
+        iconEl("chev-down", "ic sm rc-chev")),
+      isOpen ? hoursBox : null);
+    if (isOpen) loadHours(d, t0, hoursBox);
+    return row;
+  }
+  async function loadHours(d, t0, box) {
+    fill(box, h("div", { class: "muted", style: { padding: "10px 4px" } }, "Loading…"));
+    const r = await api(`api/recordings/hours?camera=${d.camera}&start=${t0}`).catch((e) => ({ error: e.message }));
+    if (r.error) { fill(box, h("div", { class: "muted" }, r.error)); return; }
+    const by = new Map(r.hours.map((x) => [x.hour, x]));
+    fill(box, ...Array.from({ length: 24 }, (_, i) => {
+      const x = by.get(i), k = `${d.camera}|${d.day}|${i}`, st = t0 + i * 3600;
+      if (!x) return h("div", { class: "rc-h empty" }, h("span", { class: "rc-ht" }, fmtTime(st).replace(/:00(?= |$)/, "")));
+      const wholeDay = sel.has(`${d.camera}|${d.day}`);
+      return h("div", { class: "rc-h" + (sel.has(k) || wholeDay ? " sel" : ""), title: `${hm(x.seconds)} · ${fmtBytes(x.bytes)}${x.events ? ` · ${x.events} detections` : ""}`,
+        onclick: (e) => { if (e.target.closest("button,input")) return; go(`#/camera/${d.camera}?t=${Math.floor(x.first)}`); } },
+        h("span", { class: "rc-ht" }, fmtTime(st).replace(/:00(?= |$)/, "")),
+        h("div", { class: "rc-hc" }, h("i", { style: { height: `${Math.min(100, x.seconds / 36)}%`, background: colorOf(d.camera) } })),
+        h("span", { class: "rc-hb" }, fmtBytes(x.bytes)),
+        x.events ? h("span", { class: "rc-he" }, x.events) : null,
+        canDel && !wholeDay && h("input", { type: "checkbox", class: "rc-cb sm", checked: sel.has(k), title: "Select this hour",
+          onchange: (e) => { if (e.target.checked) sel.set(k, { camera: d.camera, start: st, end: st + 3600, bytes: x.bytes, label: `${camName(d.camera)}, ${fmtDay(st, true)} ${fmtTime(st)}` }); else sel.delete(k); draw(); } }));
+    }));
+  }
+  function drawSel() {
+    const items = [...sel.values()];
+    selBar.hidden = !items.length;
+    if (!items.length) return;
+    fill(selBar, h("b", {}, `${items.length} selected`), h("span", { class: "muted" }, fmtBytes(items.reduce((a, x) => a + x.bytes, 0))),
+      h("div", { class: "spacer" }), h("button", { class: "pill", onclick: () => { sel.clear(); draw(); } }, "Clear"),
+      h("button", { class: "pill danger", icon: "trash", onclick: () => remove(items) }, "Delete"));
+  }
+  function remove(items) {
+    const bytes = items.reduce((a, x) => a + (x.bytes || 0), 0);
+    const evs = h("input", { type: "checkbox" });
+    const m = modal("Delete recordings", h("div", {},
+      h("p", { style: { marginTop: 0 } }, items.length === 1 ? `Delete the recording of ${items[0].label}?` : `Delete ${items.length} recordings?`,
+        bytes ? ` That frees about ${fmtBytes(bytes)}.` : ""),
+      items.length > 1 && h("ul", { class: "rc-ul" }, ...items.slice(0, 8).map((x) => h("li", {}, x.label)), items.length > 8 && h("li", { class: "muted" }, `and ${items.length - 8} more`)),
+      h("label", { class: "row", style: { gap: "10px", margin: "10px 0 4px" } }, evs, "Also delete the detections from these times (favourites are kept)"),
+      h("p", { class: "muted", style: { fontSize: "13px" } }, "This can't be undone."),
+      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => m.close() }, "Cancel"),
+        h("button", { class: "pill danger", icon: "trash", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            const r = await api("api/recordings/delete", { json: { ranges: items.map(({ camera, start, end }) => ({ camera, start, end })), events: evs.checked } });
+            m.close(); sel.clear(); note(`Deleted ${r.segments} clip${r.segments === 1 ? "" : "s"} (${fmtBytes(r.bytes)})`, r.events ? `and ${r.events} detections` : ""); load();
+          } catch (ex) { errToast(ex); e.currentTarget.disabled = false; }
+        } }, "Delete"))), { width: "520px" });
+  }
+  function cleanup() {
+    const camSel = h("select", { class: "in" }, h("option", { value: "" }, "All cameras"), ...allCams().map((c) => h("option", { value: c.id, selected: c.id === filter }, c.name)));
+    const d0 = new Date(); d0.setDate(d0.getDate() - 7);
+    const date = h("input", { class: "in", type: "date", value: d0.toLocaleDateString("en-CA") });
+    const info = h("p", { class: "muted", style: { margin: "8px 0 0" } });
+    const calc = () => {
+      const t = new Date(date.value + "T00:00") / 1000;
+      const hit = data.days.filter((d) => (!camSel.value || d.camera === camSel.value) && dayStart(d.day) < t);
+      info.textContent = hit.length ? `${hit.length} camera-day${hit.length === 1 ? "" : "s"}, about ${fmtBytes(hit.reduce((a, d) => a + d.bytes, 0))}` : "Nothing recorded before then";
+    };
+    camSel.onchange = calc; date.oninput = calc;
+    const m = modal("Delete older recordings", h("div", {},
+      h("div", { class: "grid2" }, h("div", { class: "field" }, h("label", {}, "Camera"), camSel), h("div", { class: "field" }, h("label", {}, "Everything before"), date)), info,
+      h("div", { class: "actions" }, h("button", { class: "pill", onclick: () => m.close() }, "Cancel"),
+        h("button", { class: "pill danger", icon: "trash", onclick: () => {
+          const t = new Date(date.value + "T00:00") / 1000;
+          const ids = camSel.value ? [camSel.value] : [...new Set(data.days.map((d) => d.camera))];
+          const hit = data.days.filter((d) => ids.includes(d.camera) && dayStart(d.day) < t);
+          if (!hit.length) return;
+          m.close();
+          remove(ids.map((id) => ({ camera: id, start: 0, end: t, bytes: hit.filter((d) => d.camera === id).reduce((a, d) => a + d.bytes, 0),
+            label: `${camName(id)}, everything before ${fmtDate(t)}` })).filter((x) => x.bytes || hit.some((d) => d.camera === x.camera)));
+        } }, "Continue…"))), { width: "520px" });
+    calc();
+  }
+  load();
+}

@@ -578,6 +578,7 @@ _RULES = [
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/(recordings|timeline|days)$", "recordings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/", "live"),
     ("DELETE", r"^/api/events/", "delete"),
+    ("POST", r"^/api/recordings/delete$", "delete"),
     ("GET", r"^/api/events/(?P<ev>[^/]+)/clip\.mp4$", "export"),
     ("*", r"^/api/(events|episodes|recordings|search)", "recordings"),
     ("GET", r"^/api/faces", "recordings"),
@@ -1014,6 +1015,89 @@ def timeline(cam_id: str, start: float, end: float):
         e["zones"] = json.loads(e["zones"])
         e["loitering"] = bool(e["loitering"])
     return {"ranges": ranges, "events": events}
+
+
+@api.get("/api/recordings/summary")
+def recordings_summary(request: Request, tz: float = 0, camera: str | None = None):
+    """Every recorded day per camera: seconds, bytes, segments, detections. tz = JS getTimezoneOffset (minutes)."""
+    ok = allowed_cams(request)
+    off = -tz * 60
+    db = A().db
+    where, args = "", []
+    if camera:
+        where, args = "WHERE camera=?", [camera]
+    rec = db.query(f"SELECT camera, CAST((start + ?) / 86400 AS INTEGER) d, SUM(end - start) secs, SUM(size) bytes, COUNT(*) n, "
+                   f"MIN(start) first, MAX(end) last FROM recordings {where} GROUP BY camera, d", [off, *args])
+    ev = db.query(f"SELECT camera, CAST((start + ?) / 86400 AS INTEGER) d, COUNT(*) n FROM events {where} GROUP BY camera, d", [off, *args])
+    evs = {(r["camera"], r["d"]): r["n"] for r in ev}
+    days = [{"camera": r["camera"], "day": r["d"], "seconds": round(r["secs"] or 0), "bytes": r["bytes"] or 0, "segments": r["n"],
+             "first": r["first"], "last": r["last"], "events": evs.get((r["camera"], r["d"]), 0)}
+            for r in rec if ok is None or r["camera"] in ok]
+    days.sort(key=lambda x: (-x["day"], x["camera"]))
+    st = A().storage_stats or {}
+    return {"days": days, "disk": {k: st.get(k) for k in ("total", "used", "free")},
+            "retain_days": A().cfg.storage.get("retain_days")}
+
+
+@api.get("/api/recordings/hours")
+def recordings_hours(request: Request, camera: str, start: float):
+    """One local day of one camera, hour by hour, starting at `start` (local midnight)."""
+    ok = allowed_cams(request)
+    if ok is not None and camera not in ok:
+        raise HTTPException(403)
+    end = start + 86400 + 3600  # DST days can be 25 h
+    db = A().db
+    segs = db.query("SELECT start, end, size FROM recordings WHERE camera=? AND start>=? AND start<? ORDER BY start", (camera, start, end))
+    evs = db.query("SELECT start FROM events WHERE camera=? AND start>=? AND start<?", (camera, start, end))
+    hours = {}
+    for x in segs:
+        hh = int((x["start"] - start) // 3600)
+        b = hours.setdefault(hh, {"hour": hh, "start": start + hh * 3600, "seconds": 0, "bytes": 0, "segments": 0, "events": 0, "first": x["start"], "last": x["end"]})
+        b["seconds"] += x["end"] - x["start"]; b["bytes"] += x["size"] or 0; b["segments"] += 1; b["last"] = max(b["last"], x["end"])
+    for e in evs:
+        hh = int((e["start"] - start) // 3600)
+        if hh in hours:
+            hours[hh]["events"] += 1
+    return {"hours": [hours[k] for k in sorted(hours)]}
+
+
+@api.post("/api/recordings/delete")
+async def recordings_delete(request: Request):
+    """Delete recordings. {"ranges": [{"camera", "start", "end"}...], "events": bool}. Segments that overlap a range
+    are deleted whole. With events=true the detections in those ranges go too (favourites are kept)."""
+    b = await request.json()
+    ok = allowed_cams(request)
+    ranges = b.get("ranges") or []
+    if not ranges or len(ranges) > 2000:
+        raise HTTPException(400, "nothing to delete")
+    a = A()
+
+    def work():
+        n = size = evn = 0
+        for r in ranges:
+            cam, s, e = str(r["camera"]), float(r["start"]), float(r["end"])
+            if ok is not None and cam not in ok:
+                continue
+            rows = a.db.query("SELECT id, path, size FROM recordings WHERE camera=? AND start<? AND end>?", (cam, e, s))
+            n += len(rows); size += sum(x["size"] or 0 for x in rows)
+            a._delete_recordings(rows)
+            if b.get("events"):
+                evs = a.db.query("SELECT id FROM events WHERE camera=? AND start>=? AND start<? AND COALESCE(favorite,0)=0", (cam, s, e))
+                for ev in evs:
+                    a.delete_event_files(cam, ev["id"])
+                a.db.execute("DELETE FROM events WHERE camera=? AND start>=? AND start<? AND COALESCE(favorite,0)=0", (cam, s, e))
+                evn += len(evs)
+        return n, size, evn
+
+    n, size, evn = await asyncio.to_thread(work)
+    u = user_of(request)
+    log.info("%s deleted %d recording segments (%s)%s", (u or {}).get("username", "someone"), n, f"{size / 2**30:.1f} GB",
+             f" and {evn} detections" if evn else "")
+    try:
+        await asyncio.to_thread(a._retention)  # refresh storage figures and tidy empty folders
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, "segments": n, "bytes": size, "events": evn}
 
 
 @api.get("/api/recordings/{rec_id}.mp4")
