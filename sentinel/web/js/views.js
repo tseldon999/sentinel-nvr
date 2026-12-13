@@ -930,9 +930,9 @@ function CameraView(root, parts, q) {
   const talkBtn = C.talk && can("talk", camId) && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
   const ptzBtn = C.ptz && can("ptz", camId) ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
   const ctlBtn = C.reolink && can("controls", camId) ? h("button", { class: "icon-btn", title: "Camera controls", html: icon("toggles"), onclick: () => toggleControls() }) : null;
-  const viewBtn = h("button", { class: "icon-btn", title: "View settings for this camera", html: icon("aspect"), onclick: () => openViewSettings() });
+  const fsBtn = h("button", { class: "icon-btn", title: "Fullscreen", html: icon("aspect"), onclick: () => document.fullscreenElement ? document.exitFullscreen?.() : stage.requestFullscreen?.() });
   function openViewSettings() {
-    viewBtn.classList.add("on");
+    const viewBtn = moreBtn;
     const seg = (key, opts, apply) => h("div", { class: "seg vs-seg" }, ...opts.map(([v, l]) => {
       const b = h("button", { class: view[key] === v ? "on" : "", onclick: () => {
         view[key] = v; saveView(); [...b.parentNode.children].forEach((x) => x.classList.toggle("on", x === b)); apply?.(); } }, l);
@@ -959,8 +959,8 @@ function CameraView(root, parts, q) {
   }
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
     can("export", camId) && ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
-    ["expand", "Fullscreen", () => stage.requestFullscreen?.()], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
-  const bar = h("div", { class: "cv-bar" }, playBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, viewBtn, moreBtn,
+    ["sliders", "View settings…", openViewSettings], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
+  const bar = h("div", { class: "cv-bar" }, playBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn,
     can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
 
   // ---- PTZ overlay
