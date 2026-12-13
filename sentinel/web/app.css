@@ -24,6 +24,9 @@
   --radius: 18px;
   --radius-sm: 12px;
   --pad: 1;
+  /* dark: a faint light rim and glow so panels lift off the background */
+  --card-glow: 0 0 0 1px rgb(255 255 255 / .05), 0 0 22px rgb(255 255 255 / .035), inset 0 1px 0 rgb(255 255 255 / .04);
+  --dock-glow: 0 0 0 1px rgb(255 255 255 / .06), 0 0 30px rgb(255 255 255 / .05), inset 0 1px 0 rgb(255 255 255 / .05), 0 18px 50px rgb(0 0 0 / .55);
   --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --rail: 92px;
@@ -34,6 +37,9 @@
   --bg: #f3f3f5; --bg-2: #ffffff; --panel: #ffffff; --panel-2: #f0f0f3; --panel-3: #e6e6ea; --line: #e2e2e7;
   --text: #17171a; --text-2: #4a4a52; --muted: #8a8a93; --input: #f6f6f8;
   --shadow: 0 18px 50px rgb(0 0 0 / .15);
+  /* light: a soft shadow instead */
+  --card-glow: 0 1px 2px rgb(16 16 24 / .05), 0 4px 18px rgb(16 16 24 / .06);
+  --dock-glow: 0 1px 3px rgb(16 16 24 / .06), 0 10px 32px rgb(16 16 24 / .10);
   color-scheme: light;
 }
 [data-density="compact"] { --pad: .75; }
@@ -1084,3 +1090,9 @@ a.sys-issue:hover { background: var(--panel-2); }
 .rl-devbtn .rl-txt b { font-size: 14px; }
 .rl-devbtn .rl-txt > span { font-size: 12.5px; color: var(--muted); }
 .rl-devbtn .rl-ic { color: var(--muted); }
+
+/* card and dock depth: glow in dark mode, shadow in light mode */
+.card, .cv-player, .cv-drawer, .cv-right, .ep-player, .ep-list, .s-sec, .sys-banner, .sys-issue, .cam-tile, .lg-card { box-shadow: var(--card-glow); }
+.cam-tile.motion { box-shadow: 0 0 0 2px var(--accent), var(--card-glow); }
+.rail .dock { box-shadow: var(--dock-glow); }
+@media (max-width: 760px) { .rail .dock { box-shadow: 0 -1px 0 var(--line), 0 -8px 24px rgb(0 0 0 / .12); } }
