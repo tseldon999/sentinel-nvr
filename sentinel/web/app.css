@@ -1049,3 +1049,38 @@ a.sys-issue:hover { background: var(--panel-2); }
 .det-chip .ic { color: var(--accent); }
 .det-chip .det-n { font-weight: 650; font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) { .det-chip { height: 34px; padding: 0 10px 0 9px; gap: 5px; } }
+
+/* camera controls through Home Assistant: one collapsible group per kind of capability */
+.ctl-grp { border-bottom: 1px solid var(--line); }
+.ctl-grp > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 12px 2px; cursor: pointer; font-weight: 600; font-size: 14px; user-select: none; }
+.ctl-grp > summary::-webkit-details-marker { display: none; }
+.ctl-grp > summary .ic { color: var(--muted); }
+.ctl-grp > summary em { font-style: normal; font-weight: 500; font-size: 12px; color: var(--muted); background: var(--panel-2); border-radius: 999px; padding: 1px 8px; }
+.ctl-grp > summary .chev { margin-left: auto; transition: transform .15s; }
+.ctl-grp[open] > summary .chev { transform: rotate(180deg); }
+.ctl-grp > summary:hover { color: var(--text); }
+.ctl-grp > .ctl-row { padding-left: 30px; }
+.ctl-grp > .ctl-row:last-child { border-bottom: 0; padding-bottom: 12px; }
+.ctl-row.na .ctl-l span { color: var(--muted); }
+.ctl-na { font-size: 12.5px; color: var(--muted); }
+.ctl-chip { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.ctl-chip.on { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.ctl-sel { max-width: 170px; }
+.ctl-sub { flex-basis: 100%; display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); padding-left: 0; }
+.ctl-sub .ctl-slider { flex: 1; }
+.rl-dev { padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.rl-devbtn { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 12px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.rl-devbtn:hover { background: var(--panel-2); }
+.rl-devbtn .rl-txt { flex: 1; min-width: 0; }
+.rl-chg { font-size: 13px; color: var(--accent); font-weight: 600; flex: none; }
+.rl-groups { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; }
+.rl-g { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel-2); font-size: 12.5px; font-weight: 550; }
+.rl-g .ic { color: var(--muted); width: 14px; height: 14px; }
+.rl-g em { font-style: normal; color: var(--muted); font-weight: 500; }
+.rl-g.down { opacity: .55; }
+.ctl-grp .ctl-slider { padding-left: 0; }
+.ctl-grp .ctl-slider span { width: auto; min-width: 34px; white-space: nowrap; }
+.rl-devbtn .rl-txt { display: flex; flex-direction: column; gap: 2px; }
+.rl-devbtn .rl-txt b { font-size: 14px; }
+.rl-devbtn .rl-txt > span { font-size: 12.5px; color: var(--muted); }
+.rl-devbtn .rl-ic { color: var(--muted); }

@@ -571,7 +571,7 @@ _RULES = [
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(detect|record|zones)$", "settings"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/reolink/debug$", "settings"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/(ptz|ptz/presets|reolink/ptz)$", "ptz"),
-    ("POST", r"^/api/cameras/(?P<cam>[^/]+)/(reolink|chimes/\d+)$", "controls"),
+    ("POST", r"^/api/cameras/(?P<cam>[^/]+)/(reolink|reolink/entity|chimes/\d+)$", "controls"),
     ("*", r"^/api/cameras/(?P<cam>[^/]+)/talk", "talk"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/export\.mp4$", "export"),
     ("GET", r"^/api/cameras/(?P<cam>[^/]+)/(recordings|timeline|days)$", "recordings"),
@@ -665,6 +665,20 @@ def _is_reolink(c) -> bool:
         return False
 
 
+def _ha_device(c) -> bool:
+    """In Home Assistant mode a camera has controls when HA has a Reolink device for it (even if Sentinel itself
+    doesn't know the camera is a Reolink)."""
+    from . import hass
+    ha = hass.client(A())
+    if not ha:
+        return False
+    try:
+        devs = ha.reolink_devices()
+        return bool(devs and hass.find_device(devs, c.id, c.name, ((hass.settings(A()).get("map") or {}).get(c.id) or {}).get("device")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @api.get("/api/config")
 def get_config(request: Request):
     a = A()
@@ -677,7 +691,7 @@ def get_config(request: Request):
         labels.update(c.objects)
         cams.append({"id": cid, "name": c.name, "group": c.group, "objects": c.objects,
                      "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "talk_mode": c.talk, "width": c.detect_width,
-                     "reolink": _is_reolink(c),
+                     "reolink": _is_reolink(c) or _ha_device(c),
                      "height": c.detect_height, "enabled": c.enabled,
                      "zones": [{"name": z.name, "points": z.points, "objects": z.objects,
                                 "loiter_seconds": z.loiter_seconds} for z in c.zones.values()]})
@@ -797,13 +811,33 @@ async def reolink_ha_test(request: Request):
         states = ha.states(max_age=0)
         pinned_all = (saved.get("map") or {}) if b.get("map") is None else (b.get("map") or {})
         cams = []
+        devs = ha.reolink_devices(max_age=0)
+        by_id = {x["entity_id"]: x for x in states}
         for c in A().cfg.cameras.values():
-            ents = hass.match(c.id, c.name, states, pinned_all.get(c.id) or {})
-            cams.append({"id": c.id, "name": c.name, "roles": {
-                r: {"entity": ents.get(r), "state": (next((s for s in states if s["entity_id"] == ents.get(r)), {}) or {}).get("state")}
-                for r in hass.ROLES}})
+            pin = pinned_all.get(c.id) or {}
+            dev = hass.find_device(devs, c.id, c.name, pin.get("device")) if devs else None
+            if dev:
+                ents_all = hass.device_entities(devs, dev)
+                caps = [x for e, sub in ents_all if e in by_id for x in [hass.capability(by_id[e], dev, sub)] if x]
+                ents = hass.roles_from([e for e, sub in ents_all if sub is None], by_id)
+            else:
+                caps, ents = [], hass.match(c.id, c.name, states, {})
+            groups: dict = {}
+            for x in caps:
+                g = groups.setdefault(x["group"], {"n": 0, "down": 0})
+                g["n"] += 1
+                g["down"] += 0 if x["available"] else 1
+            cams.append({"id": c.id, "name": c.name, "pinned": pin.get("device"),
+                         "device": {k: dev[k] for k in ("id", "name", "model")} if dev else None,
+                         "subs": sorted({x["sub"] for x in caps if x["sub"]}),
+                         "count": len(caps), "unavailable": sum(1 for x in caps if not x["available"]),
+                         "groups": [{"name": k, **v} for k, v in sorted(groups.items(), key=lambda kv: hass.GROUP_ORDER.index(kv[0]) if kv[0] in hass.GROUP_ORDER else 99)],
+                         "roles": {r: {"entity": ents.get(r), "state": (by_id.get(ents.get(r)) or {}).get("state")} for r in hass.ROLES}})
         options = {r: sorted(s["entity_id"] for s in hass.candidates(states, r)) for r in hass.ROLES}
-        return {"ok": True, "ha": info, "cameras": cams, "options": options, "labels": hass.ROLE_LABELS}
+        devices = sorted(({"id": d["id"], "name": d["name"], "model": d["model"], "count": len(d["entities"])} for d in (devs or {}).values()),
+                         key=lambda d: d["name"].lower())
+        return {"ok": True, "ha": info, "cameras": cams, "options": options, "labels": hass.ROLE_LABELS,
+                "devices": devices, "grouped": devs is not None}
     try:
         return await asyncio.to_thread(run)
     except __import__("httpx").HTTPError as e:
@@ -1669,6 +1703,22 @@ async def reolink_set(cam_id: str, request: Request):
         return await asyncio.to_thread(rc.refresh)
     except KeyError:
         raise HTTPException(400, "feature is required")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+@api.post("/api/cameras/{cam_id}/reolink/entity")
+async def reolink_entity(cam_id: str, request: Request):
+    """Home Assistant mode: change one of the camera's own capabilities. {"entity_id", "value"}"""
+    from . import hass
+    cfg = via_ha(cam_id)
+    if cfg is None:
+        raise HTTPException(400, "Only when the Reolink plugin goes through Home Assistant")
+    b = await request.json()
+    try:
+        await asyncio.to_thread(hass.control, A(), cfg, str(b.get("entity_id") or ""), b.get("value"))
+        await asyncio.sleep(0.6)  # let HA pick up the camera's new state
+        return await asyncio.to_thread(hass.state, A(), cfg)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e))
 

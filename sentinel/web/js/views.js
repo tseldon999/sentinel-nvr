@@ -739,6 +739,7 @@ function openControls(stage, camId, onClose) {
       sir && h("button", { class: "ctl-big warn", onclick: () => set("siren", { action: "play", times: 1 }, "Siren sounded") }, iconEl("siren"), h("span", {}, "Sound siren")),
       sir && h("button", { class: "ctl-big", title: "Siren on until you stop it", onclick: () => set("siren", { action: "off" }, "Siren stopped") }, iconEl("mute"), h("span", {}, "Stop siren")));
     const viaHA = st.via === "home_assistant";
+    if (viaHA && st.capabilities) return renderHA(quick, fl || sir);
     fill(body,
       st.note && h("div", { class: "ctl-note" }, iconEl("alert", "ic sm"), h("span", {}, st.note)),
       (fl || sir) ? quick : null,
@@ -793,7 +794,89 @@ function openControls(stage, camId, onClose) {
       h("p", { class: "muted ctl-foot" }, viaHA ? `Through Home Assistant · ${Object.keys(st.entities || {}).length} entities` : st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`, " · ",
         h("a", { href: "#", style: { color: "var(--accent)" }, onclick: (e) => { e.preventDefault(); showDetails(); } }, "Details")));
   }
+  // Home Assistant mode: every capability HA has for this camera's device, grouped. A doorbell shows its doorbell
+  // light, quick replies and chime; a PTZ camera its guard and tracking settings; nothing is shown that the camera lacks.
+  const GROUP_IC = { Lights: "bulb", Sound: "speaker", Doorbell: "bell", Chime: "bell", PTZ: "joystick", Image: "moon", Detection: "person",
+    "Recording & alerts": "rec", Device: "cpu", Status: "pulse", Other: "sliders" };
+  const OPEN = ["Lights", "Sound", "Doorbell", "Chime", "PTZ"];
+  const OPT = { stayoff: "Off", stayon: "On", alwayson: "Always on", alwaysoff: "Always off", keepon: "Always on", keepoff: "Always off", blackwhite: "Black & white",
+    onatnight: "On at night", originaltune: "Original tune", pianokey: "Piano key", citybird: "City bird", hophop: "Hop hop", goodday: "Good day",
+    waybackhome: "Way back home", autoadaptive: "Auto adaptive", auto: "Auto", color: "Color", off: "Off", on: "On", schedule: "Schedule" };
+  const nice = (o) => { const k = String(o); if (OPT[k.toLowerCase()]) return OPT[k.toLowerCase()]; const t = k.replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
+  const ctl = async (id, value, label) => {
+    if (busy) return; busy = true; el.classList.add("busy");
+    try { st = await api(`api/cameras/${camId}/reolink/entity`, { json: { entity_id: id, value } }); render(); if (label) note(label); }
+    catch (e) { note("Home Assistant said no", String(e.message || e)); render(); }
+    busy = false; el.classList.remove("busy");
+  };
+  const numFmt = (v, c) => `${+(+v).toFixed(c.step < 1 ? 1 : 0)}${c.unit ? (c.unit === "%" ? "%" : " " + c.unit) : ""}`;
+  function capCtl(c) {
+    if (!c.available) return h("span", { class: "ctl-na" }, "Unavailable");
+    const on = c.state === "on";
+    switch (c.domain) {
+      case "switch": return sw(on, (v) => ctl(c.id, v, `${c.name} ${v ? "on" : "off"}`));
+      case "light": return sw(on, (v) => ctl(c.id, { on: v }, `${c.name} ${v ? "on" : "off"}`));
+      case "siren": return h("div", { class: "row", style: { gap: "6px" } },
+        h("button", { class: "pill sm" + (on ? " primary" : ""), onclick: () => ctl(c.id, true, `${c.name} sounding`) }, "Sound"),
+        h("button", { class: "pill sm", onclick: () => ctl(c.id, false, `${c.name} stopped`) }, "Stop"));
+      case "button": return h("button", { class: "pill sm", onclick: () => ctl(c.id, null, c.name) }, "Run");
+      case "select": {
+        const opts = c.options || [];
+        if (opts.length && opts.length <= 3 && opts.every((o) => String(o).length <= 9))
+          return seg(c.state, opts.map((o) => [o, nice(o)]), (v) => ctl(c.id, v, `${c.name}: ${nice(v)}`));
+        return h("select", { class: "in sm ctl-sel", onchange: (e) => ctl(c.id, e.target.value, `${c.name}: ${nice(e.target.value)}`) },
+          !opts.includes(c.state) && h("option", { value: "", selected: true, disabled: true }, opts.length ? "Choose…" : "None"),
+          ...opts.map((o) => h("option", { value: o, selected: o === c.state }, nice(o))));
+      }
+      case "number": {
+        const v = parseFloat(c.state);
+        const r = h("input", { type: "range", min: c.min, max: c.max, step: c.step || 1, value: isNaN(v) ? c.min : v });
+        const o = h("span", { class: "mono muted" }, isNaN(v) ? "–" : numFmt(v, c));
+        r.oninput = () => (o.textContent = numFmt(r.value, c)); r.onchange = () => ctl(c.id, +r.value, `${c.name}: ${numFmt(r.value, c)}`);
+        return h("div", { class: "ctl-slider" }, r, o);
+      }
+      case "binary_sensor": return h("span", { class: "ctl-chip" + (on ? " on" : "") }, on ? "Detected" : "Clear");
+      case "sensor": return h("span", { class: "mono", style: { fontSize: "13px" } }, `${nice(c.state)}${c.unit ? " " + c.unit : ""}`);
+    }
+    return h("span", { class: "muted" }, c.state);
+  }
+  function renderHA(quick, hasQuick) {
+    // the PTZ pad does the moves, and the big buttons above sound the siren
+    const caps = st.capabilities.filter((c) => !/_ptz_(left|right|up|down|stop|zoom_in|zoom_out)(_\d+)?$/.test(c.id) && !(hasQuick && c.id === st.entities?.siren));
+    const groups = [];
+    for (const c of caps) { let g = groups.find((x) => x.name === c.group); if (!g) groups.push(g = { name: c.group, items: [] }); g.items.push(c); }
+    let openState = {};
+    try { openState = JSON.parse(localStorage.getItem("ctlGroups") || "{}"); } catch {}
+    const det = (g) => {
+      const d = h("details", { class: "ctl-grp", open: openState[g.name] ?? OPEN.includes(g.name) },
+        h("summary", {}, iconEl(GROUP_IC[g.name] || "sliders", "ic sm"), h("span", {}, g.name), h("em", {}, g.items.length), iconEl("chev-down", "ic sm chev")),
+        ...g.items.map((c) => {
+          const extra = c.domain === "light" && c.brightness != null && c.available && c.state === "on"
+            ? h("div", { class: "ctl-sub" }, h("span", {}, "Brightness"), slider(c.brightness, (v) => ctl(c.id, { brightness: v }, `${c.name}: ${v}%`))) : null;
+          return h("div", { class: "ctl-row" + (c.available ? "" : " na") },
+            h("div", { class: "ctl-l" }, h("span", {}, c.name), c.sub && g.name !== "Chime" && h("small", {}, c.sub)), capCtl(c), extra);
+        }));
+      d.addEventListener("toggle", () => { openState[g.name] = d.open; try { localStorage.setItem("ctlGroups", JSON.stringify(openState)); } catch {} });
+      return d;
+    };
+    const dev = st.device;
+    fill(body,
+      st.note && h("div", { class: "ctl-note" }, iconEl("alert", "ic sm"), h("span", {}, st.note)),
+      hasQuick ? quick : null,
+      groups.length ? groups.map(det) : h("p", { class: "muted", style: { padding: "12px 2px" } }, "Home Assistant has no controls for this camera. Pick its device in Settings → Plugins → Reolink."),
+      h("p", { class: "muted ctl-foot" }, dev ? `${dev.name}${dev.model ? " · " + dev.model : ""} in Home Assistant · ${caps.length} controls` : `Matched by name in Home Assistant · ${caps.length} controls`, " · ",
+        h("a", { href: "#", style: { color: "var(--accent)" }, onclick: (e) => { e.preventDefault(); showDetails(); } }, "Details")));
+  }
   async function showDetails() {
+    if (st?.via === "home_assistant" && st.capabilities) {
+      const dev = st.device;
+      modal("Home Assistant", h("div", {},
+        h("p", { class: "muted", style: { margin: "0 0 12px" } }, dev ? `This camera is the “${dev.name}” device${dev.model ? ` (${dev.model})` : ""} in Home Assistant's Reolink integration. Every control below comes from it.`
+          : "No Home Assistant device matched this camera's name, so entities named after it are used."),
+        h("div", { class: "kv-list" }, ...st.capabilities.map((c) => h("div", { class: "kv" }, h("span", { class: "muted" }, `${c.group} · ${c.name}`), h("code", {}, c.id)))),
+        h("div", { class: "actions" }, h("a", { class: "pill", href: "#/settings/plugin-reolink" }, "Open Reolink settings"))), { width: "620px" });
+      return;
+    }
     if (st?.via === "home_assistant") {  // never ask the NVR itself in this mode
       const names = { floodlight: "Floodlight", siren: "Siren", ir: "Infrared", status_led: "Status light", preset: "PTZ presets" };
       modal("Home Assistant entities", h("div", {}, h("p", { class: "muted", style: { margin: "0 0 12px" } }, "Sentinel controls this camera through these entities. Change them in Settings → Reolink."),
