@@ -134,6 +134,31 @@ def client(app) -> HA | None:
 def reset():
     global _client
     _client = None
+    _probe.update(at=0, ok=None)
+
+
+_probe: dict = {"at": 0.0, "ok": None, "version": None, "busy": False}
+
+
+def api_status(app) -> dict | None:
+    """Whether the Home Assistant API (used by the Reolink plugin) answers. Checked in the background at most once a
+    minute, so callers never wait on the network. None when the plugin isn't set to go through Home Assistant."""
+    ha = client(app)
+    if not ha:
+        return None
+    if time.time() - _probe["at"] > 60 and not _probe["busy"]:
+        _probe["busy"] = True
+
+        def run():
+            try:
+                info = ha.check()
+                _probe.update(ok=True, version=info.get("version"))
+            except Exception:  # noqa: BLE001
+                _probe.update(ok=False)
+            finally:
+                _probe.update(at=time.time(), busy=False)
+        threading.Thread(target=run, name="ha-probe", daemon=True).start()
+    return {"ok": _probe["ok"], "version": _probe["version"]}
 
 
 def entities_for(app, cam) -> dict[str, str]:

@@ -884,26 +884,53 @@ function ReolinkPluginPage(body) {
   const backendBox = h("div", { class: "u-roles" });
   const urlIn = h("input", { class: "in", value: d.ha_url || "", placeholder: "http://192.168.1.10:8123", oninput: (e) => { d.ha_url = e.target.value.trim(); } });
   const tokIn = h("input", { class: "in", type: "password", value: d.ha_token || "", placeholder: "Long-lived access token", autocomplete: "off", oninput: (e) => { d.ha_token = e.target.value.trim(); } });
-  const dot = (st) => h("span", { class: "rl-dot " + (!st ? "none" : /unavailable|unknown/.test(st) ? "bad" : "ok"), title: st || "not found" });
+  const ROLE_ICON = { floodlight: "bulb", siren: "siren", ir: "ir", status_led: "rec", preset: "joystick" };
+  const bad = (st) => /unavailable|unknown/.test(st || "");
+  const lbl = (r) => ({ ir: "Infrared", status_led: "Status light", preset: "PTZ presets" })[r] || last.labels[r];
+  const short = (e) => (e || "").split(".").slice(1).join(".").replace(/_/g, " ");
+  // One card per camera; a tile per control. Click a tile to choose which Home Assistant entity it uses.
   function drawMap() {
-    if (!last) { fill(mapBox, h("div", { class: "muted", style: { padding: "14px 0" } }, "Press “Check connection” to match your cameras to their Home Assistant controls.")); return; }
+    if (!last) { fill(mapBox, h("div", { class: "s-sec" }, h("div", { class: "s-card" }, h("p", {}, "Press “Check connection” to match your cameras to their Home Assistant controls.")))); return; }
     const roles = Object.keys(last.labels);
-    const head = h("tr", {}, h("th", {}, "Camera"), ...roles.map((r) => h("th", {}, last.labels[r])));
-    const rows = last.cameras.map((c) => h("tr", {}, h("td", {}, h("b", {}, c.name)), ...roles.map((r) => {
-      const cur = c.roles[r] || {};
-      const pinned = (d.map[c.id] || {})[r];
-      const sel = h("select", { class: "in sm", onchange: (e) => {
-        const v = e.target.value; d.map[c.id] = { ...(d.map[c.id] || {}) };
-        if (v === "__auto") delete d.map[c.id][r]; else d.map[c.id][r] = v === "__none" ? "" : v;
-        if (!Object.keys(d.map[c.id]).length) delete d.map[c.id];
-      } },
-        h("option", { value: "__auto", selected: pinned === undefined }, cur.entity && pinned === undefined ? `Auto: ${cur.entity.split(".")[1]}` : "Auto"),
-        h("option", { value: "__none", selected: pinned === "" }, "None"),
-        ...(last.options[r] || []).map((o) => h("option", { value: o, selected: pinned === o }, o.split(".")[1])));
-      return h("td", {}, h("div", { class: "row", style: { gap: "6px" } }, dot(cur.state), sel));
-    })));
-    fill(mapBox, h("div", { class: "s-tablewrap" }, h("table", { class: "tbl s-tbl rl-map" }, h("thead", {}, head), h("tbody", {}, ...rows))),
-      h("div", { class: "help", style: { padding: "10px 0 4px" } }, "Green: working. Red: Home Assistant can't reach it right now. Pick an entity to override the automatic match, or None to hide that control."));
+    fill(mapBox, ...last.cameras.map((c) => {
+      const found = roles.filter((r) => c.roles[r]?.entity).length, down = roles.filter((r) => c.roles[r]?.entity && bad(c.roles[r].state)).length;
+      const tiles = roles.map((r) => {
+        const cur = c.roles[r] || {}, pinned = (d.map[c.id] || {})[r];
+        const st = pinned === "" ? ["off", "Hidden"] : !cur.entity ? ["off", "Not found"] : bad(cur.state) ? ["bad", "Unavailable"] : ["ok", cur.state === "off" ? "Off" : cur.state === "on" ? "On" : "Ready"];
+        return h("button", { type: "button", class: `rl-tile ${st[0]}`, title: cur.entity ? `${cur.entity} · ${cur.state || "no state"}` : "Choose an entity",
+          onclick: (e) => pickEntity(e.currentTarget, c, r) },
+          h("span", { class: "rl-ic", html: icon(ROLE_ICON[r] || "puzzle") }),
+          h("span", { class: "rl-txt" }, h("b", {}, lbl(r), pinned !== undefined && h("i", { class: "rl-pin" }, "Manual")),
+            h("span", {}, pinned === "" ? "Not shown in Sentinel" : cur.entity ? short(cur.entity) : "No matching entity")),
+          h("span", { class: `rl-st ${st[0]}` }, st[1]));
+      });
+      return h("div", { class: "s-sec rl-cam" },
+        h("div", { class: "s-sec-head rl-head" }, h("h6", {}, c.name),
+          h("span", { class: "muted" }, `${found} of ${roles.length} controls` + (down ? ` · ${down} unavailable` : ""))),
+        h("div", { class: "rl-tiles" }, tiles));
+    }), h("div", { class: "help", style: { padding: "2px 2px 6px" } }, "Matched by name. Click a control to pick a different Home Assistant entity, or None to hide it. Save when you're done."));
+  }
+  function pickEntity(anchor, c, r) {
+    const cur = c.roles[r] || {}, pinned = (d.map[c.id] || {})[r], opts = last.options[r] || [];
+    const set = (v) => {
+      d.map[c.id] = { ...(d.map[c.id] || {}) };
+      if (v === undefined) delete d.map[c.id][r]; else d.map[c.id][r] = v;
+      if (!Object.keys(d.map[c.id]).length) delete d.map[c.id];
+      p.remove(); check();
+    };
+    const item = (label, sub, on, fn) => h("button", { type: "button", class: on ? "on" : "", onclick: fn },
+      iconEl(on ? "check" : "minus", "ic sm" + (on ? "" : " ghost")), h("span", { class: "rl-mi" }, h("b", {}, label), sub && h("span", {}, sub)));
+    const list = h("div", { class: "rl-list" });
+    const drawList = (q = "") => fill(list, ...opts.filter((o) => !q || o.toLowerCase().includes(q)).map((o) =>
+      item(short(o), o, pinned === o, () => set(o))), opts.length ? null : h("div", { class: "muted", style: { padding: "10px 12px", fontSize: "13px" } }, "Home Assistant has no entities of this kind"));
+    const search = opts.length > 7 ? h("input", { class: "in sm", placeholder: "Search entities…", oninput: (e) => drawList(e.target.value.trim().toLowerCase()) }) : null;
+    drawList();
+    const p = popover(anchor, h("div", {},
+      h("div", { class: "ph" }, `${c.name} · ${lbl(r)}`),
+      item("Automatic", pinned === undefined && cur.entity ? short(cur.entity) : "Match by name", pinned === undefined, () => set(undefined)),
+      item("None", "Hide this control in Sentinel", pinned === "", () => set("")),
+      h("div", { class: "rl-sep" }), search && h("div", { style: { padding: "4px 8px 6px" } }, search), list), "menu rl-menu");
+    search?.focus();
   }
   async function check() {
     result.textContent = "Connecting…"; result.style.color = "";
@@ -927,7 +954,8 @@ function ReolinkPluginPage(body) {
         h("div", { class: "field" }, h("label", {}, "Address"), urlIn, h("div", { class: "help" }, "Including the port, usually 8123")),
         h("div", { class: "field" }, h("label", {}, "Access token"), tokIn, h("div", { class: "help" }, "Tip: put it in sentinel.env as HA_TOKEN=… and enter {HA_TOKEN} here")),
         h("div", { class: "field" }, h("label", {}, "Check"), h("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } }, h("button", { class: "pill sm", type: "button", onclick: check }, "Check connection"), result))),
-      secBlock("Cameras", h("p", {}, "Which Home Assistant controls belong to each camera. Matched by name; override any that are wrong."), mapBox)));
+    ),
+    sGroup("Cameras", "Which Home Assistant controls belong to each camera.", mapBox));
   const en = h("input", { type: "checkbox", checked: d.enabled !== false, onchange: (e) => { d.enabled = e.target.checked; } });
   body.append(
     sGroup("Plugin", null, secBlock("Status", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Reolink controls"), h("div", { class: "help" }, "Turned off, Sentinel doesn't show or use any Reolink controls")), h("label", { class: "switch" }, en, h("span"))))),

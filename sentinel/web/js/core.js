@@ -88,6 +88,7 @@ const ICONS = {
   noVideo: '<path d="M3 3l18 18"/><path d="M15 11.5V8a1 1 0 0 0-1-1H8.5M5 7H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h10a1 1 0 0 0 .8-.4M15 10l5.2-3v10L17 15"/>',
   puzzle: '<path d="M14 4a2 2 0 1 0-4 0v1H6a1 1 0 0 0-1 1v4h1a2 2 0 1 1 0 4H5v4a1 1 0 0 0 1 1h4v-1a2 2 0 1 1 4 0v1h4a1 1 0 0 0 1-1v-4h-1a2 2 0 1 1 0-4h1V6a1 1 0 0 0-1-1h-4V4Z"/>',
   mqtt: '<path d="M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M4 16a4 4 0 0 1 4 4"/>',
+  hass: '<path d="M3.5 11.2 12 4l8.5 7.2"/><path d="M6 9.6V20h12V9.6"/><path d="M9.6 14.2a3.4 3.4 0 0 1 4.8 0"/><circle cx="12" cy="16.6" r="1.1" fill="currentColor" stroke="none"/>',
 };
 /* Solid versions of the navigation icons, shown for the page you're on (icon style C). */
 const ICONS_FILL = {
@@ -287,13 +288,21 @@ function modal(heading, body, { width, actions = [], onclose } = {}) {
 }
 function popover(anchor, content, cls = "") {
   $$(".popover").forEach((p) => p.remove());
-  const r = anchor.getBoundingClientRect();
   const p = h("div", { class: `popover ${cls}` }, content);
   document.body.append(p);
-  const w = p.offsetWidth;
-  p.style.top = `${Math.min(r.bottom + 8, innerHeight - p.offsetHeight - 8)}px`;
-  p.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
-  const off = (e) => { if (!p.contains(e.target) && !anchor.contains(e.target)) { p.remove(); document.removeEventListener("pointerdown", off, true); } };
+  // Place below the anchor, or above it when there's no room; again whenever the content changes size
+  // (a calendar fills in its days after opening, and was running off the bottom of the screen).
+  const place = () => {
+    if (!p.isConnected) return;
+    const r = anchor.getBoundingClientRect(), w = p.offsetWidth, ph = p.offsetHeight;
+    const below = innerHeight - r.bottom - 8, above = r.top - 8;
+    const top = ph <= below - 8 || below >= above ? r.bottom + 8 : r.top - 8 - ph;
+    p.style.top = `${Math.max(8, Math.min(top, innerHeight - ph - 8))}px`;
+    p.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+  };
+  place();
+  const ro = new ResizeObserver(place); ro.observe(p);
+  const off = (e) => { if (!p.contains(e.target) && !anchor.contains(e.target)) { p.remove(); ro.disconnect(); document.removeEventListener("pointerdown", off, true); } };
   setTimeout(() => document.addEventListener("pointerdown", off, true));
   return p;
 }
@@ -444,7 +453,11 @@ function renderShell() {
   // Floating dock: a short rounded panel at the left edge (a bottom bar on phones).
   const rail = h("nav", { class: "rail", "aria-label": "Main" }, h("div", { class: "dock" }, h("div", { class: "logo", html: LOGO }),
     ...NAV.filter((n) => typeof n === "string" || !n[4] || can(n[4])).map((n) => n === "sep" ? h("div", { class: "sep" }) : n === "grow" ? h("div", { class: "grow" }) :
-      h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null, "aria-label": n[2] }, ...iconPair(n[0]), h("span", { class: "tip" }, n[2])))));
+      h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null, "aria-label": n[2] }, ...iconPair(n[0]), h("span", { class: "tip" }, n[2]))),
+    // Home Assistant: only shown while it's connected (core.js checkHA)
+    h("div", { class: "ha-slot", hidden: true }, h("div", { class: "sep" }),
+      h("a", { class: "ha-dock", href: can("settings") ? "#/settings/mqtt" : "#/home", "aria-label": "Home Assistant connected" },
+        ...iconPair("hass"), h("i", { class: "ha-pip" }), h("span", { class: "tip" }, "Home Assistant connected")))));
   const searchIn = h("input", { placeholder: S.config.ai?.enabled ? "Ask anything… “red truck in the driveway last night”" : "Search events…",
     onkeydown: (e) => { if (e.key === "Enter" && searchIn.value.trim()) { go(`#/search?q=${encodeURIComponent(searchIn.value.trim())}`); searchIn.blur(); } } });
   const themeBtn = h("button", { class: "round", title: "Light / dark", onclick: () => {
@@ -466,9 +479,11 @@ function renderShell() {
     h("span", { class: "av" }, who.slice(0, 1).toUpperCase()), h("span", { class: "nm" }, who), iconEl("chev-down", "ic sm"));
   const top = h("header", { class: "topbar" }, acct,
     h("div", { class: "search-box" }, iconEl(S.config.ai?.enabled ? "sparkle" : "search"), searchIn, h("kbd", {}, "/")),
-    h("a", { class: "upd-chip", href: "#/settings/updates", hidden: true, title: "A new version of Sentinel is ready to install" }, iconEl("download", "ic sm"), h("span", {})),
-    S.version ? h("a", { class: "ver-chip", href: "#/system", title: "Sentinel version (open System)" }, `v${S.version}`) : null, bell, themeBtn);
-  document.body.prepend(h("div", { class: "app" + (localStorage.getItem("expanded") ? " expanded" : "") + (EMBED ? " embed" : "") }, rail, top, h("main", { id: "view" })));
+    h("a", { class: "upd-chip", href: "#/settings/updates", hidden: true, title: "A new version of Sentinel is ready to install" }, iconEl("download", "ic sm"), h("span", { class: "upd-lbl" })),
+    bell, themeBtn);
+  // Version: a quiet label in the bottom-left corner, under the dock.
+  const ver = S.version ? h("a", { class: "ver-chip", href: "#/settings/updates", title: "Sentinel version · check for updates" }, `v${S.version}`) : null;
+  document.body.prepend(h("div", { class: "app" + (localStorage.getItem("expanded") ? " expanded" : "") + (EMBED ? " embed" : "") }, rail, top, h("main", { id: "view" }), ver));
   document.addEventListener("keydown", (e) => { if (e.key === "/" && !e.target.matches("input,textarea,select")) { e.preventDefault(); searchIn.focus(); } });
 }
 async function logout() { await api("api/auth/logout", { method: "POST" }).catch(() => {}); location.reload(); }
@@ -709,7 +724,8 @@ function updateChip() {
   const chip = $(".topbar .upd-chip"); if (!chip) return;
   const u = S.update, on = !!(u && u.available && u.latest && u.latest !== S.version);
   chip.hidden = !on;
-  if (on) $("span", chip).textContent = `Update to v${u.latest}`;
+  if (on) $(".upd-lbl", chip).textContent = `Update to v${u.latest}`;
+  $(".ver-chip")?.classList.toggle("has-update", on);
 }
 /** Install the newest version: confirm, start it, then follow its progress through the service restart. */
 async function runUpdate(target) {
@@ -743,6 +759,80 @@ async function runUpdate(target) {
   }
 }
 
+// ============================================================================ Home Assistant
+/** Dock icon that's only there while Home Assistant is connected (MQTT, or its API for the Reolink plugin). */
+async function checkHA() {
+  clearTimeout(checkHA.timer);
+  checkHA.timer = setTimeout(checkHA, 30000);
+  let st = null;
+  try { st = await api("api/ha/status"); } catch { return; }
+  const slot = $(".rail .ha-slot"); if (!slot) return;
+  slot.hidden = !st.connected;
+  if (st.connected) {
+    const how = st.via.map((v) => (v === "mqtt" ? "MQTT" : "API")).join(" and ");
+    const txt = `Home Assistant connected · ${how}${st.version ? ` · ${st.version}` : ""}`;
+    $(".tip", slot).textContent = txt; $(".ha-dock", slot).setAttribute("aria-label", txt);
+  }
+}
+
+// ============================================================================ overlay scroll bars
+/** Native scroll bars are hidden (app.css). This draws a thin one over whatever is scrolling, only while it scrolls,
+ *  in the app's own colours; it can be dragged with a mouse, and fades out a second after scrolling stops. */
+(function overlayScrollbars() {
+  const bars = { y: null, x: null };
+  let target = null, timer = 0, drag = null, hover = false;
+  const el = (axis) => {
+    if (!bars[axis]) {
+      const b = bars[axis] = document.createElement("div");
+      b.className = `osb osb-${axis}`; b.setAttribute("aria-hidden", "true");
+      b.addEventListener("pointerenter", () => { hover = true; clearTimeout(timer); });
+      b.addEventListener("pointerleave", () => { hover = false; if (!drag) hideSoon(); });
+      b.addEventListener("pointerdown", (e) => {
+        if (!target) return;
+        e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("drag");
+        drag = { axis, start: axis === "y" ? e.clientY : e.clientX, pos: axis === "y" ? target.scrollTop : target.scrollLeft, ratio: b._ratio || 1 };
+      });
+      b.addEventListener("pointermove", (e) => {
+        if (!drag || !target) return;
+        const d = ((drag.axis === "y" ? e.clientY : e.clientX) - drag.start) * drag.ratio;
+        if (drag.axis === "y") target.scrollTop = drag.pos + d; else target.scrollLeft = drag.pos + d;
+      });
+      const end = () => { if (!drag) return; drag = null; b.classList.remove("drag"); if (!hover) hideSoon(); };
+      b.addEventListener("pointerup", end); b.addEventListener("pointercancel", end);
+      document.body.append(b);
+    }
+    return bars[axis];
+  };
+  function hideSoon() {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (hover || drag) return; for (const b of Object.values(bars)) b?.classList.remove("on"); }, 1000);
+  }
+  function show(sc) {
+    const root = sc === document.scrollingElement;
+    const r = root ? { top: 0, left: 0, width: innerWidth, height: innerHeight } : sc.getBoundingClientRect();
+    if (!root && (!r.width || !r.height)) return;
+    const top = r.top + (root ? 0 : sc.clientTop), left = r.left + (root ? 0 : sc.clientLeft);
+    for (const axis of ["y", "x"]) {
+      const total = axis === "y" ? sc.scrollHeight : sc.scrollWidth, view = axis === "y" ? sc.clientHeight : sc.clientWidth;
+      const pos = axis === "y" ? sc.scrollTop : sc.scrollLeft;
+      if (total <= view + 1) { bars[axis]?.classList.remove("on"); continue; }
+      const b = el(axis), track = view - 8, len = Math.max(28, track * view / total), max = total - view;
+      const at = 4 + (track - len) * Math.min(1, Math.max(0, pos / max));
+      b._ratio = max / Math.max(1, track - len);
+      if (axis === "y") Object.assign(b.style, { top: `${top + at}px`, left: `${left + (sc.clientWidth || view) - 9}px`, height: `${len}px` });
+      else Object.assign(b.style, { left: `${left + at}px`, top: `${top + view - 9}px`, width: `${len}px` });
+      b.classList.add("on");
+    }
+    hideSoon();
+  }
+  document.addEventListener("scroll", (e) => {
+    const sc = e.target === document ? document.scrollingElement : e.target;
+    if (!(sc instanceof Element)) return;
+    if (target !== sc && !drag) target = sc;
+    if (sc === target) show(sc);
+  }, { capture: true, passive: true });
+})();
+
 // ============================================================================ boot
 async function boot() {
   try { S.ui.theme = JSON.parse(localStorage.getItem("theme") || "null") || undefined; } catch {}
@@ -758,7 +848,7 @@ async function boot() {
   applyTheme();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
   if (!$(".app")) renderShell();
-  connectStream(); refreshUnread(); checkUpdate();
+  connectStream(); refreshUnread(); checkUpdate(); checkHA();
   window.addEventListener("hashchange", () => { document.querySelectorAll(".modal-bg").forEach((m) => m.remove()); route(); });
   if (!location.hash) location.hash = "#/home"; else route();
 }

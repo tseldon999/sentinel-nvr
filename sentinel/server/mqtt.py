@@ -33,6 +33,7 @@ class MqttBridge:
         self._state: dict[str, str] = {}
         self._lock = threading.Lock()
         self.connected = False
+        self.ha_online: bool | None = None  # Home Assistant's own birth/will on <discovery>/status; None until it says
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cfg.get("client_id", "sentinel"))
         if cfg.get("username"):
             self.client.username_pw_set(cfg["username"], cfg.get("password"))
@@ -58,10 +59,12 @@ class MqttBridge:
 
     def _on_disconnect(self, *args, **kwargs):
         self.connected = False
+        self.ha_online = None
         log.warning("MQTT disconnected")
 
     def _on_message(self, client, userdata, msg):
         if msg.topic == f"{self.disc}/status":
+            self.ha_online = msg.payload == b"online"
             if msg.payload == b"online":  # HA restarted: re-announce
                 self.publish_discovery()
             return

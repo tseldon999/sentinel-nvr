@@ -711,7 +711,7 @@ function openControls(stage, camId, onClose) {
   const body = h("div", { class: "ctl-body" }, h("div", { class: "row", style: { gap: "12px", padding: "30px 4px" } }, h("div", { class: "spin", style: { position: "static", margin: 0 } }), "Asking the camera…"));
   const el = h("div", { class: "ctl" },
     h("div", { class: "ctl-head" }, h("b", {}, "Camera controls"), h("div", { class: "spacer" }),
-      h("button", { class: "icon-btn sm", title: "Refresh", html: icon("backup"), onclick: () => load(true) }),
+      h("button", { class: "icon-btn sm", title: "Refresh", html: icon("rotate"), onclick: () => load(true) }),
       h("button", { class: "icon-btn sm", title: "Close", html: icon("x"), onclick: () => close() })), body);
   stage.append(el);
   let st = null, busy = false;
@@ -738,7 +738,9 @@ function openControls(stage, camId, onClose) {
       fl && h("button", { class: "ctl-big" + (fl.on ? " on" : ""), onclick: () => set("floodlight", { on: !fl.on }, fl.on ? "Floodlight off" : "Floodlight on") }, iconEl("bulb"), h("span", {}, fl.on ? "Floodlight on" : "Floodlight")),
       sir && h("button", { class: "ctl-big warn", onclick: () => set("siren", { action: "play", times: 1 }, "Siren sounded") }, iconEl("siren"), h("span", {}, "Sound siren")),
       sir && h("button", { class: "ctl-big", title: "Siren on until you stop it", onclick: () => set("siren", { action: "off" }, "Siren stopped") }, iconEl("mute"), h("span", {}, "Stop siren")));
+    const viaHA = st.via === "home_assistant";
     fill(body,
+      st.note && h("div", { class: "ctl-note" }, iconEl("alert", "ic sm"), h("span", {}, st.note)),
       (fl || sir) ? quick : null,
       sec("Lights",
         fl && row("bulb", "Floodlight", sw(fl.on, (v) => set("floodlight", { on: v }))),
@@ -786,12 +788,19 @@ function openControls(stage, camId, onClose) {
         f.recording && row("rec", "Record to SD card / NVR", sw(f.recording.on, (v) => set("recording", v))),
         f.email && row("share", "Email alerts", sw(f.email.on, (v) => set("email", v))),
         f.ftp && row("upload", "FTP upload", sw(f.ftp.on, (v) => set("ftp", v)))),
-      sec("Maintenance",
+      !viaHA && sec("Maintenance",
         row("power", "Restart camera", h("button", { class: "pill sm", onclick: async () => { if (await confirmBox(`Restart ${C.name}? It's offline for about a minute.`, "Restart")) set("reboot", true, "Restarting camera"); } }, "Restart"))),
-      h("p", { class: "muted ctl-foot" }, st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`, " · ",
+      h("p", { class: "muted ctl-foot" }, viaHA ? `Through Home Assistant · ${Object.keys(st.entities || {}).length} entities` : st.channel ? `Via ${st.host}, channel ${st.channel + 1}` : `Camera at ${st.host}`, " · ",
         h("a", { href: "#", style: { color: "var(--accent)" }, onclick: (e) => { e.preventDefault(); showDetails(); } }, "Details")));
   }
   async function showDetails() {
+    if (st?.via === "home_assistant") {  // never ask the NVR itself in this mode
+      const names = { floodlight: "Floodlight", siren: "Siren", ir: "Infrared", status_led: "Status light", preset: "PTZ presets" };
+      modal("Home Assistant entities", h("div", {}, h("p", { class: "muted", style: { margin: "0 0 12px" } }, "Sentinel controls this camera through these entities. Change them in Settings → Reolink."),
+        h("div", { class: "kv-list" }, ...Object.entries(st.entities || {}).map(([r, e]) => h("div", { class: "kv" }, h("span", { class: "muted" }, names[r] || r), h("code", {}, e)))),
+        h("div", { class: "actions" }, h("a", { class: "pill", href: "#/settings/plugin-reolink" }, "Open Reolink settings"))), { width: "520px" });
+      return;
+    }
     const box = h("pre", { class: "mono", style: { fontSize: "12px", whiteSpace: "pre-wrap", maxHeight: "60vh", overflow: "auto", margin: 0 } }, "Asking the camera…");
     modal("What the camera answers", h("div", {}, h("p", { class: "muted", style: { margin: "0 0 10px" } },
       "Each command Sentinel sends and the camera's (or NVR's) answer. A control only shows when its Get command answers ok. Copy this if something doesn't work."), box), { width: "620px" });
@@ -1085,17 +1094,24 @@ function CameraView(root, parts, q) {
   const openCalendar = (anchor) => calendarPicker(anchor, {
     value: vt.t,
     days: (s, e) => api(`api/cameras/${camId}/days?start=${s}&end=${e}&tz=${new Date((s + e) * 500).getTimezoneOffset()}`),
-    onPick: async (day) => {
-      const today = new Date(); today.setHours(0, 0, 0, 0);
-      if (day >= today / 1000) return enterLive();
+    onPick: (day) => pickDay(day),
+  });
+  async function pickDay(t) {
+    const day = dayOf(t), today = dayOf(now());
+    if (day >= today) enterLive();
+    else {
       // land on the day's last recording (or its evening) so the whole day is above/below the playhead
       const r = await api(`api/cameras/${camId}/timeline?start=${day}&end=${day + 86400}`).catch(() => null);
       const last = r?.ranges?.length ? r.ranges[r.ranges.length - 1][1] - 30 : r?.events?.length ? r.events[r.events.length - 1].start : day + 86400 - 60;
-      await enterPlayback(Math.max(day, Math.min(last, day + 86400 - 1)));
-      loaded = [0, 0]; loadTimeline(true);
-      if (!detList.hidden) loadDetections();
-    },
-  });
+      const at = Math.max(day, Math.min(last, day + 86400 - 1));
+      vt.setTime(at);  // move the timeline first, so the day changes even if the video is slow to load
+      try { await enterPlayback(at); } catch (e) { errToast(e); }
+    }
+    dateLbl.textContent = fmtDay(vt.t, true);
+    loaded = [0, 0]; loadTimeline(true);
+    if (!detList.hidden) loadDetections();
+    if (recsOpen()) showRecs();
+  }
   const dateLbl = h("span", {});
   const dateBtn = h("button", { class: "date", title: "Pick a day", onclick: (e) => openCalendar(e.currentTarget) }, iconEl("calendar", "ic sm"), dateLbl, iconEl("chev-down", "ic sm"));
   const detList = h("div", { class: "det-list", hidden: true });
@@ -1152,14 +1168,26 @@ function CameraView(root, parts, q) {
   const canRec = can("recordings", camId);
   const dtabs = (canRec ? ["Recordings", "Cameras"] : ["Cameras"]).map((n, i) => h("button", { class: i === 0 ? "on" : "",
     onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); setLayout("cvDrawer", n); n === "Cameras" ? showCams() : showRecs(); } }, n));
-  let stopCams = null;
+  let stopCams = null, recsDay = null, recsReq = 0;
+  const dayOf = (t) => { const d = new Date(t * 1000); d.setHours(0, 0, 0, 0); return d / 1000; };
+  // Recordings drawer: only the day the timeline is on. Reloads when that day changes.
   async function showRecs() {
     stopCams?.(); stopCams = null;
+    const day = recsDay = dayOf(vt.t), mine = ++recsReq;
+    const count = h("span", { class: "muted" }, "Loading…");
     const grid = h("div", { class: "det-grid" });
-    fill(dbody, grid);
-    const evs = await api(`api/events?camera=${camId}&limit=60`).catch(() => []);
-    fill(grid, ...(evs.length ? evs.map((ev) => detTile(ev, { len: true, onclick: () => enterPlayback(ev.start - pre) })) : [h("div", { class: "empty", style: { width: "100%" } }, "No recordings with detections yet")]));
+    fill(dbody, h("div", { class: "recs-head" },
+      h("button", { class: "icon-btn sm", title: "Previous day", html: icon("chev-left"), onclick: () => pickDay(day - 86400 + 3600) }),
+      h("button", { class: "recs-day", title: "Pick a day", onclick: (e) => openCalendar(e.currentTarget) }, iconEl("calendar", "ic sm"), h("b", {}, fmtDay(day + 43200, true))),
+      h("button", { class: "icon-btn sm", title: "Next day", html: icon("chev-right"), disabled: day + 86400 > now(), onclick: () => pickDay(day + 86400 + 3600) }),
+      count), grid);
+    const evs = await api(`api/events?camera=${camId}&after=${day}&before=${day + 86400}&limit=500`).catch(() => []);
+    if (mine !== recsReq) return;
+    count.textContent = evs.length ? `${evs.length} recording${evs.length === 1 ? "" : "s"} with detections` : "";
+    fill(grid, ...(evs.length ? evs.map((ev) => detTile(ev, { len: true, onclick: () => enterPlayback(ev.start - pre) }))
+      : [h("div", { class: "empty", style: { width: "100%" } }, `No recordings with detections on ${fmtDay(day + 43200, true)}`)]));
   }
+  const recsOpen = () => canRec && dtabs[0].classList.contains("on");
   function showCams() {
     const tiles = cams.filter((c) => c.id !== camId).map((c) => camTile(c, { live: false }));
     fill(dbody, h("div", { class: "cam-tiles", style: { "--tile-min": "240px" } }, ...tiles));
@@ -1206,6 +1234,7 @@ function CameraView(root, parts, q) {
     if (mode === "live") vt.setTime(now(), true);
     dateLbl.textContent = fmtDay(vt.t, true);
     loadTimeline(false);
+    if (recsOpen() && recsDay !== null && dayOf(vt.t) !== recsDay) showRecs();
   }, 1000);
   const refresh = setInterval(() => loadTimeline(true), 15000);
   onCleanup(() => { clearInterval(tick); clearInterval(refresh); });

@@ -642,7 +642,28 @@ def get_status(request: Request):
             "faces": a.faces is not None, "plates": a.plates is not None,
             "active_events": len(a.active_events), "system": a.system_stats(),
             "go2rtc": {"available": bool(a.go2rtc and a.go2rtc.available), "healthy": bool(a.go2rtc and a.go2rtc.healthy)},
-            "ai": a.ai.stats, "push": a.push.stats}
+            "ai": a.ai.stats, "push": a.push.stats, "ha": ha_status()}
+
+
+def ha_status() -> dict:
+    """Is Home Assistant connected? Through MQTT (the broker is up and HA hasn't said it's offline) or through its API
+    (the Reolink plugin's Home Assistant mode). The dock shows an icon while either works."""
+    a = A()
+    from . import hass
+    via = []
+    m = a.mqtt
+    if m is not None and m.connected and m.ha_online is not False:
+        via.append("mqtt")
+    api_st = hass.api_status(a)
+    if api_st and api_st.get("ok"):
+        via.append("api")
+    return {"connected": bool(via), "via": via, "version": (api_st or {}).get("version"),
+            "mqtt": None if m is None else {"connected": bool(m.connected), "ha_online": m.ha_online}}
+
+
+@api.get("/api/ha/status")
+def get_ha_status():
+    return ha_status()
 
 
 @api.get("/api/system/overview")

@@ -2,6 +2,17 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.16.0 — 2026-12-13
+- **Camera page, Recordings**: shows only the day the timeline is on, with the date, a count, previous/next day arrows and a calendar button. It follows the calendar, the arrows, and scrolling the timeline past midnight.
+- **Calendar fix**: pop-overs measured themselves before their content was drawn, so the calendar could open running off the bottom of the screen with its days out of reach. Pop-overs now re-position as they fill in, and open above the button when there's no room below. Clearer hover and press states on days.
+- **Scroll bars**: a thin overlay bar in the app's colours appears only while something scrolls and fades out a second later. Takes no space; drag it with a mouse; indicator-only on touch screens.
+- **Version chip** moved to the bottom-left corner under the dock (a dot shows when an update is out). The "Update to vX" chip stays in the top bar; its label no longer overlaps (the text was being written into the icon).
+- **Reolink plugin settings**: the camera × entity table is replaced by a card per camera with a tile per control (icon, matched entity, On/Off/Unavailable). Click a tile to pick Automatic, None, or any entity from a searchable menu.
+- **Camera controls through Home Assistant**: shows Home Assistant's "unavailable" warning, hides Restart (not possible through HA), the footer says "Through Home Assistant", and Details lists the entities instead of asking the NVR. Refresh button has a refresh icon.
+- **Home Assistant in the dock**: an icon at the bottom of the dock while Home Assistant is connected (MQTT up and HA not offline, or its API answering for the Reolink plugin); hidden otherwise. Tooltip says how it's connected.
+- New API: `GET /api/ha/status`; `/api/status` includes `ha`.
+- Dock no longer runs past the bottom of short windows; it scrolls instead.
+
 ## 2.15.0 — 2026-12-12
 - **Settings → Updates**: shows the installed and latest version, what's new, and the last update's result. "Check now" asks GitHub straight away; "Update to vX" installs it from the browser.
 - **Top bar**: an "Update to vX" chip appears for admins when a newer version is out. Sentinel also adds one notification (and phone push) per new version.
