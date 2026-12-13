@@ -479,6 +479,7 @@ function renderShell() {
     h("span", { class: "av" }, who.slice(0, 1).toUpperCase()), h("span", { class: "nm" }, who), iconEl("chev-down", "ic sm"));
   const top = h("header", { class: "topbar" }, acct,
     h("div", { class: "search-box" }, iconEl(S.config.ai?.enabled ? "sparkle" : "search"), searchIn, h("kbd", {}, "/")),
+    can("recordings") ? h("a", { class: "det-chip", href: "#/detections", title: "Detections today" }, iconEl("eye", "ic sm"), h("b", { class: "det-n" }, "–")) : null,
     h("a", { class: "upd-chip", href: "#/settings/updates", hidden: true, title: "A new version of Sentinel is ready to install" }, iconEl("download", "ic sm"), h("span", { class: "upd-lbl" })),
     bell, themeBtn);
   // Version: a quiet label in the bottom-left corner, under the dock.
@@ -610,6 +611,7 @@ function connectStream() {
           title: n.title, body: n.body, onclick: () => openNotice(n), ms: 7000 });
     }
     if (msg.type === "update") { S.update = msg.update; updateChip(); }
+    if (msg.type === "event_new") { clearTimeout(detCount.soon); detCount.soon = setTimeout(detCount, 1500); }
     if (msg.type === "notice_mute") { S.mutedUntil = msg.muted_until; updateBell(); }
     if (msg.type === "event_package_removed" && toastAllowed(`p:${msg.event.camera}`)) {
       const ev = msg.event;
@@ -759,6 +761,25 @@ async function runUpdate(target) {
   }
 }
 
+// ============================================================================ detections today
+/** Top-bar counter: detections since local midnight, with a per-kind breakdown on hover. Refreshes on new events. */
+async function detCount() {
+  const chip = $(".topbar .det-chip"); if (!chip) return;
+  clearTimeout(detCount.timer);
+  detCount.timer = setTimeout(detCount, 5 * 60 * 1000);
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  let r; try { r = await api(`api/events/stats?after=${d / 1000}`); } catch { return; }
+  $(".det-n", chip).textContent = r.total > 9999 ? "9999+" : String(r.total);
+  const kinds = {};
+  for (const [l, n] of Object.entries(r.by_label || {})) { const k = kindOf(l); kinds[k] = (kinds[k] || 0) + n; }
+  const names = { person: ["person", "people"], vehicle: ["vehicle", "vehicles"], animal: ["animal", "animals"], package: ["package", "packages"], other: ["other", "other"] };
+  const parts = Object.entries(kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${names[k][n === 1 ? 0 : 1]}`);
+  const tip = `${r.total} detection${r.total === 1 ? "" : "s"} today` + (parts.length ? `: ${parts.join(", ")}` : "");
+  chip.title = tip; chip.setAttribute("aria-label", tip);
+}
+// The day rolls over at midnight: reset the counter then.
+setInterval(() => { const n = new Date(); if (n.getHours() === 0 && n.getMinutes() === 0 && n.getSeconds() < 30) detCount(); }, 30000);
+
 // ============================================================================ Home Assistant
 /** Dock icon that's only there while Home Assistant is connected (MQTT, or its API for the Reolink plugin). */
 async function checkHA() {
@@ -771,7 +792,11 @@ async function checkHA() {
   if (st.connected) {
     const how = st.via.map((v) => (v === "mqtt" ? "MQTT" : "API")).join(" and ");
     const txt = `Home Assistant connected · ${how}${st.version ? ` · ${st.version}` : ""}`;
-    $(".tip", slot).textContent = txt; $(".ha-dock", slot).setAttribute("aria-label", txt);
+    const a = $(".ha-dock", slot);
+    if (st.url) { a.href = st.url; a.target = "_blank"; a.rel = "noopener"; }
+    else { a.href = can("settings") ? "#/settings/mqtt" : "#/home"; a.removeAttribute("target"); }
+    $(".tip", slot).textContent = st.url ? `Open Home Assistant · ${how}` : txt; a.setAttribute("aria-label", st.url ? `Open Home Assistant (${txt})` : txt);
+    a.title = txt;
   }
 }
 
@@ -848,7 +873,7 @@ async function boot() {
   applyTheme();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
   if (!$(".app")) renderShell();
-  connectStream(); refreshUnread(); checkUpdate(); checkHA();
+  connectStream(); refreshUnread(); checkUpdate(); checkHA(); detCount();
   window.addEventListener("hashchange", () => { document.querySelectorAll(".modal-bg").forEach((m) => m.remove()); route(); });
   if (!location.hash) location.hash = "#/home"; else route();
 }

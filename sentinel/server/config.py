@@ -94,7 +94,10 @@ DEFAULTS = {
              # Mirror each Reolink camera's controls into HA over MQTT. Off by default: it polls every camera's
              # settings from the NVR's web service, which Reolink NVRs can't keep up with, and HA's own Reolink
              # integration already provides these controls.
-             "reolink_controls": False},
+             "reolink_controls": False,
+             # Where Home Assistant's web page is, for the dock's Home Assistant button. Optional: the Reolink
+             # plugin's Home Assistant address is used when this is empty.
+             "ha_url": ""},
 }
 
 

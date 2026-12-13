@@ -1040,3 +1040,11 @@ a.sys-issue:hover { background: var(--panel-2); }
 .rail .ha-dock { color: #41bdf5; }
 .rail .ha-dock:hover { color: #41bdf5; background: color-mix(in srgb, #41bdf5 14%, transparent); }
 .rail .ha-dock .ha-pip { position: absolute; right: 9px; bottom: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 2px var(--panel); }
+
+/* detections today, in the top bar */
+.det-chip { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 13px 0 11px; border-radius: 999px; text-decoration: none;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); font-size: 13.5px; transition: background .15s, border-color .15s; }
+.det-chip:hover { background: var(--panel-2); border-color: color-mix(in srgb, var(--text) 22%, transparent); }
+.det-chip .ic { color: var(--accent); }
+.det-chip .det-n { font-weight: 650; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) { .det-chip { height: 34px; padding: 0 10px 0 9px; gap: 5px; } }

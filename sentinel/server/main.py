@@ -657,7 +657,11 @@ def ha_status() -> dict:
     api_st = hass.api_status(a)
     if api_st and api_st.get("ok"):
         via.append("api")
+    from .config import _expand_env
+    url = (a.cfg.effective_section("mqtt") or {}).get("ha_url") or hass.settings(a).get("ha_url") or ""
+    url = _expand_env(str(url)).strip().rstrip("/")
     return {"connected": bool(via), "via": via, "version": (api_st or {}).get("version"),
+            "url": url if url.startswith(("http://", "https://")) else None,
             "mqtt": None if m is None else {"connected": bool(m.connected), "ha_online": m.ha_online}}
 
 
@@ -963,6 +967,20 @@ def list_events(request: Request, camera: str | None = None, label: str | None =
     for e in evs:
         e["active"] = e["id"] in A().active_events
     return evs
+
+
+@api.get("/api/events/stats")
+def event_stats(request: Request, after: float, before: float | None = None):
+    """How many detections since `after` (the browser's local midnight), by label. For the top-bar counter."""
+    ok = allowed_cams(request)
+    sql, args = "SELECT camera, label, COUNT(*) n FROM events WHERE start>=?", [after]
+    if before is not None:
+        sql += " AND start<?"; args.append(before)
+    by: dict[str, int] = {}
+    for r in A().db.query(sql + " GROUP BY camera, label", tuple(args)):
+        if ok is None or r["camera"] in ok:
+            by[r["label"]] = by.get(r["label"], 0) + r["n"]
+    return {"total": sum(by.values()), "by_label": by}
 
 
 @api.get("/api/events/{event_id}")

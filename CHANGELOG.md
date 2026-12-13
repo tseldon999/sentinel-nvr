@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.17.0 — 2026-12-13
+- **Detections today** in the top bar: an eye and a number, counted from local midnight. Hover for the breakdown (people, vehicles, animals, packages); click for Detections. Updates as new detections come in, and resets at midnight. Only shown to accounts that can see recordings, and only counts their cameras.
+- **Home Assistant button** in the dock now opens Home Assistant in a new tab. Set the address in Settings → MQTT & Home Assistant → Home Assistant; left empty, the Reolink plugin's Home Assistant address is used. With no address it opens the MQTT settings as before.
+- New API: `GET /api/events/stats?after=…`; `/api/ha/status` includes `url`. New setting `mqtt.ha_url`.
+
 ## 2.16.0 — 2026-12-13
 - **Camera page, Recordings**: shows only the day the timeline is on, with the date, a count, previous/next day arrows and a calendar button. It follows the calendar, the arrows, and scrolling the timeline past midnight.
 - **Calendar fix**: pop-overs measured themselves before their content was drawn, so the calendar could open running off the bottom of the screen with its days out of reach. Pop-overs now re-position as they fill in, and open above the button when there's no room below. Clearer hover and press states on days.
