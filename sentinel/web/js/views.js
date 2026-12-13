@@ -1293,29 +1293,151 @@ async function FacesView(root) {
 
 // ============================================================================ SYSTEM
 function SystemView(root) {
-  const body = h("div", {});
-  root.append(h("div", { class: "page" }, h("div", { class: "dash-head" }, h("h1", { class: "h1" }, "System"), h("div", { class: "spacer" }),
-    h("button", { class: "pill", icon: "power", onclick: async () => { if (await confirmBox("Restart Sentinel? Recording pauses for a few seconds.", "Restart")) { await api("api/system/restart", { method: "POST" }); note("Restarting…"); setTimeout(() => location.reload(), 6000); } } }, "Restart")), body));
-  const stat = (l, v, sub) => h("div", { class: "card" }, h("div", { class: "muted", style: { fontSize: "13.5px" } }, l), h("div", { style: { fontSize: "26px", fontWeight: 700, margin: "4px 0" } }, v), sub && h("div", { class: "muted", style: { fontSize: "13px" } }, sub));
-  onCleanup(statusLoop((s) => {
-    const st = s.storage || {}, sy = s.system || {};
-    fill(body, 
-      h("div", { class: "rec-cards", style: { gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", marginBottom: "22px" } },
-        stat("Storage free", fmtBytes(st.free || 0), `${fmtBytes(st.used || 0)} of ${fmtBytes(st.total || 0)} used`),
-        stat("Detector", s.detector?.error ? "Error" : `${(s.detector?.inference_ms || 0).toFixed(0)} ms`, s.detector?.error || (s.detector?.providers || []).join(", ")),
-        stat("Package detector", typeof s.detector?.packages === "object" ? `${(s.detector.packages.inference_ms || 0).toFixed(0)} ms` : title(s.detector?.packages || "off"),
-          typeof s.detector?.packages === "object" ? `${s.detector.packages.count} checks since start` : s.detector?.packages === "off" ? "Build it: /opt/sentinel/tools/get_models.sh" : ""),
-        stat("CPU load", `${(sy.load?.[0] || 0).toFixed(2)}`, `${sy.cpus} cores · ${fmtBytes(sy.mem_used || 0)} RAM used`),
-        stat("Live server", s.go2rtc?.healthy ? "Running" : s.go2rtc?.available ? "Starting" : "Not installed", "go2rtc: WebRTC, MSE, two-way audio"),
-        stat("AI", S.config.ai?.enabled ? `${s.ai?.described || 0} described` : "Off", s.ai?.last_error || "Since last restart"),
-        stat("Push", `${s.push?.sent || 0} sent`, s.push?.last_error || "Companion app notifications"),
-        stat("Home Assistant", s.mqtt.enabled ? (s.mqtt.connected ? "Connected" : "Disconnected") : "Off", "MQTT discovery")),
-      h("div", { class: "card", style: { overflowX: "auto" } }, h("table", { class: "tbl" },
-        h("thead", {}, h("tr", {}, ...["Camera", "Stream", "Recording", "FPS", "Detect FPS", "Storage", "Oldest", "Reconnects"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, ...s.cameras.map((c) => { const sc = st.cameras?.[c.id] || {};
-          return h("tr", {}, h("td", {}, h("b", {}, c.name)), h("td", {}, h("span", { class: "row", style: { gap: "8px" } }, h("span", { class: "dot " + (c.status === "online" ? "ok" : "bad") }), c.status)),
-            h("td", {}, c.record_error ? h("span", { style: { color: "var(--bad)" } }, `${c.recorder}: ${c.record_error}`) : h("span", { class: "row", style: { gap: "8px" } }, h("span", { class: "dot " + (c.recorder === "recording" ? "rec" : "") }), c.recorder)),
-            h("td", { class: "mono" }, c.camera_fps), h("td", { class: "mono" }, c.detect ? c.detect_fps : "off"), h("td", { class: "mono" }, sc.bytes ? fmtBytes(sc.bytes) : "—"),
-            h("td", {}, sc.oldest ? `${fmtDay(sc.oldest)} ${fmtTime(sc.oldest)}` : "—"), h("td", { class: "mono" }, c.reconnects + c.restarts)); })))));
-  }, 3000));
+  const fmtUp = (sec) => { sec = Math.max(0, sec | 0); const d = Math.floor(sec / 86400), hh = Math.floor(sec % 86400 / 3600), mm = Math.floor(sec % 3600 / 60);
+    return d ? `${d}d ${hh}h` : hh ? `${hh}h ${mm}m` : `${mm}m`; };
+  const pct = (a, b) => (b ? Math.round(100 * a / b) : 0);
+  const CAM_COLORS = ["#5b9bff", "#34d399", "#f5b13d", "#e47be0", "#ff8a5b", "#2dd4bf", "#a78bfa", "#f472b6", "#94a3b8", "#facc15", "#60a5fa", "#4ade80"];
+  let ov = { history: [], events_24h: {} }, hist = [];
+  const spark = (vals, max, cls = "") => {
+    const W = 220, H = 46, n = vals.length;
+    if (n < 2) return h("div", { class: "sys-spark empty", title: "History builds up over the next few minutes" });
+    const m = Math.max(max ?? 0, ...vals, 1), x = (i) => (i / (n - 1)) * W, y = (v) => H - 3 - (v / m) * (H - 6);
+    const line = vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    const el = h("div", { class: `sys-spark ${cls}` });
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path class="a" d="${line}L${W},${H}L0,${H}Z"/><path class="l" d="${line}"/></svg>`;
+    return el;
+  };
+  const meter = (p, tone = "") => h("div", { class: `sys-meter ${tone}` }, h("i", { style: { width: `${Math.min(100, Math.max(0, p))}%` } }));
+  const tone = (p, warn, bad) => (p >= bad ? "bad" : p >= warn ? "warn" : "");
+
+  const sub = h("div", { class: "sys-sub" });
+  const health = h("div", { class: "sys-health" });
+  const metrics = h("div", { class: "sys-metrics" });
+  const services = h("div", { class: "card sys-card" });
+  const storage = h("div", { class: "card sys-card" });
+  const cams = h("div", { class: "card sys-card sys-cams" });
+  root.append(h("div", { class: "page sys-page" },
+    h("div", { class: "dash-head sys-head" }, h("div", {}, h("h1", { class: "h1" }, "System"), sub), h("div", { class: "spacer" }),
+      can("settings") && h("button", { class: "pill", icon: "logs", onclick: () => go("#/settings/logs") }, "Logs"),
+      can("settings") && h("button", { class: "pill", icon: "power", onclick: async () => {
+        if (await confirmBox("Restart Sentinel? Recording pauses for a few seconds.", "Restart")) { await api("api/system/restart", { method: "POST" }); note("Restarting…"); setTimeout(() => location.reload(), 6000); } } }, "Restart")),
+    health, metrics, h("div", { class: "sys-two" }, services, storage), cams));
+
+  const loadOv = () => api("api/system/overview").then((r) => { ov = r; if (!hist.length) hist = r.history.slice(); }).catch(() => {});
+  loadOv(); const ovT = setInterval(loadOv, 60000); onCleanup(() => clearInterval(ovT));
+
+  function render(s) {
+    const st = s.storage || {}, sy = s.system || {}, det = s.detector || {};
+    if (sy.cpu_pct != null && (!hist.length || now() - hist[hist.length - 1][0] >= 15))
+      { hist.push([now(), sy.cpu_pct, pct(sy.mem_used, sy.mem_total), det.inference_ms || 0]); hist = hist.slice(-240); }
+    const camList = s.cameras || [];
+    const online = camList.filter((c) => c.status === "online").length;
+    const recording = camList.filter((c) => c.recorder === "recording").length;
+    const freePct = 100 - pct(st.used || 0, st.total || 1);
+
+    // ---- header line
+    fill(sub, h("span", {}, `Sentinel ${s.version ? "v" + s.version : ""}`), h("i", {}, "·"), h("span", {}, `up ${fmtUp(s.uptime)}`),
+      sy.hostname && [h("i", {}, "·"), h("span", { class: "mono" }, sy.hostname)], sy.host_uptime && [h("i", {}, "·"), h("span", {}, `host up ${fmtUp(sy.host_uptime)}`)]);
+
+    // ---- health
+    const issues = [];
+    // group per kind so six offline cameras are one line, not six
+    const group = (lv, list, one, many, detail, href) => {
+      if (!list.length) return;
+      if (list.length === 1) issues.push([lv, one(list[0]), detail(list[0]), href(list[0])]);
+      else issues.push([lv, many(list.length), list.map((c) => c.name).join(", "), href(list[0])]);
+    };
+    const off = camList.filter((c) => c.status !== "online");
+    group("bad", off, (c) => `${c.name} is offline`, (n) => `${n} cameras are offline`, () => "No video from the camera", (c) => `#/camera/${c.id}`);
+    group("warn", camList.filter((c) => c.status === "online" && c.record_error), (c) => `${c.name} isn't recording`, (n) => `${n} cameras aren't recording`, (c) => c.record_error, (c) => `#/camera/${c.id}`);
+    group("warn", camList.filter((c) => c.status === "online" && c.detect_error), (c) => `${c.name}: detection problem`, (n) => `Detection problem on ${n} cameras`, (c) => c.detect_error, (c) => `#/camera/${c.id}`);
+    if (st.total && st.free < (ov.min_free_gb || 20) * 1.5 * 2 ** 30) issues.push(["warn", "Storage is nearly full", `${fmtBytes(st.free)} free — oldest recordings are being removed`, "#/settings/recording"]);
+    if (det.error) issues.push(["bad", "Object detector isn't running", det.error, "#/settings/detection"]);
+    if (s.go2rtc && !s.go2rtc.healthy) issues.push(["warn", "Live server isn't running", s.go2rtc.available ? "go2rtc is starting or restarting" : "go2rtc isn't installed", null]);
+    if (s.mqtt?.enabled && !s.mqtt.connected) issues.push(["warn", "MQTT broker not connected", "Home Assistant won't see Sentinel's entities", "#/settings/mqtt"]);
+    if (s.push?.last_error) issues.push(["warn", "Phone notifications failed", s.push.last_error, "#/settings/notifications"]);
+    if (s.ai?.last_error && S.config.ai?.enabled) issues.push(["warn", "AI descriptions failed", s.ai.last_error, "#/settings/ai"]);
+    const worst = issues.some((i) => i[0] === "bad") ? "bad" : issues.length ? "warn" : "ok";
+    fill(health, h("div", { class: `sys-banner ${worst}` },
+      h("div", { class: "sys-bi", html: icon(worst === "ok" ? "check" : "alert") }),
+      h("div", { class: "sys-bt" }, h("b", {}, worst === "ok" ? "All systems normal" : `${issues.length} ${issues.length === 1 ? "issue needs" : "issues need"} attention`),
+        h("span", {}, `${online} of ${camList.length} cameras online · ${recording} recording · ${s.active_events || 0} active detection${s.active_events === 1 ? "" : "s"}`)),
+      ), issues.length ? h("div", { class: "sys-issues" }, ...issues.map(([lv, t, d, href]) =>
+        h(href ? "a" : "div", { class: `sys-issue ${lv}`, ...(href ? { href } : {}) }, h("span", { class: `dot ${lv}` }), h("div", {}, h("b", {}, t), h("span", {}, d)), href ? iconEl("chev-right", "ic sm") : null))) : null);
+
+    // ---- metrics
+    const H = hist.length ? hist : ov.history;
+    const cpu = sy.cpu_pct, mem = pct(sy.mem_used, sy.mem_total);
+    const metric = (label, value, unit, sub2, extra, t = "") => h("div", { class: `card sys-metric ${t}` },
+      h("div", { class: "sys-ml" }, label), h("div", { class: "sys-mv" }, value, unit && h("small", {}, unit)), h("div", { class: "sys-ms" }, sub2), extra);
+    fill(metrics,
+      metric("CPU", cpu != null ? cpu.toFixed(0) : "—", "%", `${sy.cpus} cores · load ${(sy.load?.[0] || 0).toFixed(2)}${sy.proc_cpu_pct != null ? ` · Sentinel ${sy.proc_cpu_pct.toFixed(0)}%` : ""}${sy.temp_c ? ` · ${sy.temp_c.toFixed(0)}°C` : ""}`,
+        spark(H.map((r) => r[1]), 100, tone(cpu || 0, 75, 90)), tone(cpu || 0, 75, 90)),
+      metric("Memory", mem, "%", `${fmtBytes(sy.mem_used || 0)} of ${fmtBytes(sy.mem_total || 0)}${sy.rss ? ` · Sentinel ${fmtBytes(sy.rss)}` : ""}`,
+        spark(H.map((r) => r[2]), 100, tone(mem, 80, 92)), tone(mem, 80, 92)),
+      metric("Storage", fmtBytes(st.free || 0).replace(/ \w+$/, ""), (fmtBytes(st.free || 0).match(/ (\w+)$/) || [])[1] + " free", `${fmtBytes(st.used || 0)} of ${fmtBytes(st.total || 0)} used`,
+        meter(100 - freePct, freePct < 8 ? "bad" : freePct < 15 ? "warn" : ""), freePct < 8 ? "bad" : freePct < 15 ? "warn" : ""),
+      metric("Detection", det.error ? "Error" : (det.inference_ms || 0).toFixed(0), det.error ? "" : "ms", det.error ? det.error : `per frame · ${(det.providers || ["CPU"]).map((p) => p.replace("ExecutionProvider", "")).join(", ")}`,
+        spark(H.map((r) => r[3]), null, "acc"), det.error ? "bad" : ""));
+
+    // ---- services
+    const pk = det.packages;
+    const svc = [
+      ["cctv", "Live server", "go2rtc · WebRTC, MSE and two-way audio", s.go2rtc?.healthy ? ["ok", "Running"] : s.go2rtc?.available ? ["warn", "Starting"] : ["bad", "Not installed"]],
+      ["sparkle", "Object detector", det.error ? det.error : `${det.count || 0} frames analysed since start`, det.error ? ["bad", "Error"] : ["ok", `${(det.inference_ms || 0).toFixed(0)} ms`]],
+      ["package", "Package detector", typeof pk === "object" ? `${pk.count} checks since start` : pk === "off" ? "Model not built — run tools/get_models.sh" : title(pk || ""),
+        typeof pk === "object" ? ["ok", `${(pk.inference_ms || 0).toFixed(0)} ms`] : pk === "off" ? ["off", "Off"] : ["ok", "Built in"]],
+      ["sparkle", "AI descriptions", S.config.ai?.enabled ? (s.ai?.last_error || `${s.ai?.described || 0} described since start`) : "Turned off",
+        !S.config.ai?.enabled ? ["off", "Off"] : s.ai?.last_error ? ["warn", "Errors"] : ["ok", "On"]],
+      ["phone", "Phone notifications", s.push?.last_error || `${s.push?.sent || 0} sent since start${isMuted(S.mutedUntil) ? " · muted" : ""}`,
+        s.push?.last_error ? ["warn", "Errors"] : isMuted(S.mutedUntil) ? ["warn", "Muted"] : ["ok", "Ready"]],
+      ["home", "Home Assistant (MQTT)", s.mqtt?.enabled ? "MQTT discovery and controls" : "Turned off",
+        !s.mqtt?.enabled ? ["off", "Off"] : s.mqtt.connected ? ["ok", "Connected"] : ["bad", "Disconnected"]],
+      ["puzzle", "Reolink plugin", ov.reolink ? (ov.reolink.enabled ? (ov.reolink.backend === "home_assistant" ? "Controls through Home Assistant" : "Talks to the cameras directly") : "Turned off") : "",
+        ov.reolink && !ov.reolink.enabled ? ["off", "Off"] : ["ok", "On"]],
+      ["face", "Face & plate recognition", [s.faces && "Faces", s.plates && "Plates"].filter(Boolean).join(" and ") || "Turned off", s.faces || s.plates ? ["ok", "On"] : ["off", "Off"]],
+    ];
+    fill(services, h("div", { class: "sys-ch" }, h("b", {}, "Services"), h("span", {}, `${svc.filter((x) => x[3][0] === "ok").length} of ${svc.length} running`)),
+      h("div", { class: "sys-svcs" }, ...svc.map(([ic, n, d, [lv, label]]) => h("div", { class: "sys-svc" },
+        h("span", { class: "sys-si", html: icon(ic) }), h("div", { class: "sys-st" }, h("b", {}, n), h("span", { title: d }, d)),
+        h("span", { class: `sys-badge ${lv}` }, label)))));
+
+    // ---- storage breakdown
+    const per = camList.map((c, i) => ({ c, b: st.cameras?.[c.id]?.bytes || 0, o: st.cameras?.[c.id]?.oldest, col: CAM_COLORS[i % CAM_COLORS.length] }));
+    const recTotal = per.reduce((a, x) => a + x.b, 0), other = Math.max(0, (st.used || 0) - recTotal), T = st.total || 1;
+    const oldest = per.filter((x) => x.o).reduce((m, x) => Math.min(m, x.o), Infinity);
+    fill(storage, h("div", { class: "sys-ch" }, h("b", {}, "Storage"), h("span", {}, `${fmtBytes(st.total || 0)} disk`)),
+      h("div", { class: "sys-stack" }, ...per.filter((x) => x.b).map((x) => h("i", { style: { width: `${100 * x.b / T}%`, background: x.col }, title: `${x.c.name}: ${fmtBytes(x.b)}` })),
+        other > 0 && h("i", { class: "other", style: { width: `${100 * other / T}%` }, title: `Other files: ${fmtBytes(other)}` })),
+      h("div", { class: "sys-kv" },
+        h("div", {}, h("span", {}, "Recordings"), h("b", {}, fmtBytes(recTotal))),
+        h("div", {}, h("span", {}, "Free"), h("b", {}, fmtBytes(st.free || 0))),
+        h("div", {}, h("span", {}, "Keeps"), h("b", {}, ov.retain_days ? `${ov.retain_days} days` : "—")),
+        h("div", {}, h("span", {}, "Oldest"), h("b", {}, isFinite(oldest) ? fmtDate(oldest) : "—"))),
+      h("div", { class: "sys-legend" }, ...per.sort((a, b) => b.b - a.b).map((x) => h("div", {}, h("i", { style: { background: x.col } }), h("span", {}, x.c.name),
+        h("b", {}, x.b ? fmtBytes(x.b) : "—"), h("em", {}, recTotal ? `${Math.round(100 * x.b / recTotal)}%` : "")))),
+      h("div", { class: "sys-foot" }, `Recordings older than ${ov.retain_days || "—"} days are removed, and the oldest go first if free space drops below ${ov.min_free_gb || "—"} GB.`));
+
+    // ---- cameras
+    const maxB = Math.max(1, ...per.map((x) => x.b));
+    fill(cams, h("div", { class: "sys-ch" }, h("b", {}, "Cameras"), h("span", {}, `${online}/${camList.length} online`)),
+      h("div", { class: "sys-tw" }, h("table", { class: "tbl sys-tbl" },
+        h("thead", {}, h("tr", {}, ...["Camera", "Status", "Recording", "Resolution", "FPS", "Detect", "Detections 24h", "Storage", "Since", "Drops"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, ...camList.map((c) => { const x = per.find((p) => p.c.id === c.id) || {};
+          const on = c.status === "online";
+          return h("tr", { onclick: () => go(`#/camera/${c.id}`) },
+            h("td", {}, h("div", { class: "sys-cn" }, h("i", { style: { background: x.col } }), h("b", {}, c.name))),
+            h("td", {}, h("span", { class: `sys-badge ${on ? "ok" : "bad"}` }, on ? "Online" : title(c.status || "offline"))),
+            h("td", {}, c.record_error ? h("span", { class: "sys-badge warn", title: c.record_error }, "Error")
+              : c.recorder === "recording" ? h("span", { class: "sys-rec" }, h("span", { class: "dot rec" }), "Recording") : h("span", { class: "muted" }, title(c.recorder || "off"))),
+            h("td", { class: "mono" }, c.width ? `${c.width}×${c.height}` : "—"),
+            h("td", { class: "mono" }, on ? c.camera_fps : "—"),
+            h("td", { class: "mono" }, c.detect ? (on ? `${c.detect_fps} fps` : "—") : h("span", { class: "muted" }, "off")),
+            h("td", { class: "mono" }, ov.events_24h?.[c.id] ?? 0),
+            h("td", {}, h("div", { class: "sys-bar" }, h("i", { style: { width: `${100 * (x.b || 0) / maxB}%`, background: x.col } })), h("span", { class: "mono sm" }, x.b ? fmtBytes(x.b) : "—")),
+            h("td", {}, x.o ? fmtDate(x.o, { year: false }) : "—"),
+            h("td", { class: "mono" + (c.reconnects + c.restarts > 20 ? " warn-t" : "") }, c.reconnects + c.restarts));
+        })))));
+  }
+  onCleanup(statusLoop(render, 3000));
 }

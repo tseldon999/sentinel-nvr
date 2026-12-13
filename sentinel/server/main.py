@@ -191,14 +191,49 @@ class App:
         threading.Thread(target=go, daemon=True).start()
 
     def system_stats(self) -> dict:
-        out = {"cpus": os.cpu_count()}
+        """Host and process figures for the System page. CPU % is measured between calls; a sample is kept
+        every 15 s for the last hour so the page can draw history right away."""
+        import socket
+        out = {"cpus": os.cpu_count(), "hostname": socket.gethostname()}
+        now_ = time.time()
         try:
             out["load"] = [float(x) for x in open("/proc/loadavg").read().split()[:3]]
             mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
             out["mem_total"] = mem["MemTotal"] * 1024
             out["mem_used"] = (mem["MemTotal"] - mem.get("MemAvailable", mem["MemFree"])) * 1024
-        except (OSError, KeyError, ValueError):
+            out["host_uptime"] = float(open("/proc/uptime").read().split()[0])
+            cpu = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+            idle, total = cpu[3] + (cpu[4] if len(cpu) > 4 else 0), sum(cpu[:8])
+            me = open("/proc/self/stat").read().rsplit(")", 1)[1].split()
+            mine = int(me[11]) + int(me[12]) + int(me[13]) + int(me[14])  # utime stime cutime cstime (ticks)
+            out["rss"] = int(open("/proc/self/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            prev = getattr(self, "_cpu_prev", None)
+            self._cpu_prev = (idle, total, mine, now_)
+            if prev and total > prev[1]:
+                out["cpu_pct"] = round(100 * (1 - (idle - prev[0]) / (total - prev[1])), 1)
+                hz = os.sysconf("SC_CLK_TCK")
+                out["proc_cpu_pct"] = round(100 * (mine - prev[2]) / hz / max(0.001, now_ - prev[3]) / (os.cpu_count() or 1), 1)
+        except (OSError, KeyError, ValueError, IndexError):
             pass
+        temps = []
+        try:
+            for z in os.listdir("/sys/class/thermal"):
+                if z.startswith("thermal_zone"):
+                    try:
+                        temps.append(int(open(f"/sys/class/thermal/{z}/temp").read()) / 1000)
+                    except (OSError, ValueError):
+                        pass
+        except OSError:
+            pass
+        if temps:
+            out["temp_c"] = round(max(temps), 1)
+        hist = getattr(self, "_sys_hist", None)
+        if hist is None:
+            hist = self._sys_hist = []
+        if "cpu_pct" in out and (not hist or now_ - hist[-1][0] >= 15):
+            det = self.detector.stats.get("inference_ms", 0) if self.detector else 0
+            hist.append([round(now_), out["cpu_pct"], round(100 * out["mem_used"] / out["mem_total"], 1), round(det, 1)])
+            del hist[:-240]
         return out
 
     def _mqtt_command(self, cam_id: str, what: str, on: bool):
@@ -606,6 +641,22 @@ def get_status(request: Request):
             "active_events": len(a.active_events), "system": a.system_stats(),
             "go2rtc": {"available": bool(a.go2rtc and a.go2rtc.available), "healthy": bool(a.go2rtc and a.go2rtc.healthy)},
             "ai": a.ai.stats, "push": a.push.stats}
+
+
+@api.get("/api/system/overview")
+def system_overview():
+    """Extra figures for the System page: history, retention, recent detections, plugin state."""
+    a = A()
+    a.system_stats()
+    day = time.time() - 86400
+    ev = a.db.query("SELECT camera, COUNT(*) n FROM events WHERE start>? GROUP BY camera", (day,))
+    from . import hass
+    pl = hass.settings(a)
+    return {"history": getattr(a, "_sys_hist", []), "retain_days": a.cfg.storage.get("retain_days"),
+            "event_retain_days": a.cfg.storage.get("event_retain_days"), "min_free_gb": a.cfg.storage.get("min_free_gb"),
+            "events_24h": {r["camera"]: r["n"] for r in ev},
+            "reolink": {"enabled": bool(pl.get("enabled", True)), "backend": pl.get("backend", "direct")},
+            "python": sys.version.split()[0]}
 
 
 @api.post("/api/plugins/reolink/ha-test")
