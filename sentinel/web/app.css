@@ -318,7 +318,11 @@ input[type=range] { accent-color: var(--accent); }
 .stage .msg span { color: rgb(255 255 255 / .75); }
 .stage .spin { position: absolute; left: 50%; top: 50%; width: 42px; height: 42px; margin: -21px; border-radius: 50%; border: 3px solid rgb(255 255 255 / .2); border-top-color: var(--accent); animation: spin .8s linear infinite; z-index: 7; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.stage .badge { position: absolute; top: 14px; left: 14px; z-index: 8; display: flex; gap: 8px; }
+.stage .badge { position: absolute; top: 14px; left: 14px; z-index: 8; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; max-width: calc(100% - 28px); }
+.stage .badge-row { display: flex; gap: 8px; }
+.stage .badge .nm-chip { background: rgb(0 0 0 / .55); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fff; padding: 6px 14px 6px 11px; border-radius: 99px;
+  font-size: 15px; font-weight: 650; display: inline-flex; gap: 9px; align-items: center; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage .badge .nm-chip .dot { width: 9px; height: 9px; flex: none; }
 .stage .badge span { background: rgb(0 0 0 / .55); backdrop-filter: blur(8px); color: #fff; padding: 5px 12px; border-radius: 99px; font-size: 12.5px; font-weight: 700; letter-spacing: .4px; display: inline-flex; gap: 7px; align-items: center; }
 .stage .scrub { z-index: 5; }
 .cv-bar { display: flex; align-items: center; gap: 8px; padding: 14px 18px 14px 24px; }
@@ -1104,3 +1108,14 @@ a.sys-issue:hover { background: var(--panel-2); }
 .card, .cv-player, .cv-drawer, .cv-right, .ep-player, .ep-list, .s-sec, .sys-banner, .sys-issue, .lg-card, .rail .dock { background-image: var(--card-sheen); }
 :root:not([data-theme="light"]) .rail .dock, :root:not([data-theme="light"]) .s-sec, :root:not([data-theme="light"]) .sys-banner.ok { border-color: transparent; }
 @media (max-width: 760px) { .rail .dock { box-shadow: 0 -1px 0 var(--line), 0 -8px 24px rgb(0 0 0 / .12); } }
+
+/* camera view: fold the recordings drawer away for a bigger picture */
+.utabs .drawer-toggle { align-self: center; margin-right: -10px; }
+.cv.drawer-hidden .cv-drawer { flex: none; min-height: 0; }
+.cv.drawer-hidden .cv-drawer .dbody, .cv.drawer-hidden .drag-handle { display: none; }
+.cv.drawer-hidden .cv-drawer .utabs { border-bottom: 0; }
+.cv.drawer-hidden .stage { aspect-ratio: auto; height: calc(100vh - 212px); max-height: none; }
+@media (max-width: 760px) { .cv.drawer-hidden .stage { height: auto; aspect-ratio: 16 / 9; } }
+.cv-bar { padding-left: 14px; }
+.rhead .zoom-ic { color: var(--muted); display: grid; place-items: center; flex: none; }
+.rhead .zoom-ic .i { width: 16px; height: 16px; }

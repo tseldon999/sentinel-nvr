@@ -903,7 +903,10 @@ function CameraView(root, parts, q) {
   const blurBg = h("img", { class: "blur-bg", hidden: true, alt: "" });
   const scrubImg = h("img", { class: "scrub", hidden: true, alt: "" });
   const msg = h("div", { class: "msg", hidden: true }, iconEl("noVideo"), h("b", {}, "No recording"), h("span", {}, "Nothing was recorded at this time"));
-  const badge = h("div", { class: "badge" });
+  const statusDot = h("span", { class: "dot live" });
+  const nameChip = h("span", { class: "nm-chip" }, statusDot, C.name);
+  const badgeLive = h("div", { class: "badge-row" });
+  const badge = h("div", { class: "badge" }, nameChip, badgeLive);
   stage.append(blurBg, scrubImg, msg, badge);
   let live = null;
   const player = new SegmentPlayer(stage, camId, {
@@ -916,10 +919,9 @@ function CameraView(root, parts, q) {
   const boxes = new BoxOverlay(stage, camId);
   boxes.zones = view.zones;
   onCleanup(() => { player.destroy(); live?.destroy(); boxes.destroy(); vt.destroy(); });
-  const setBadge = () => fill(badge, mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
+  const setBadge = () => fill(badgeLive, mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
 
   // ---- bar
-  const statusDot = h("span", { class: "dot live" });
   const playBtn = h("button", { class: "icon-btn", hidden: true, title: "Play / pause (space)", onclick: () => togglePlay() });
   const rateBtn = h("button", { class: "icon-btn mono", hidden: true, style: { fontWeight: 700, fontSize: "14px" }, onclick: () => {
     rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
@@ -927,8 +929,8 @@ function CameraView(root, parts, q) {
   // Inside the phone app over plain HTTP the app shows its own hold-to-talk button instead.
   const talkBtn = C.talk && can("talk", camId) && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
   const ptzBtn = C.ptz && can("ptz", camId) ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
-  const ctlBtn = C.reolink && can("controls", camId) ? h("button", { class: "icon-btn", title: "Camera controls: lights, siren, IR…", html: icon("bulb"), onclick: () => toggleControls() }) : null;
-  const viewBtn = h("button", { class: "icon-btn", title: "View settings for this camera", html: icon("sliders"), onclick: () => openViewSettings() });
+  const ctlBtn = C.reolink && can("controls", camId) ? h("button", { class: "icon-btn", title: "Camera controls", html: icon("toggles"), onclick: () => toggleControls() }) : null;
+  const viewBtn = h("button", { class: "icon-btn", title: "View settings for this camera", html: icon("aspect"), onclick: () => openViewSettings() });
   function openViewSettings() {
     viewBtn.classList.add("on");
     const seg = (key, opts, apply) => h("div", { class: "seg vs-seg" }, ...opts.map(([v, l]) => {
@@ -945,7 +947,7 @@ function CameraView(root, parts, q) {
       h("div", { class: "vs-l" }, "Show on the picture"),
       sw("boxes", "Detection boxes", () => { overlays = view.boxes; boxes.set(overlays && mode === "live"); }),
       sw("zones", "Zones", () => { boxes.zones = view.zones; boxes.set(overlays && mode === "live"); boxes.draw(); }),
-      sw("badge", "Live / playback label", () => { stage.dataset.badge = view.badge ? "1" : "0"; }),
+      sw("badge", "Name and live label", () => { stage.dataset.badge = view.badge ? "1" : "0"; }),
       talkBtn && sw("talk", "Talk button", () => { talkBtn.hidden = !view.talk; }),
       h("button", { class: "pill sm", style: { marginTop: "6px", alignSelf: "flex-start" }, onclick: () => {
         Object.assign(view, VIEW_DEFAULT); saveView(); pop.remove(); viewBtn.classList.remove("on");
@@ -958,8 +960,7 @@ function CameraView(root, parts, q) {
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
     can("export", camId) && ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
     ["expand", "Fullscreen", () => stage.requestFullscreen?.()], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
-  const bar = h("div", { class: "cv-bar" }, h("div", { class: "nm" }, statusDot, C.name), h("div", { class: "spacer" }), playBtn, rateBtn,
-    h("button", { class: "icon-btn", title: "All cameras", html: icon("grid"), onclick: () => go("#/cameras") }), muteBtn, talkBtn, ctlBtn, ptzBtn, viewBtn, moreBtn,
+  const bar = h("div", { class: "cv-bar" }, playBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, viewBtn, moreBtn,
     can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
 
   // ---- PTZ overlay
@@ -1088,10 +1089,11 @@ function CameraView(root, parts, q) {
     onEvent: (ev) => enterPlayback(ev.start - pre),
     onDate: (anchor) => openCalendar(anchor),
   });
-  const zoomV = Number(layout("vtZoom", 35));
+  // left = zoomed all the way in (seconds), right = zoomed all the way out (hours)
+  const zoomV = Number(layout("vtZoom2", 35));
   const sppOf = (v) => 0.2 * Math.pow(300, v / 100);
   vt.setZoom(sppOf(zoomV));
-  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom", +e.target.value) });
+  const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom2", +e.target.value) });
   vt.onZoom = () => (zoom.value = Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
   // Pick a day from a month calendar that shows which days have recordings and detections.
   const openCalendar = (anchor) => calendarPicker(anchor, {
@@ -1130,7 +1132,8 @@ function CameraView(root, parts, q) {
   const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
   const right = h("div", { class: "cv-right" },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
-    h("div", { class: "rhead" }, dateBtn, h("div", { class: "spacer" }), zoom, collapseBtn),
+    h("div", { class: "rhead" }, dateBtn, h("div", { class: "spacer" }),
+      h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), collapseBtn),
     h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
 
   // detections tab
@@ -1170,7 +1173,13 @@ function CameraView(root, parts, q) {
   const dbody = h("div", { class: "dbody" });
   const canRec = can("recordings", camId);
   const dtabs = (canRec ? ["Recordings", "Cameras"] : ["Cameras"]).map((n, i) => h("button", { class: i === 0 ? "on" : "",
-    onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); setLayout("cvDrawer", n); n === "Cameras" ? showCams() : showRecs(); } }, n));
+    onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); setLayout("cvDrawer", n); setDrawer(false); n === "Cameras" ? showCams() : showRecs(); } }, n));
+  // Fold the drawer away to give the picture all the room.
+  const drawerBtn = h("button", { class: "icon-btn sm drawer-toggle", title: "Hide", html: icon("chev-down"), onclick: () => setDrawer(!cvEl.classList.contains("drawer-hidden")) });
+  const setDrawer = (hide) => {
+    cvEl.classList.toggle("drawer-hidden", hide); setLayout("drawerHidden", hide ? "1" : "");
+    drawerBtn.title = hide ? "Show" : "Hide"; drawerBtn.innerHTML = icon(hide ? "chev-up" : "chev-down");
+  };
   let stopCams = null, recsDay = null, recsReq = 0;
   const dayOf = (t) => { const d = new Date(t * 1000); d.setHours(0, 0, 0, 0); return d / 1000; };
   // Recordings drawer: only the day the timeline is on. Reloads when that day changes.
@@ -1219,8 +1228,9 @@ function CameraView(root, parts, q) {
   });
   vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); setLayout("tlW", 380); vt.draw(); });
   cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
-      h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs), dbody)), vgrip, right);
+      h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs, h("div", { class: "spacer" }), drawerBtn), dbody)), vgrip, right);
   if (layout("tlHidden", "")) cvEl.classList.add("tl-hidden");
+  if (layout("drawerHidden", "")) setDrawer(true);
   root.append(cvEl);
 
   // ---- data + clocks
