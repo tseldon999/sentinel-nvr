@@ -122,7 +122,8 @@ class LivePlayer {
       for (let i = 0; i < n; i++) {  // simple averaging downsampler
         const a = Math.floor(carry + i * ratio), b = Math.min(inp.length, Math.floor(carry + (i + 1) * ratio));
         let sum = 0; for (let j = a; j < b; j++) sum += inp[j];
-        const v = Math.max(-1, Math.min(1, (sum / Math.max(1, b - a)) * 1.4));
+        // doorbell speakers are small: lift speech well up, with a soft limiter instead of hard clipping
+        const v = Math.tanh((sum / Math.max(1, b - a)) * 3);
         out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
       }
       carry = carry + n * ratio - inp.length;
