@@ -847,6 +847,7 @@ body.sheet-open { overflow: hidden; }
 .rl-st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .5; }
 .rl-st.ok { color: var(--good); } .rl-st.ok::before { background: var(--good); opacity: 1; }
 .rl-st.bad { color: var(--bad); } .rl-st.bad::before { background: var(--bad); opacity: 1; }
+.rl-st.warn { color: var(--warn); } .rl-st.warn::before { background: var(--warn); opacity: 1; }
 .rl-menu { width: 340px; padding: 6px; }
 .rl-menu .ph { padding: 10px 12px 6px; font-size: 13.5px; }
 .rl-menu button { padding: 9px 12px; }

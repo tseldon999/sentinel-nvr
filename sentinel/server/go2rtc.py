@@ -191,7 +191,6 @@ def _reolink_codecs(t: dict, cache_path: str) -> dict:
     try:
         from .reolink import Session
         s = Session.get(t["host"], t["port"], t.get("https", False), t["username"], t["password"])
-        s.http.timeout = 4
         enc = s.one("GetEnc", {"channel": t["channel"]}).get("Enc", {}).get("mainStream", {})
         w, _, hgt = str(enc.get("size", "")).partition("*")
         info = {"codec": (enc.get("vType") or "").lower(), "width": int(w or 0), "height": int(hgt or 0)}

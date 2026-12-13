@@ -43,8 +43,10 @@ To use WebRTC away from home, add your public address under **Settings → Live 
 
 - **RTSP URLs:** `rtsp://user:pass@IP:554/Preview_01_main` and `/Preview_01_sub`. Turn on RTSP and HTTP in the camera's network settings.
 - **Connections:** restreaming through go2rtc is on by default, so each camera sees one connection per stream. Reolinks get unstable with several clients.
-- **PTZ:** set `ptz: {type: reolink}`. If the HTTP API is off, use `onvif` on port 8000.
-- **Two-way talk:** Reolink doorbells support RTSP talk-back, so use `talk: rtsp`. Most other Reolink cameras don't expose talk-back over RTSP or ONVIF at all. For those, `talk: exec` runs a custom command that receives the microphone audio. The community uses neolink's `talk` command (Baichuan protocol) for this. It's experimental, so test it with your models.
+- **One login per NVR:** Sentinel keeps a single shared connection to each Reolink NVR or camera (reolink_aio: HTTP API plus Reolink's own protocol on port 9000). Controls, PTZ, chimes, snapshots and talk all use it. HTTP requests go one at a time. Its status is on **Settings → Plugins → Reolink → Connections**. Every other program logged in to the NVR (Home Assistant's Reolink integration, the Reolink app, other NVR software) uses up its few sessions too.
+- **Push events:** the NVR pushes doorbell presses, its own motion/AI detections and setting changes over port 9000. A doorbell press becomes a "doorbell" notification (and phone push) and is published to MQTT as `<prefix>/<camera>/doorbell`. Control states are only re-read when the NVR says something changed (or every 5 minutes).
+- **PTZ:** set `ptz: {type: reolink}`. Moves and Stop go over Reolink's protocol, so a Stop is never stuck behind another request. If the HTTP API is off, presets also go over Reolink's protocol, or use `onvif` on port 8000.
+- **Two-way talk:** `talk: reolink` talks over Reolink's protocol, like the Reolink app, straight to a camera or through the NVR. Through an NVR it depends on the NVR's hardware: RLN8/16-410 boards H3MB18, N2MB02, N3MB01, N6MB01 and N7MB01 (and RLN36, RLN12W) pass talk to cameras on their PoE ports; H3MB02 and H3MB16 don't. Reolink doorbells also support RTSP talk-back (`talk: rtsp`).
 - **Timestamps:** Reolink streams have known glitches here. The recorder checks every segment's length against the file itself.
 
 ## AI search

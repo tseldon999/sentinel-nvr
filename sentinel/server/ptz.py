@@ -75,24 +75,19 @@ class PTZ:
 
 # ============================================================================ Reolink
 class ReolinkPTZ(PTZ):
-    def __init__(self, host, user, pw, port=80, https=False, channel=0):
-        self.base = f"{'https' if https else 'http'}://{host}:{port}/cgi-bin/api.cgi"
-        self.user, self.pw, self.channel = user, pw, channel
-        self.t = {"host": host, "port": port, "https": https, "channel": channel, "username": user, "password": pw, "_bc_only": True}
-        self.bc = False  # HTTP API off: send moves over Reolink's own protocol (port 9000)
-        self.token, self.token_exp = None, 0.0
-        self.lock = threading.Lock()  # guards the token only - never held during a PTZ request
-        # One kept-alive client: no TCP/TLS setup per command, and a stop can go out while a move is in flight.
-        self.http = httpx.Client(timeout=5, verify=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=4))
+    """Reolink PTZ over the device's one shared connection (baichuan.py). Moves and Stop go over Reolink's own
+    protocol, which isn't queued behind HTTP requests, so a Stop always goes out on time; presets and the rest use
+    the HTTP API through the same connection. Falls back to HTTP for moves if the device refuses them on Baichuan."""
 
-    def _login(self):
-        r = self.http.post(f"{self.base}?cmd=Login", json=[{"cmd": "Login", "param": {
-            "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
-        data = _json(r)[0]
-        if data.get("code") != 0:
-            raise RuntimeError(f"Reolink login failed: {data.get('error', data)}")
-        tok = data["value"]["Token"]
-        self.token, self.token_exp = tok["name"], time.time() + int(tok.get("leaseTime", 3600)) - 60
+    def __init__(self, host, user, pw, port=80, https=False, channel=0):
+        self.user, self.pw, self.channel = user, pw, channel
+        self.t = {"host": host, "port": port, "https": https, "channel": channel, "username": user, "password": pw}
+        self.bc = False         # HTTP API off: everything over Reolink's own protocol
+        self.bc_moves = True    # moves/stop over Reolink's protocol (turned off if the device refuses them)
+
+    def _session(self):
+        from .reolink import Session
+        return Session.get(self.t["host"], self.t["port"], self.t["https"], self.user, self.pw)
 
     def _bc_cmd(self, cmd: str, param: dict):
         from . import baichuan
@@ -106,49 +101,54 @@ class ReolinkPTZ(PTZ):
             return {"PtzPreset": [dict(p, enable=1) for p in baichuan.presets(self.t)]}
         raise RuntimeError(f"{cmd} needs the camera's HTTP API, which is off")
 
-    def _cmd(self, cmd: str, param: dict, retry: bool = True):
+    def _cmd(self, cmd: str, param: dict, retry: bool = True):  # noqa: ARG002
         if self.bc:
             return self._bc_cmd(cmd, param)
         try:
-            return self._http_cmd(cmd, param, retry)
-        except (httpx.ConnectError, httpx.ConnectTimeout, HttpBroken):
+            return self._http_cmd(cmd, param)
+        except HttpBroken:
             from . import baichuan
             if not baichuan.AVAILABLE:
                 raise
-            log.info("Reolink PTZ %s: HTTP refused, using Reolink's protocol", self.t["host"])
+            log.info("Reolink PTZ %s: HTTP API not usable, using Reolink's protocol", self.t["host"])
             self.bc = True
+            self.t["_bc_only"] = True
             return self._bc_cmd(cmd, param)
 
     def _token(self) -> str:
-        if self.bc:
-            return ""
-        with self.lock:
-            if not self.token or time.time() > self.token_exp:
-                try:
-                    self._login()
-                except (httpx.ConnectError, httpx.ConnectTimeout, HttpBroken):
-                    from . import baichuan
-                    if not baichuan.AVAILABLE:
-                        raise
-                    log.info("Reolink PTZ %s: HTTP refused, using Reolink's protocol", self.t["host"])
-                    self.bc = True
-                    return ""
-            return self.token
+        """Make sure the shared connection is logged in, so the first move doesn't wait for it."""
+        from . import baichuan
+        try:
+            from .baichuan import endpoints, creds
+            ep = endpoints(self.t)["control"]
+            baichuan.run(baichuan._host(ep, *creds(self.t, ep), full=False), timeout=15)
+        except Exception as e:  # noqa: BLE001 - the move itself reports the problem
+            log.debug("PTZ login: %s", e)
+        return ""
 
-    def _http_cmd(self, cmd: str, param: dict, retry: bool = True):
-        tok = self._token()
-        if self.bc:
-            return self._bc_cmd(cmd, param)
-        r = self.http.post(f"{self.base}?cmd={cmd}&token={tok}", json=[{"cmd": cmd, "param": param}])
-        data = _json(r)[0]
-        if data.get("code") != 0:
-            if "token" in str(data).lower() or "login" in str(data).lower():
-                with self.lock:
-                    self.token = None
-                if retry:
-                    return self._http_cmd(cmd, param, False)
-            raise RuntimeError(f"Reolink {cmd} failed: {data.get('error', data)}")
-        return data.get("value", {})
+    def _http_cmd(self, cmd: str, param: dict, retry: bool = True):  # noqa: ARG002
+        from .reolink import ReolinkError
+        try:
+            return self._session().one(cmd, param)
+        except HttpBroken:
+            raise
+        except ReolinkError as e:
+            raise RuntimeError(f"Reolink {e}") from e
+
+    def _ptz(self, op: str, speed: int | None = None):
+        """One PtzCtrl move/stop: Reolink's protocol first, then HTTP."""
+        param = {"channel": self.channel, "op": op}
+        if speed is not None:
+            param["speed"] = speed
+        if self.bc_moves and not self.bc:
+            from . import baichuan
+            if baichuan.AVAILABLE:
+                try:
+                    return self._bc_cmd("PtzCtrl", param)
+                except Exception as e:  # noqa: BLE001
+                    log.info("Reolink PTZ %s: move over Reolink's protocol failed (%s); using the HTTP API", self.t["host"], e)
+                    self.bc_moves = False
+        return self._cmd("PtzCtrl", param)
 
     @staticmethod
     def _op(pan, tilt, zoom):
@@ -166,10 +166,10 @@ class ReolinkPTZ(PTZ):
         op = self._op(pan, tilt, zoom)
         if not op:
             return self.stop()
-        self._cmd("PtzCtrl", {"channel": self.channel, "op": op, "speed": max(1, min(64, round(speed * 64)))})
+        self._ptz(op, max(1, min(64, round(speed * 64))))
 
     def stop(self):
-        self._cmd("PtzCtrl", {"channel": self.channel, "op": "Stop"})
+        self._ptz("Stop")
 
     def nudge(self, pan, tilt, zoom, speed, ms):
         """Start moving, and send Stop exactly `ms` after the move went out - without waiting for the
@@ -182,7 +182,7 @@ class ReolinkPTZ(PTZ):
 
         def send_move():
             try:
-                self._cmd("PtzCtrl", {"channel": self.channel, "op": op, "speed": max(1, min(64, round(speed * 64)))})
+                self._ptz(op, max(1, min(64, round(speed * 64))))
             except Exception as e:  # noqa: BLE001
                 done["err"] = e
             done["at"] = time.monotonic()

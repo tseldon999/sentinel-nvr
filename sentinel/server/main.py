@@ -132,6 +132,7 @@ class App:
         self.notices.startup(sentinel_version())
         from . import updater
         updater.watch(self)
+        threading.Thread(target=self._reolink_connect, name="reolink-connect", daemon=True).start()
         if self.mqtt and self.cfg.effective_section("mqtt").get("reolink_controls"):
             threading.Thread(target=self._reolink_mqtt_loop, name="reolink-mqtt", daemon=True).start()
         elif self.mqtt:
@@ -248,6 +249,74 @@ class App:
             cam.set_record(on)
 
     # ------------------------------------------------------------------ Reolink <-> Home Assistant
+    def _reolink_targets(self) -> list[tuple[str, dict]]:
+        """(camera id, Reolink target) for every enabled camera that's a Reolink device or NVR channel."""
+        from .reolink import target_for
+        out = []
+        for cam_id, cam in list(self.cfg.cameras.items()):
+            if not cam.enabled:
+                continue
+            try:
+                t = target_for(cam)
+            except Exception:  # noqa: BLE001
+                t = None
+            if t and t.get("username"):
+                out.append((cam_id, t))
+        return out
+
+    def _reolink_connect(self):
+        """Open the one shared connection per Reolink NVR / camera at startup (not on the first button press), so
+        the NVR's capability scan happens once in the background and its push events (doorbell presses, AI
+        detections, setting changes) flow from the start. Checked again every 5 minutes; cheap when connected."""
+        from . import baichuan, hass
+        if not baichuan.AVAILABLE:
+            return
+        baichuan.add_listener(self._reolink_event)
+        time.sleep(5)
+        while not self.stopping:
+            pl = hass.settings(self)
+            if pl.get("enabled") is not False and not hass.client(self):
+                done = set()
+                for cam_id, t in self._reolink_targets():
+                    ep = baichuan.endpoints(t)["control"]
+                    key = (ep[0], baichuan.creds(t, ep)[0], ep[5])
+                    if key in done:
+                        continue
+                    done.add(key)
+                    try:
+                        baichuan.connect(t)
+                    except Exception as e:  # noqa: BLE001
+                        log.info("Reolink %s: couldn't open the shared connection: %s", ep[0], baichuan.err_text(e))
+            for _ in range(300):
+                if self.stopping:
+                    return
+                time.sleep(1)
+
+    _bell_at: dict = {}
+
+    def _reolink_event(self, host: str, ch: int, kind: str, state: bool):
+        """A push event from a Reolink device: doorbell presses become a notification (and phone push); AI
+        detections go to open pages so live views can react (Sentinel's own detector still makes the events)."""
+        from . import baichuan
+        cams = []
+        for cam_id, t in self._reolink_targets():
+            ep = baichuan.endpoints(t)["control"]
+            if ep[0] == host and ep[4] == ch:
+                cams.append(cam_id)
+        for cam_id in cams:
+            self.broadcast({"type": "reolink_event", "camera": cam_id, "kind": kind, "state": state, "ts": time.time()})
+            if kind == "visitor" and state and time.time() - self._bell_at.get(cam_id, 0) > 15:
+                self._bell_at[cam_id] = time.time()
+                cam = self.cfg.cameras.get(cam_id)
+                name = getattr(cam, "name", None) or cam_id
+                log.info("Doorbell pressed: %s", name)
+                self.notices.add("doorbell", f"{name}: doorbell", "Someone pressed the doorbell", camera=cam_id)
+                if self.mqtt:
+                    try:
+                        self.mqtt.client.publish(f"{self.mqtt.prefix}/{cam_id}/doorbell", "pressed")
+                    except Exception:  # noqa: BLE001
+                        pass
+
     def _reolink_mqtt_loop(self):
         """Keep Home Assistant's Reolink switches/selects in step with the cameras (they can change from the Reolink app)."""
         announced: dict[str, tuple] = {}
@@ -684,6 +753,26 @@ def system_overview():
             "events_24h": {r["camera"]: r["n"] for r in ev},
             "reolink": {"enabled": bool(pl.get("enabled", True)), "backend": pl.get("backend", "direct")},
             "python": sys.version.split()[0]}
+
+
+@api.get("/api/plugins/reolink/devices")
+async def reolink_devices():
+    """Sentinel's shared connections to Reolink NVRs / cameras: state, last error, push events, channels, and
+    which Sentinel cameras use each one."""
+    from . import baichuan
+    if not baichuan.AVAILABLE:
+        return {"available": False, "devices": []}
+    devs = baichuan.devices()
+    for d in devs:
+        d["cameras"] = []
+    for cam_id, t in A()._reolink_targets():
+        ep = baichuan.endpoints(t)["control"]
+        for d in devs:
+            if d["host"] == ep[0] and d["baichuan_only"] == bool(ep[5]):
+                cam = A().cfg.cameras.get(cam_id)
+                d["cameras"].append({"id": cam_id, "name": getattr(cam, "name", cam_id), "channel": ep[4],
+                                     "events": baichuan.events(ep[0], ep[4])})
+    return {"available": True, "devices": devs}
 
 
 @api.post("/api/plugins/reolink/ha-test")
@@ -1539,7 +1628,8 @@ async def reolink_state(cam_id: str, fresh: int = 0):
             raise HTTPException(502, f"Couldn't reach Home Assistant: {e}")
     rc = reolink_for(cam_id)
     try:
-        if fresh or time.time() - rc.probed > 30:  # the page polls; don't make the NVR answer every few seconds
+        # The page polls; the NVR pushes its changes, so only re-read when it said something changed (or every 5 min).
+        if fresh or rc.stale(300):
             return await asyncio.to_thread(rc.refresh)
         return rc.state()
     except Exception as e:  # noqa: BLE001

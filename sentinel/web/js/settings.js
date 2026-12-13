@@ -875,6 +875,8 @@ function ReolinkPluginPage(body) {
   body.append(h("div", { class: "s-head" }, h("h1", {}, "Reolink"), h("span", { class: "s-badge" }, "Plugin")),
     h("p", { class: "s-desc" }, "Lights, sirens, infrared, status lights and PTZ presets for Reolink cameras and NVRs. Live video and recording don't use the plugin: they always come straight from the cameras over RTSP."));
   const paneHA = h("div", {});
+  const paneDirect = h("div", {});
+  const connBox = h("div", {});
   const mapBox = h("div", {});
   const result = h("div", { class: "muted", style: { fontSize: "13px" } });
   let last = null;
@@ -943,10 +945,33 @@ function ReolinkPluginPage(body) {
     } catch (e) { last = null; result.style.color = "var(--bad)"; result.textContent = e.message; }
     drawMap();
   }
+  // Sentinel's shared connections to each Reolink NVR / camera (one per device).
+  const ST = { ok: ["ok", "Connected"], starting: ["off", "Connecting"], degraded: ["warn", "Web API not working"], down: ["bad", "Not reachable"], auth: ["bad", "Login rejected"] };
+  const ago = (t) => !t ? "" : fmtShortAgo(t) + " ago";
+  async function loadConns() {
+    let r;
+    try { r = await api("api/plugins/reolink/devices"); } catch (e) { fill(connBox, h("div", { class: "s-card" }, h("p", { class: "muted" }, e.message))); return; }
+    if (!r.available) { fill(connBox, h("div", { class: "s-card" }, h("p", {}, "Reolink support isn't installed (reolink_aio). Update Sentinel."))); return; }
+    if (!r.devices.length) { fill(connBox, h("div", { class: "s-card" }, h("p", { class: "muted" }, "No connections yet. Sentinel connects to each NVR a few seconds after it starts."))); return; }
+    fill(connBox, ...r.devices.map((dv) => {
+      const st = ST[dv.state] || ["off", dv.state];
+      const facts = [dv.model, dv.firmware && `firmware ${dv.firmware}`, dv.baichuan_only && "Reolink protocol only"].filter(Boolean).join(" · ");
+      const push = dv.events ? (dv.events_active === false ? "Push events: waiting for the first one" : `Push events: on${dv.last_push ? `, last ${ago(dv.last_push)}` : ""}`) : "Push events: off (state is read every 30 s instead)";
+      return h("div", { class: "s-sec rl-cam" },
+        h("div", { class: "s-sec-head rl-head" }, h("h6", {}, `${dv.name || dv.host}`, h("span", { class: "muted", style: { fontWeight: 400, marginLeft: "8px" } }, dv.host)),
+          h("span", { class: `rl-st ${st[0]}` }, st[1])),
+        h("div", { class: "s-card" },
+          facts && h("p", { class: "muted", style: { margin: "0 0 6px" } }, facts),
+          h("p", { style: { margin: "0 0 6px" } }, push),
+          dv.error && h("p", { style: { margin: "0 0 6px", color: "var(--bad)" } }, dv.error),
+          dv.cameras?.length ? h("p", { class: "muted", style: { margin: 0 } }, "Used by: " + dv.cameras.map((c) => `${c.name} (channel ${c.channel + 1})`).join(", ")) : null));
+    }), h("div", { class: "help", style: { padding: "2px 2px 6px" } }, "One login per NVR, shared by controls, PTZ, talk and chimes. The NVR pushes doorbell presses, detections and setting changes, so Sentinel doesn't have to keep asking its web server."));
+  }
   function draw() {
-    fill(backendBox, card("direct", "Directly", "Sentinel connects to your NVR and cameras itself. Every control is available."),
+    fill(backendBox, card("direct", "Directly", "Sentinel keeps one connection to each NVR and camera, shares it for every control, and gets doorbell presses and changes pushed by the NVR."),
       card("home_assistant", "Through Home Assistant", "Uses Home Assistant's Reolink integration, so only Home Assistant talks to the NVR. Lights, sirens, infrared, status lights and going to presets."));
     paneHA.hidden = d.backend !== "home_assistant";
+    paneDirect.hidden = d.backend === "home_assistant";
   }
   fill(paneHA,
     sGroup("Home Assistant", "Where Home Assistant is, and a long-lived access token (your HA profile → Security → Long-lived access tokens).",
@@ -956,13 +981,15 @@ function ReolinkPluginPage(body) {
         h("div", { class: "field" }, h("label", {}, "Check"), h("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } }, h("button", { class: "pill sm", type: "button", onclick: check }, "Check connection"), result))),
     ),
     sGroup("Cameras", "Which Home Assistant controls belong to each camera.", mapBox));
+  fill(paneDirect, sGroup("Connections", "Sentinel's connection to each NVR or camera.", connBox,
+    h("div", { class: "actions", style: { padding: "4px 0" } }, h("button", { class: "pill sm", type: "button", icon: "refresh", onclick: loadConns }, "Refresh"))));
   const en = h("input", { type: "checkbox", checked: d.enabled !== false, onchange: (e) => { d.enabled = e.target.checked; } });
   body.append(
     sGroup("Plugin", null, secBlock("Status", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Reolink controls"), h("div", { class: "help" }, "Turned off, Sentinel doesn't show or use any Reolink controls")), h("label", { class: "switch" }, en, h("span"))))),
     sGroup("Control", "How Sentinel turns lights, sirens and presets on and off.", secBlock("Talk to Reolink", backendBox)),
-    paneHA,
+    paneHA, paneDirect,
     h("div", { class: "actions", style: { padding: "8px 0 28px" } }, h("button", { class: "pill primary", onclick: () => saveSection("plugins", all) }, "Save plugin settings")));
-  draw(); drawMap();
+  draw(); drawMap(); loadConns();
   if (d.backend === "home_assistant" && d.ha_url) check();
 }
 

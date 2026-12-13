@@ -2,6 +2,17 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.18.0 — 2026-12-13
+- **One shared connection per Reolink NVR / camera.** Before, Sentinel logged in to the same NVR three times (its own HTTP client, a second one for PTZ, and reolink_aio), each with its own retries and up to 4 requests at once. That filled the NVR's few login sessions and overloaded its web server (HTTP 502, its own web page failing to log in). Now everything (controls, PTZ, chimes, snapshots, codec checks, talk) goes through one reolink_aio connection per device: one HTTP login and one Reolink-protocol login, HTTP requests one at a time, big batches split at 35 commands, commands that hang the firmware skipped, and Reolink's protocol used when the web API refuses a command.
+- **Connected at startup.** The NVR's capability scan runs once in the background a few seconds after Sentinel starts (and every 6 hours), instead of inside the first button press, and no longer every 10 minutes.
+- **Push events from the NVR.** Sentinel subscribes to the NVR's events over port 9000. Control states (lights, siren, IR, PTZ…) are re-read only when the NVR says something changed, or every 5 minutes, instead of every 30 seconds while a page is open.
+- **Doorbell presses**: a Reolink doorbell press is now a "doorbell" notification (with phone push, and a Doorbell filter in Notifications) and is published to MQTT as `<prefix>/<camera>/doorbell`. The NVR's own AI detections are sent to open pages as `reolink_event` messages.
+- **PTZ**: moves and Stop go over Reolink's protocol, so a Stop never waits behind another request (falls back to the HTTP API if the device refuses).
+- **Two-way talk through the NVR**: the "NVRs don't pass talk through" message was wrong for newer NVRs. Talk through the NVR is tried, and when the NVR says no, the message names the NVR hardware versions that do and don't support it.
+- **Settings → Plugins → Reolink → Connections** (with "Directly" selected): each NVR/camera connection with its state (Connected, Web API not working, Not reachable, Login rejected), model, firmware, push events and which cameras use it.
+- Clean shutdown stops push events and logs out of every device, so restarts don't leave sessions open on the NVR for an hour.
+- New API: `GET /api/plugins/reolink/devices`. `GET /api/cameras/{id}/reolink` includes `events` (the NVR's latest motion / AI / doorbell state for that channel).
+
 ## 2.17.0 — 2026-12-13
 - **Detections today** in the top bar: an eye and a number, counted from local midnight. Hover for the breakdown (people, vehicles, animals, packages); click for Detections. Updates as new detections come in, and resets at midnight. Only shown to accounts that can see recordings, and only counts their cameras.
 - **Home Assistant button** in the dock now opens Home Assistant in a new tab. Set the address in Settings → MQTT & Home Assistant → Home Assistant; left empty, the Reolink plugin's Home Assistant address is used. With no address it opens the MQTT settings as before.

@@ -1,6 +1,7 @@
 """The notification centre: detections plus everything else worth knowing about.
 
-Kinds: detection, package_removed, camera_offline, camera_online, storage, system, detector.
+Kinds: detection, package_removed, camera_offline, camera_online, storage, system, detector, doorbell (a Reolink
+doorbell button press, pushed by the NVR).
 Each notice is stored (newest 1000 / 30 days), sent live to open web pages and, for system kinds,
 pushed to phones that want system alerts. "Mute" pauses toasts and phone pushes until a time.
 """
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS notices (
 CREATE INDEX IF NOT EXISTS idx_notices_ts ON notices(ts DESC);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 """
-SYSTEM_KINDS = {"camera_offline", "camera_online", "storage", "system", "detector"}
+SYSTEM_KINDS = {"camera_offline", "camera_online", "storage", "system", "detector", "doorbell"}
 
 
 FOREVER = 4102444800.0  # 2100-01-01: "muted until turned back on"

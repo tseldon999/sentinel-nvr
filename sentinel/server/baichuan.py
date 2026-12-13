@@ -1,15 +1,16 @@
-"""Reolink's own protocol ("Baichuan", TCP port 9000), the way camera.ui's Reolink plugin and the Reolink app talk.
+"""Reolink devices: the one shared connection per NVR / camera, and Reolink's own protocol ("Baichuan", TCP 9000).
 
-Two jobs:
-- Controls (floodlight, siren, IR, status LED) through reolink_aio, the library behind Home Assistant's Reolink
-  integration. It uses Baichuan where the HTTP API falls short, and works both through the NVR (by channel) and
-  straight to a camera's own IP.
-- Two-way talk, which only works straight to a camera (Reolink NVRs don't pass talk through to their cameras).
+- Connections: one reolink_aio Host per device (the library behind Home Assistant's Reolink integration), used for
+  everything: HTTP API commands (reolink.Session), controls, PTZ, chimes, talk and push events. See "connections".
+- Push events: the device pushes motion, AI detections, doorbell presses and setting changes over Baichuan, so
+  Sentinel doesn't have to poll the NVR's fragile web server.
+- Two-way talk over Baichuan, straight to a camera or through an NVR whose hardware passes it on.
   The protocol follows neolink: TalkAbility (cmd 10), TalkConfig (201), audio blocks (202), TalkReset (11).
   Audio is IMA ADPCM in DVI-4 blocks, usually 16 kHz mono.
 
 reolink_aio is asyncio-based; everything here runs on one private event loop thread so it can be called from
-the server's async endpoints (await run_async(...)) and from plain threads (run(...)).
+the server's async endpoints (await run_async(...)) and from plain threads (run(...)). Never call run() from
+that loop itself.
 """
 from __future__ import annotations
 
@@ -42,20 +43,15 @@ def _get_loop() -> asyncio.AbstractEventLoop:
         return _loop
 
 
-def shutdown(timeout: float = 4):
-    """Log out of every device before Sentinel exits. Without this each restart leaves a login session open on
-    the NVR until it expires (an hour); a few restarts fill its session table and even its own web page can't
-    log in."""
+def shutdown(timeout: float = 6):
+    """Stop push events and log out of every device before Sentinel exits. Without this each restart leaves a
+    login session open on the NVR until it expires (an hour); a few restarts fill its session table and even its
+    own web page can't log in."""
     if not _hosts:
         return
 
     async def bye():
-        for h in list(_hosts.values()):
-            try:
-                await asyncio.wait_for(h.logout(), 2)
-            except Exception:  # noqa: BLE001
-                pass
-        _hosts.clear()
+        await asyncio.gather(*[_drop(k) for k in list(_hosts)], return_exceptions=True)
     try:
         run(bye(), timeout=timeout)
     except Exception:  # noqa: BLE001
@@ -73,14 +69,26 @@ async def run_async(coro, timeout: float = 30):
 
 
 # ---------------------------------------------------------------------------------------------- connections
+# ONE reolink_aio Host per Reolink device (NVR or camera on its own IP), shared by everything in Sentinel:
+# HTTP API reads and writes (reolink.Session), controls, PTZ, talk, chimes and push events. Reolink NVRs only have
+# a few login sessions and a web server that handles about one request at a time; before 2.18.0 Sentinel opened
+# three separate logins to the same NVR (its own HTTP client, PTZ's HTTP client and reolink_aio), with three sets
+# of retries. reolink_aio sends HTTP requests one at a time, at most 35 commands per request, blacklists commands
+# that hang the firmware and falls back to Baichuan when the web API refuses a command.
 _hosts: dict[tuple, "Host"] = {}
-_ready: dict[tuple, float] = {}
+_scanned: dict[tuple, float] = {}
 _host_locks: dict[tuple, asyncio.Lock] = {}
+_status: dict[tuple, dict] = {}
+_subscribed: set[tuple] = set()
+_changed: dict[tuple, float] = {}   # (host, channel) -> when the device last pushed a change for it
+_events: dict[tuple, dict] = {}     # (host, channel) -> latest motion / AI / doorbell state from push events
+_listeners: list = []               # fn(host, channel, kind, state) for doorbell presses and AI events
+RESCAN_EVERY = 6 * 3600             # full capability scan; between scans the device pushes its changes
 
 
 def endpoints(t: dict) -> dict:
     """Where controls and talk go for a Reolink target from reolink.target_for():
-    {"control": (host, http_port, https, bc_port, channel, direct), "talk": same-or-None}."""
+    {"control": (host, http_port, https, bc_port, channel, direct), "talk": same}."""
     bc_port = int(t.get("bc_port") or 9000)
     direct = (t.get("direct") or "").strip()
     # _bc_only: the HTTP API was refused, so let reolink_aio work over Baichuan alone.
@@ -88,7 +96,8 @@ def endpoints(t: dict) -> dict:
     if direct:
         d = (direct, 80, False, bc_port, 0, True)
         return {"control": d, "talk": d}
-    # No separate camera IP: the target may already be the camera itself (channel 0 on a camera, not an NVR).
+    # Talk goes through the NVR too: RLN8/16-410 hardware H3MB18, N2MB02, N3MB01, N6MB01, N7MB01, RLN36 and RLN12W
+    # pass it to cameras on their PoE ports; older boards don't (check_talk says so).
     return {"control": nvr, "talk": nvr}
 
 
@@ -108,25 +117,48 @@ SCAN_RETRY = 300
 LOCKOUT_WAIT = 600  # Reolink cameras lock the account for a while after ~5 wrong passwords in a row
 
 
-async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
+def _key(ep: tuple, user: str) -> tuple:
+    # One per device and login. A Baichuan-only connection (HTTP API off or broken) is kept apart: it scans the
+    # device over Baichuan, which a normal connection whose HTTP API is dead can't.
+    return (ep[0], user, bool(ep[5]))
+
+
+def _st(key: tuple, **kw) -> dict:
+    s = _status.setdefault(key, {"host": key[0], "user": key[1], "baichuan_only": key[2], "state": "starting",
+                                 "error": "", "since": time.time()})
+    if "state" in kw and kw["state"] != s.get("state"):
+        s["since"] = time.time()
+    s.update(kw)
+    return s
+
+
+def mark(ep: tuple, user: str, ok: bool, error: str = "", degraded: bool = False):
+    """Record how the last request to a device went (shown on the Reolink plugin page)."""
+    key = _key(ep, user)
+    if ok:
+        _st(key, state="ok", error="", last_ok=time.time())
+    else:
+        _st(key, state="degraded" if degraded else "down", error=error[:300], last_error=time.time())
+
+
+async def _host(ep: tuple, user: str, pw: str, full: bool = True, login: bool = True) -> "Host":
+    """The shared Host for a device, logged in over Baichuan (login=True) and with its capabilities read
+    (full=True; done once, then every RESCAN_EVERY or after a failure)."""
     if not AVAILABLE:
-        raise RuntimeError("Baichuan support needs the reolink_aio package (pip install reolink_aio)")
+        raise RuntimeError("Reolink support needs the reolink_aio package (pip install reolink_aio)")
     host, port, https, bc_port, _ch, direct = ep
-    key = (host, port, bc_port, user)
+    key = _key(ep, user)
     bad = _bad_login.get((key, pw))
     if bad and time.time() - bad < LOCKOUT_WAIT:
+        _st(key, state="auth", error=f"Username or password rejected (user \"{user}\")")
         raise RuntimeError(f"the camera rejected the username or password a moment ago (user \"{user}\"). Not trying again "
                            f"for {int(LOCKOUT_WAIT - (time.time() - bad))} s so the camera doesn't lock the account")
     lock = _host_locks.setdefault(key, asyncio.Lock())
     async with lock:
         h = _hosts.get(key)
         if h is not None and getattr(h, "_sentinel_pw", pw) != pw:  # password changed in settings
-            _hosts.pop(key, None); _ready.pop(key, None)
-            try:
-                await h.logout()
-            except Exception:  # noqa: BLE001
-                pass
-        h = _hosts.get(key)
+            await _drop(key)
+            h = None
         if h is None:
             # A camera on its own IP: start on Baichuan only (like camera.ui), reolink_aio switches to HTTP by
             # itself if the camera has it turned on. Through an NVR: HTTP + Baichuan.
@@ -134,42 +166,189 @@ async def _host(ep: tuple, user: str, pw: str, full: bool = True) -> "Host":
                      bc_port=bc_port, bc_only=direct, timeout=15)
             h._sentinel_pw = pw
             _hosts[key] = h
-        if not full:  # talk only needs a logged-in Baichuan session, not the full capability scan
+            _st(key, state="starting")
+        if login and not h.baichuan._logged_in:
             try:
                 await h.baichuan.login()
             except Exception as e:
-                _hosts.pop(key, None)
-                _ready.pop(key, None)
-                try:
-                    await h.logout()  # don't leave a session open on the device: NVRs only allow a few
-                except Exception:  # noqa: BLE001
-                    pass
                 if _is_cred_error(e):
                     _bad_login[(key, pw)] = time.time()
+                    _st(key, state="auth", error=err_text(e))
+                else:
+                    _st(key, state="down", error=err_text(e))
+                if "not allowing another attempt" not in str(e):
+                    await _drop(key)  # don't leave a half-open session on the device: NVRs only allow a few
                 raise
+        if not full or time.time() - _scanned.get(key, 0) < RESCAN_EVERY:
             return h
-        if time.time() - _ready.get(key, 0) > 600:  # (re)read capabilities every 10 minutes
-            failed = _scan_failed.get(key)
-            if failed and time.time() - failed[0] < SCAN_RETRY:
-                # Every camera on an NVR shares this scan: retrying it per camera every few seconds means a login
-                # storm on the NVR (and reolink_aio refuses back-to-back logins anyway).
-                raise RuntimeError(f"{failed[1]} (retrying in {int(SCAN_RETRY - (time.time() - failed[0]))} s)")
-            try:
-                await h.get_host_data()
-            except Exception as e:
-                _scan_failed[key] = (time.time(), err_text(e))
-                if _is_cred_error(e):
-                    _bad_login[(key, pw)] = time.time()
-                _hosts.pop(key, None)
-                _ready.pop(key, None)
-                try:
-                    await h.logout()
-                except Exception:
-                    pass
-                raise
-            _ready[key] = time.time()
-            _scan_failed.pop(key, None)
+        failed = _scan_failed.get(key)
+        if failed and time.time() - failed[0] < SCAN_RETRY:
+            # Every camera on an NVR shares this scan: retrying it per camera every few seconds means a login
+            # storm on the NVR (and reolink_aio refuses back-to-back logins anyway).
+            raise RuntimeError(f"{failed[1]} (retrying in {int(SCAN_RETRY - (time.time() - failed[0]))} s)")
+        try:
+            await h.get_host_data()
+        except Exception as e:
+            _scan_failed[key] = (time.time(), err_text(e))
+            if _is_cred_error(e):
+                _bad_login[(key, pw)] = time.time()
+                _st(key, state="auth", error=err_text(e))
+            else:
+                _st(key, state="degraded" if h.baichuan._logged_in else "down", error=f"Capability scan failed: {err_text(e)}")
+            raise
+        _scanned[key] = time.time()
+        _scan_failed.pop(key, None)
+        try:
+            _st(key, state="ok", error="", name=h.nvr_name, model=h.model, firmware=h.sw_version, is_nvr=h.is_nvr,
+                channels=[{"channel": c, "name": h.camera_name(c), "online": h.camera_online(c), "model": h.camera_model(c)}
+                          for c in h.channels])
+        except Exception:  # noqa: BLE001 - only for the status page
+            _st(key, state="ok", error="")
+        await _subscribe(key, h)
         return h
+
+
+async def _drop(key: tuple):
+    h = _hosts.pop(key, None)
+    _scanned.pop(key, None)
+    _subscribed.discard(key)
+    if h is None:
+        return
+    try:
+        h.baichuan.unregister_callback("sentinel")
+        await h.baichuan.unsubscribe_events()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        await asyncio.wait_for(h.logout(), 4)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------------------------------------------------------------------------------------------- push events
+async def _subscribe(key: tuple, h):
+    """Ask the device to push its events and changes over the Baichuan connection (cmd 31): motion, AI
+    detections, doorbell presses, light/siren/IR/PTZ changes, cameras going on/offline, for every channel."""
+    if key in _subscribed:
+        return
+    try:
+        for ch in h.channels:
+            h.baichuan.register_callback("sentinel", lambda k=key, c=ch: _on_push(k, c), None, ch)
+            h.baichuan.register_callback("sentinel", lambda k=key, c=ch, hh=h: _on_alarm(k, c, hh), 33, ch)
+        await h.baichuan.subscribe_events()
+        _subscribed.add(key)
+        _st(key, subscribed=True)
+        log.info("Reolink %s: subscribed to push events (%d channels)", key[0], len(h.channels))
+    except Exception as e:  # noqa: BLE001
+        _st(key, subscribed=False)
+        log.info("Reolink %s: push events unavailable (%s); controls still work", key[0], err_text(e))
+
+
+def _on_push(key: tuple, ch: int):
+    _changed[(key[0], ch)] = time.time()
+    _st(key, last_push=time.time())
+
+
+def _on_alarm(key: tuple, ch: int, h):
+    try:
+        ai = {t: bool(h.ai_detected(ch, t)) for t in h.ai_supported_types(ch)}
+    except Exception:  # noqa: BLE001
+        ai = {}
+    now = {"motion": bool(h.motion_detected(ch)), "visitor": bool(h.visitor_detected(ch)), "ai": ai, "at": time.time()}
+    prev = _events.get((key[0], ch)) or {"motion": False, "visitor": False, "ai": {}}
+    _events[(key[0], ch)] = now
+    changes = []
+    if now["visitor"] and not prev.get("visitor"):
+        changes.append(("visitor", True))
+    for t, on in ai.items():
+        if on and not prev["ai"].get(t):
+            changes.append((t, True))
+    for kind, state in changes:
+        for fn in list(_listeners):
+            # Listeners write to the database and send pushes: keep them off the Baichuan event loop.
+            threading.Thread(target=_safe_call, args=(fn, key[0], ch, kind, state), daemon=True).start()
+
+
+def _safe_call(fn, *a):
+    try:
+        fn(*a)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Reolink event listener failed: %s", e)
+
+
+def add_listener(fn):
+    """fn(host, channel, kind, state): kind is "visitor" (doorbell pressed) or an AI type (people, vehicle,
+    dog_cat, face, package...). Called when it starts."""
+    _listeners.append(fn)
+
+
+def changed_since(host: str, ch: int, since: float) -> bool:
+    """Whether the device pushed a change for this channel after `since` (so cached state is out of date)."""
+    return _changed.get((host, ch), 0) > since
+
+
+def pushing(host: str) -> bool:
+    """Whether Sentinel is subscribed to this device's push events."""
+    return any(k[0] == host for k in _subscribed)
+
+
+def events(host: str, ch: int) -> dict | None:
+    return _events.get((host, ch))
+
+
+def connect(t: dict, timeout: float = 90) -> None:
+    """Open the shared connection for a target now: log in, read capabilities, subscribe to events."""
+    ep = endpoints(t)["control"]
+    run(_host(ep, *creds(t, ep)), timeout=timeout)
+
+
+def devices() -> list[dict]:
+    """Every Reolink connection Sentinel holds, for the Reolink plugin page."""
+    out = []
+    for key, s in _status.items():
+        d = dict(s)
+        d["connected"] = key in _hosts
+        d["events"] = key in _subscribed
+        h = _hosts.get(key)
+        if h is not None:
+            try:
+                d["events_active"] = bool(h.baichuan.events_active)
+            except Exception:  # noqa: BLE001
+                pass
+        out.append(d)
+    return sorted(out, key=lambda d: (d["host"], d["baichuan_only"]))
+
+
+# ---------------------------------------------------------------------------------------------- HTTP API
+async def _http(ep, user, pw, cmds: list[dict]) -> list[dict]:
+    """Commands to the device's HTTP API over the shared Host (one request at a time, reolink_aio's retries)."""
+    h = await _host(ep, user, pw, full=False, login=False)
+    body = [{"action": 0, **c} for c in cmds]
+    return await h.send(body, {"cmd": cmds[0]["cmd"]}, expected_response_type="json")
+
+
+async def _snap(ep, user, pw, channel: int) -> bytes:
+    import secrets
+    h = await _host(ep, user, pw, full=False, login=False)
+    return await h.send([{"cmd": "Snap", "action": 0, "param": {"channel": channel}}],
+                        {"cmd": "Snap", "channel": channel, "rs": secrets.token_hex(4)}, expected_response_type="image/jpeg")
+
+
+async def _http_login(ep, user, pw):
+    h = await _host(ep, user, pw, full=False, login=False)
+    await h.login()
+
+
+def http(ep: tuple, user: str, pw: str, cmds: list[dict], timeout: float = 45) -> list[dict]:
+    return run(_http(ep, user, pw, cmds), timeout=timeout)
+
+
+def snap(ep: tuple, user: str, pw: str, channel: int, timeout: float = 20) -> bytes:
+    return run(_snap(ep, user, pw, channel), timeout=timeout)
+
+
+def http_login(ep: tuple, user: str, pw: str, timeout: float = 30) -> None:
+    run(_http_login(ep, user, pw), timeout=timeout)
 
 
 async def _set(ep, user, pw, feature, value):
@@ -232,6 +411,7 @@ def set_feature(t: dict, feature: str, value) -> None:
             _down[ep] = time.time()
         raise RuntimeError(err_text(e)) from e
     _down.pop(ep, None)
+    mark(ep, creds(t, ep)[0], True)
 
 
 # ---------------------------------------------------------------------------------------------- talk
@@ -425,8 +605,10 @@ async def check_talk(t: dict) -> dict:
     if not a:
         msg = "The camera says it can't do two-way talk."
         if not ep[5]:
-            msg += (" Reolink NVRs don't pass talk through to their cameras. If this camera is on your network with "
-                    "its own IP (WiFi), put that IP in Camera IP for direct connection.")
+            msg = ("The NVR says this channel can't do two-way talk. Either the camera has no speaker, or the NVR's "
+                   "hardware doesn't pass talk to cameras on its PoE ports (RLN8/16-410 boards H3MB02 and H3MB16 "
+                   "don't; H3MB18, N2MB02, N3MB01, N6MB01 and N7MB01 do, on current firmware). If the camera also has "
+                   "its own IP on your network, put that IP in Camera IP for direct connection.")
         return {"supported": False, "detail": msg}
     return {"supported": True, "detail": f"Talk over Reolink's protocol ({a['type']}, {a['rate']} Hz)", "rate": a["rate"]}
 

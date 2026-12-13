@@ -491,7 +491,7 @@ async function logout() { await api("api/auth/logout", { method: "POST" }).catch
 
 // ---- notification centre
 const NOTICE_COLOR = { detection: "#8b8b93", package_removed: "#f5b13d", camera_offline: "#ff8a1f", camera_online: "#2f8cff",
-  storage: "#f5b13d", system: "#a98bff", detector: "#ff4d5e" };
+  storage: "#f5b13d", system: "#a98bff", detector: "#ff4d5e", doorbell: "#2fd18a" };
 const fmtShortAgo = (t) => { const s = Math.max(0, now() - t); return s < 3600 ? `${Math.floor(s / 60)}min` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`; };
 const FOREVER = 4102444800;
 const isMuted = (until) => (until || 0) > now();
@@ -571,7 +571,7 @@ function openNotifications(anchor) {
 
 /** #/notifications: everything, with filters. */
 async function NotificationsView(root) {
-  const KINDS = [["", "All"], ["detection,package_removed", "Detections"], ["camera_offline,camera_online", "Cameras"], ["system,storage,detector", "System"]];
+  const KINDS = [["", "All"], ["detection,package_removed", "Detections"], ["doorbell", "Doorbell"], ["camera_offline,camera_online", "Cameras"], ["system,storage,detector", "System"]];
   let kinds = "", items = [];
   const seg = h("div", { class: "seg" });
   const list = h("div", { class: "nt-list page" });

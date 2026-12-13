@@ -13,9 +13,8 @@ import logging
 import re
 import threading
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
-import httpx
 
 from .config import _expand_env
 from .ptz import HttpBroken as _PtzHttpBroken, creds_from_url
@@ -48,114 +47,51 @@ def _json(r):
 
 
 class Session:
-    """One logged-in, kept-alive HTTP session per device (an NVR's channels share one)."""
+    """HTTP API access to one device (an NVR's channels share it), over the device's one shared connection
+    (baichuan.py → reolink_aio). Kept as a small class so the rest of Sentinel didn't have to change: it no longer
+    logs in by itself. reolink_aio holds the token, sends one request at a time, splits big batches, retries on an
+    expired token and switches to Reolink's own protocol for commands the web API refuses."""
     _all: dict[tuple, "Session"] = {}
     _all_lock = threading.Lock()
 
     @classmethod
     def get(cls, host: str, port: int, https: bool, user: str, pw: str) -> "Session":
-        key = (host, port, https, user)
+        key = (host, int(port), bool(https), user)
         with cls._all_lock:
             s = cls._all.get(key)
             if not s or s.pw != pw:
-                if s:
-                    s.logout()  # password changed: give the old session back first
                 s = cls._all[key] = Session(host, port, https, user, pw)
             return s
 
     def __init__(self, host, port, https, user, pw):
-        self.host, self.port, self.https = host, port, https
-        self.base = f"{'https' if https else 'http'}://{host}:{port}/cgi-bin/api.cgi"
+        self.host, self.port, self.https = host, int(port), bool(https)
         self.user, self.pw = user, pw
-        self.token, self.exp = None, 0.0
-        self.lock = threading.Lock()
-        self.http = httpx.Client(timeout=8, verify=False, limits=httpx.Limits(max_connections=4))
+        self.ep = (host, self.port, self.https, 9000, 0, False)
 
-    def _post(self, url_tail: str, body):
+    def _call(self, fn, *a):
+        from . import baichuan
+        if not baichuan.AVAILABLE:
+            raise ReolinkError("Reolink support needs the reolink_aio package. Update Sentinel to install it.")
         try:
-            return self.http.post(f"{self.base}{url_tail}", json=body)
-        except httpx.ConnectError:
-            # Newer Reolink firmware turns HTTP off and leaves only HTTPS on 443: switch over once.
-            if self.https or self.port != 80:
-                raise
-            self.https, self.port = True, 443
-            self.base = f"https://{self.host}:443/cgi-bin/api.cgi"
-            log.info("Reolink %s: HTTP refused, using HTTPS", self.host)
-            return self.http.post(f"{self.base}{url_tail}", json=body)
+            out = fn(self.ep, self.user, self.pw, *a)
+        except ReolinkError:
+            raise
+        except Exception as e:  # noqa: BLE001 - map reolink_aio's errors onto Sentinel's two kinds
+            err = _map_error(e)
+            baichuan.mark(self.ep, self.user, False, str(err), degraded=isinstance(err, HttpBroken))
+            raise err from e
+        baichuan.mark(self.ep, self.user, True)
+        return out
 
-    BAD_LOGIN_WAIT = 600  # a rejected login isn't retried for this long: Reolink locks the account after a few
-
-    def _token(self) -> str:
-        with self.lock:
-            if not self.token or time.time() > self.exp:
-                if time.time() < getattr(self, "bad_until", 0):
-                    raise ReolinkError(f"Login failed: {self.bad_detail} (not retrying for {int(self.bad_until - time.time())} s "
-                                       "so the device doesn't lock the account; change the password in settings to retry now)")
-                r = self._post("?cmd=Login", [{"cmd": "Login", "param": {
-                    "User": {"Version": "0", "userName": self.user, "password": self.pw}}}])
-                d = _json(r)[0]
-                if d.get("code") != 0:
-                    detail = str((d.get("error") or {}).get("detail", d))
-                    if re.search(r"password|user|login|locked", detail, re.I):
-                        self.bad_until, self.bad_detail = time.time() + self.BAD_LOGIN_WAIT, detail
-                        log.warning("Reolink %s: login rejected for user \"%s\" (%s). Not retrying for %d min",
-                                    self.host, self.user, detail, self.BAD_LOGIN_WAIT // 60)
-                    raise ReolinkError(f"Login failed: {detail}")
-                t = d["value"]["Token"]
-                self.token, self.exp = t["name"], time.time() + int(t.get("leaseTime", 3600)) - 60
-            return self.token
-
-    def batch(self, cmds: list[dict], retry: bool = True) -> list[dict]:
+    def batch(self, cmds: list[dict], retry: bool = True) -> list[dict]:  # noqa: ARG002 - reolink_aio retries
         """Send several commands in one request. Returns one result per command: {"code", "value"|"error"}."""
         if not cmds:
             return []
-        body = [{"action": 0, **c} for c in cmds]
-        r = self._post(f"?cmd={cmds[0]['cmd']}&token={self._token()}", body)
-        out = _json(r)
+        from . import baichuan
+        out = self._call(baichuan.http, cmds)
         if isinstance(out, dict):
             out = [out]
-        if retry and any(str((o.get("error") or {}).get("detail", "")).lower().find("login") >= 0 or
-                         (o.get("error") or {}).get("rspCode") == -6 for o in out):
-            with self.lock:
-                self.token = None
-            return self.batch(cmds, False)
         return out
-
-    def logout(self):
-        """Give the session back to the device (NVRs only allow a handful at once)."""
-        with self.lock:
-            tok, self.token = self.token, None
-        if tok:
-            try:
-                self.http.post(f"{self.base}?cmd=Logout&token={tok}", json=[{"cmd": "Logout", "action": 0, "param": {}}], timeout=2)
-            except Exception:  # noqa: BLE001
-                pass
-
-    @classmethod
-    def logout_all(cls):
-        for s in list(cls._all.values()):
-            s.logout()
-
-    def snap(self, channel: int, timeout: float = 4) -> bytes:
-        """A full-resolution JPEG from the camera / NVR channel, over the logged-in session (HTTP or HTTPS)."""
-        import secrets
-        def get():
-            return self.http.get(self.base, params={"cmd": "Snap", "channel": channel, "rs": secrets.token_hex(4),
-                                                    "token": self._token()}, timeout=timeout)
-        r = get()
-        if r.headers.get("content-type", "").startswith("image"):
-            return r.content
-        try:
-            err = (r.json()[0].get("error") or {})
-        except (ValueError, IndexError, AttributeError, KeyError):
-            raise ReolinkError(f"Snap: camera answered HTTP {r.status_code}")
-        if err.get("rspCode") == -6 or "login" in str(err.get("detail", "")).lower():
-            with self.lock:
-                self.token = None
-            r = get()
-            if r.headers.get("content-type", "").startswith("image"):
-                return r.content
-        raise ReolinkError(f"Snap: {err.get('detail') or err or 'failed'}")
 
     def one(self, cmd: str, param: dict | None = None) -> dict:
         res = self.batch([{"cmd": cmd, "param": param or {}}])[0]
@@ -163,6 +99,51 @@ class Session:
             err = res.get("error") or {}
             raise ReolinkError(f"{cmd}: {err.get('detail') or err or 'failed'}")
         return res.get("value") or {}
+
+    def snap(self, channel: int, timeout: float = 4) -> bytes:  # noqa: ARG002
+        """A full-resolution JPEG from the camera / NVR channel."""
+        from . import baichuan
+        data = self._call(baichuan.snap, int(channel))
+        if not data:
+            raise ReolinkError("Snap: no image")
+        return data
+
+    def _token(self) -> str:
+        """Log in to the HTTP API now (raises if that fails). Kept under its old name for go2rtc's check."""
+        from . import baichuan
+        self._call(baichuan.http_login)
+        return "ok"
+
+    def logout(self):
+        """Nothing to do here: baichuan.shutdown() logs every shared connection out."""
+
+    @classmethod
+    def logout_all(cls):
+        pass
+
+
+def _map_error(e: BaseException) -> Exception:
+    """reolink_aio / timeout errors → HttpBroken (the web API isn't usable: try Reolink's protocol) or ReolinkError."""
+    import concurrent.futures
+    name = type(e).__name__
+    s = str(e) or name
+    if name in ("CredentialsInvalidError", "LoginAccountDeviceError") or "rejected the username" in s:
+        from .baichuan import err_text
+        return ReolinkError(f"Login failed: {err_text(e)}")
+    if name == "LoginPrivacyModeError":
+        return ReolinkError("The camera is in privacy mode")
+    if name == "ApiError":
+        code = getattr(e, "rspCode", None) or 0
+        if isinstance(code, int) and (code >= 500 or code == 404):
+            return HttpBroken(f"Camera answered HTTP {code}")
+        return ReolinkError(s)
+    if name in ("ReolinkConnectionError", "ReolinkTimeoutError", "ReolinkTimeoutSendACK", "InvalidContentTypeError",
+                "NoDataError", "UnexpectedDataError", "LoginError", "LoginFirmwareError") or \
+            isinstance(e, (TimeoutError, concurrent.futures.TimeoutError, OSError)):
+        return HttpBroken(f"{s[:200]}")
+    if isinstance(e, RuntimeError):
+        return ReolinkError(s)
+    return ReolinkError(f"{name}: {s[:200]}")
 
 
 def _ver(d: dict | None, key: str) -> int:
@@ -235,15 +216,13 @@ class ReolinkCamera:
             self.bc_mode = False
             self.t.pop("_bc_only", None)
             return out
-        except (httpx.ConnectError, httpx.ConnectTimeout, HttpBroken) as e:
+        except HttpBroken as e:
             # HTTP API off or blocked (newer Reolink firmware ships with it off), or its API service has died (HTTP
             # 502). Use Reolink's own protocol on port 9000 instead, like the Reolink app and camera.ui. Fewer
             # controls, but lights, siren and presets work.
             from . import baichuan
-            self.http_error = (f"{self.t['host']}:{self.s.port} isn't working ({e})" if isinstance(e, HttpBroken)
-                               else f"{self.t['host']}:{self.s.port} refused ({e.__class__.__name__})")
-            if isinstance(e, HttpBroken):
-                log.warning("Reolink %s: web API broken (%s); using Reolink's protocol instead", self.t["host"], e)
+            self.http_error = f"{self.t['host']}:{self.s.port} isn't working ({e})"
+            log.warning("Reolink %s: web API not usable (%s); using Reolink's protocol instead", self.t["host"], e)
             if not baichuan.AVAILABLE:
                 raise RuntimeError(f"The camera's HTTP API at {self.http_error}. Turn on HTTP or HTTPS in the Reolink app "
                                    "(Settings → Network → Advanced → Server settings) or update Sentinel for Reolink-protocol support.") from e
@@ -332,10 +311,25 @@ class ReolinkCamera:
                 return ("V20" if v20 else "V1"), v[key]
         return None
 
+    def stale(self, max_age: float) -> bool:
+        """Whether the cached state should be re-read: the device pushed a change for this channel since the last
+        read, or (without push events) it's older than max_age."""
+        from . import baichuan
+        if baichuan.changed_since(self.t["host"], self.ch, self.probed):
+            return True
+        if not baichuan.pushing(self.t["host"]):
+            max_age = min(max_age, 30)
+        return time.time() - self.probed > max_age
+
+    def _events(self) -> dict | None:
+        from . import baichuan
+        return baichuan.events(self.t["host"], self.ch)
+
     def state(self) -> dict:
         if getattr(self, "bc_mode", False):
             f = dict(self.bc_features or {})
             return {"features": f, "channel": self.ch, "host": self.t["host"], "updated": self.probed, "via": "baichuan",
+                "events": self._events(),
                     "note": f"HTTP API off ({self.http_error}); using Reolink's protocol, so only some controls are available."}
         r, chn = self.raw, self.chn
         f: dict = {}
@@ -429,7 +423,7 @@ class ReolinkCamera:
         if "chimes" in f:
             f["chime_tones"] = CHIME_TONES
         f["reboot"] = {}
-        return {"features": f, "channel": self.ch, "host": self.t["host"], "updated": self.probed}
+        return {"features": f, "channel": self.ch, "host": self.t["host"], "updated": self.probed, "events": self._events()}
 
     # ------------------------------------------------------------------ writing
     def _set(self, cmd: str, param: dict):
@@ -644,6 +638,6 @@ class Registry:
         rc = self.get(cam_id, cam_cfg)
         if not rc:
             return None
-        if time.time() - rc.probed > max_age:
+        if rc.stale(max_age):
             rc.refresh()
         return rc.state()
