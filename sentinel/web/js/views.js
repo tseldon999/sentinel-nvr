@@ -1133,7 +1133,7 @@ function CameraView(root, parts, q) {
   const right = h("div", { class: "cv-right" },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
     h("div", { class: "rhead" }, dateBtn, h("div", { class: "spacer" }),
-      zoom, collapseBtn),
+      h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), collapseBtn),
     h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
 
   // detections tab
