@@ -12,6 +12,11 @@ Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 - **Companion app 1.7.0**: new app icon (dark tile, white owl, teal lens eye), Android adaptive and monochrome icons, and splash image. Needs a new app build to show up.
 - New API: `GET /api/system/update`, `POST /api/system/update`, `GET /api/system/update/status` (settings permission).
 
+## 2.14.1 — 2026-12-12
+- Redesigned System page: health banner with grouped issues, CPU / memory / detection cards with an hour of history.
+- Storage breakdown per camera with retention, services list with status badges, cleaner camera table.
+- New `/api/system/overview`; system stats add CPU %, Sentinel's own CPU and memory, host uptime and temperature.
+
 ## 2.14.0 — 2026-12-12
 - Timeline date opens a month calendar showing days with recordings and detections.
 - Appearance: date format, week start, pop-up cooldown per camera, mute pop-ups.
