@@ -1,0 +1,44 @@
+# Publishes the Home Assistant integration (custom_components/sentinel) as a GitHub release whenever its version in
+# manifest.json changes. HACS / the Home Assistant Marketplace install the repository's *latest* release, so this one
+# is marked latest and the Android app's releases are not.
+name: Home Assistant integration release
+
+on:
+  push:
+    branches: [main]
+    paths: ["custom_components/**", "hacs.json", ".github/workflows/ha-integration.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: v
+        run: echo "version=$(python3 -c "import json;print(json.load(open('custom_components/sentinel/manifest.json'))['version'])")" >> "$GITHUB_OUTPUT"
+      - name: Check if this version is already released
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "ha-v${{ steps.v.outputs.version }}" >/dev/null 2>&1; then echo "yes=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Zip the integration
+        if: steps.exists.outputs.yes != '1'
+        run: cd custom_components/sentinel && zip -r ../../sentinel.zip . -x '__pycache__/*'
+      - name: Publish release
+        if: steps.exists.outputs.yes != '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ha-v${{ steps.v.outputs.version }}
+          name: Sentinel for Home Assistant ${{ steps.v.outputs.version }}
+          make_latest: true
+          files: sentinel.zip
+          body: |
+            Home Assistant integration for Sentinel NVR, built from ${{ github.sha }}.
+
+            Install with HACS (or the Marketplace): add https://github.com/tseldon999/sentinel-nvr as an Integration,
+            install "Sentinel NVR", restart Home Assistant, then Settings → Devices & services → Add integration → Sentinel NVR.

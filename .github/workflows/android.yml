@@ -89,7 +89,7 @@ jobs:
         with:
           tag_name: app-v${{ steps.apk.outputs.version }}-build${{ github.run_number }}
           name: Sentinel Android ${{ steps.apk.outputs.version }} (build ${{ github.run_number }})
-          make_latest: true
+          make_latest: false  # the latest release is the Home Assistant integration (what HACS installs)
           files: ${{ steps.apk.outputs.file }}
           body: |
             Android app for Sentinel NVR, built from ${{ github.sha }}.
