@@ -39,8 +39,9 @@ class SentinelConfigFlow(ConfigFlow, domain=DOMAIN):
             info = await api.get("api/integration")
         except SentinelAuthError:
             errors["base"] = "invalid_auth"
-        except SentinelError:
-            errors["base"] = "cannot_connect"
+        except SentinelError as e:
+            # signed in fine but Sentinel doesn't know /api/integration: it's older than 2.19
+            errors["base"] = "too_old" if str(e).startswith("404") else "cannot_connect"
         else:
             return {CONF_URL: url, CONF_TOKEN: token, CONF_VERIFY_SSL: data.get(CONF_VERIFY_SSL, False),
                     CONF_USERNAME: data[CONF_USERNAME].strip(), "version": info.get("version")}, errors

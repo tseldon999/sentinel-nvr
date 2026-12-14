@@ -4,28 +4,97 @@
       "user": {
         "title": "Connect to Sentinel",
         "description": "Sentinel's address (for example https://192.168.201.203:5443) and a Sentinel account. Home Assistant creates its own API token and doesn't keep the password.",
-        "data": {"url": "Address", "username": "Username", "password": "Password", "verify_ssl": "Check the HTTPS certificate"}
+        "data": {
+          "url": "Address",
+          "username": "Username",
+          "password": "Password",
+          "verify_ssl": "Check the HTTPS certificate"
+        }
       },
       "reauth_confirm": {
         "title": "Sign in to Sentinel again",
-        "data": {"username": "Username", "password": "Password"}
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
       },
       "reconfigure": {
         "title": "Change the Sentinel connection",
-        "data": {"url": "Address", "username": "Username", "password": "Password", "verify_ssl": "Check the HTTPS certificate"}
+        "data": {
+          "url": "Address",
+          "username": "Username",
+          "password": "Password",
+          "verify_ssl": "Check the HTTPS certificate"
+        }
       }
     },
-    "error": {"cannot_connect": "Can't reach Sentinel at that address", "invalid_auth": "Wrong username or password"},
-    "abort": {"already_configured": "This Sentinel is already added", "reauth_successful": "Signed in again", "reconfigure_successful": "Connection updated"}
+    "error": {
+      "cannot_connect": "Can't reach Sentinel at that address. Use the full address with http:// or https:// and the port, e.g. https://192.168.201.203:5443",
+      "invalid_auth": "Wrong username or password",
+      "too_old": "Sentinel needs updating to 2.19 or newer for Home Assistant (Settings → Updates in Sentinel)"
+    },
+    "abort": {
+      "already_configured": "This Sentinel is already added",
+      "reauth_successful": "Signed in again",
+      "reconfigure_successful": "Connection updated"
+    }
   },
   "entity": {
-    "binary_sensor": {"online": {"name": "Online"}, "doorbell": {"name": "Doorbell pressed"}},
-    "switch": {"detect": {"name": "Detection"}, "record": {"name": "Recording"}, "phone_alerts": {"name": "Phone alerts"}},
-    "sensor": {
-      "storage_free": {"name": "Storage free"}, "storage_used": {"name": "Storage used"}, "cpu": {"name": "CPU"},
-      "memory": {"name": "Memory"}, "detector_ms": {"name": "Detector time"}, "active_events": {"name": "Active detections"},
-      "version": {"name": "Version"}, "detections_today": {"name": "Detections today"}, "last_detection": {"name": "Last detection"}
+    "binary_sensor": {
+      "online": {
+        "name": "Online"
+      },
+      "doorbell": {
+        "name": "Doorbell pressed"
+      }
     },
-    "event": {"detection": {"name": "Detection"}, "doorbell": {"name": "Doorbell"}}
+    "switch": {
+      "detect": {
+        "name": "Detection"
+      },
+      "record": {
+        "name": "Recording"
+      },
+      "phone_alerts": {
+        "name": "Phone alerts"
+      }
+    },
+    "sensor": {
+      "storage_free": {
+        "name": "Storage free"
+      },
+      "storage_used": {
+        "name": "Storage used"
+      },
+      "cpu": {
+        "name": "CPU"
+      },
+      "memory": {
+        "name": "Memory"
+      },
+      "detector_ms": {
+        "name": "Detector time"
+      },
+      "active_events": {
+        "name": "Active detections"
+      },
+      "version": {
+        "name": "Version"
+      },
+      "detections_today": {
+        "name": "Detections today"
+      },
+      "last_detection": {
+        "name": "Last detection"
+      }
+    },
+    "event": {
+      "detection": {
+        "name": "Detection"
+      },
+      "doorbell": {
+        "name": "Doorbell"
+      }
+    }
   }
 }
