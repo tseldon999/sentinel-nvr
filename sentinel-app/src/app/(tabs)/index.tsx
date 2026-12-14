@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useNavigation } from "expo-router";
+import { router, useNavigation } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { AppLayout, CATALOG, Dashboard, defaultLayout, loadCached, loadLayout, newWidget, saveLayout, uid, Widget } from "../../lib/dashboard";
 import { CONTROL_ITEMS, Ctx, SHORTCUTS, useDashData, WidgetView } from "../../lib/widgets";
@@ -56,6 +56,7 @@ export default function Home() {
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
+      {!editing && <HomeSearch />}
       {(layout.dashboards.length > 1 || editing) && (
         <View style={{ height: 50 }}><ScrollView showsVerticalScrollIndicator={false} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.tabs}>
           {layout.dashboards.map((d, i) => (
@@ -256,7 +257,22 @@ function RenameSheet({ d, canDelete, onClose, onSave, onDelete }: { d: Dashboard
   );
 }
 
+/** Search bar at the top of Home: runs the query on the Search tab. */
+function HomeSearch() {
+  const [q, setQ] = useState("");
+  const go = () => { const t = q.trim(); if (!t) return; router.push({ pathname: "/search", params: { q: t, at: String(Date.now()) } }); setQ(""); };
+  return (
+    <View style={st.search}>
+      <Ionicons name="search" size={18} color={C.muted} />
+      <TextInput style={st.searchIn} placeholder="Search events…" placeholderTextColor={C.muted} value={q} onChangeText={setQ}
+        onSubmitEditing={go} returnKeyType="search" autoCorrect={false} autoCapitalize="none" />
+      {!!q && <Pressable hitSlop={10} onPress={() => setQ("")}><Ionicons name="close-circle" size={18} color={C.muted} /></Pressable>}
+    </View>);
+}
+
 const st = StyleSheet.create({
+  search: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 12, marginTop: 10, marginBottom: 4, paddingHorizontal: 16, height: 46, borderRadius: 99, backgroundColor: C.panel, borderWidth: 1, borderColor: C.line },
+  searchIn: { flex: 1, color: C.text, fontSize: 16, paddingVertical: 0 },
   tabs: { gap: 8, paddingHorizontal: 12, alignItems: "center", height: 50 },
   tab: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, height: 34, borderRadius: 99, backgroundColor: C.panel2, borderWidth: 1.5, borderColor: "transparent" },
   tabOn: { borderColor: C.accent, backgroundColor: "#2a1318" }, tabT: { color: C.text2, fontWeight: "600", fontSize: 13.5 },

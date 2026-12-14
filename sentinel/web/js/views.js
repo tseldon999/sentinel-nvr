@@ -345,6 +345,31 @@ function HomeView(root, parts, q) {
   onCleanup(() => { cleanups.forEach((f) => f && f()); ro.disconnect(); removeEventListener("resize", onResize); });
 }
 
+/** A dropdown with a tick box per option; the button lists what's picked. */
+function multiSelect(opts, value, onchange, none = "Any") {
+  const cur = new Set(value);
+  const label = h("span", { class: "ms-label" });
+  const btn = h("button", { type: "button", class: "in ms-btn" }, label, iconEl("chev-down", "ic sm"));
+  const show = () => {
+    const picked = opts.filter(([v]) => cur.has(v)).map(([, l]) => l);
+    label.textContent = picked.length ? picked.join(", ") : none;
+    label.classList.toggle("muted", !picked.length);
+  };
+  btn.onclick = () => {
+    const rows = opts.map(([v, l]) => {
+      const cb = h("input", { type: "checkbox", checked: cur.has(v), onchange: () => { cb.checked ? cur.add(v) : cur.delete(v); show(); onchange([...cur]); } });
+      return h("label", { class: "ms-opt" }, cb, h("span", {}, l));
+    });
+    popover(btn, h("div", { class: "ms-pop", style: { minWidth: `${btn.offsetWidth}px` } },
+      h("div", { class: "ms-list" }, ...rows),
+      h("div", { class: "ms-foot" },
+        h("button", { type: "button", class: "pill sm", onclick: () => { opts.forEach(([v]) => cur.add(v)); rows.forEach((r) => (r.firstChild.checked = true)); show(); onchange([...cur]); } }, "All"),
+        h("button", { type: "button", class: "pill sm", onclick: () => { cur.clear(); rows.forEach((r) => (r.firstChild.checked = false)); show(); onchange([]); } }, `None (${none.toLowerCase()})`))), "menu ms-menu");
+  };
+  show();
+  return btn;
+}
+
 // generic option field (used by widget settings + settings pages)
 function formField(f, obj, onchange) {
   const get = () => f.k.split(".").reduce((o, k) => o?.[k], obj);
@@ -357,13 +382,15 @@ function formField(f, obj, onchange) {
   }
   if (f.t === "select") ctl = h("select", { class: "in", onchange: (e) => set(e.target.value) }, ...(typeof f.o === "function" ? f.o() : f.o).map(([val, l]) => h("option", { value: val, selected: String(v ?? "") === String(val) }, l)));
   else if (f.t === "multi" && !(typeof f.o === "function" ? f.o() : f.o).length) ctl = h("div", { class: "muted", style: { paddingTop: "8px" } }, f.empty || "Nothing to choose from yet");
+  else if (f.t === "multi" && f.dropdown) ctl = multiSelect(typeof f.o === "function" ? f.o() : f.o, v || [], (vals) => set(vals), f.none || "None");
   else if (f.t === "multi") {
     const cur = new Set(v || []);
     ctl = h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, ...(typeof f.o === "function" ? f.o() : f.o).map(([val, l]) => {
       const c = h("span", { class: "chip" + (cur.has(val) ? " on" : ""), onclick: () => { cur.has(val) ? cur.delete(val) : cur.add(val); c.classList.toggle("on", cur.has(val)); set([...cur]); } }, l);
       return c;
     }));
-  } else if (f.t === "textarea") ctl = h("textarea", { class: "in", oninput: (e) => set(e.target.value), placeholder: f.p || "" }, Array.isArray(v) ? v.join("\n") : (v ?? ""));
+  }
+  else if (f.t === "textarea") ctl = h("textarea", { class: "in", oninput: (e) => set(e.target.value), placeholder: f.p || "" }, Array.isArray(v) ? v.join("\n") : (v ?? ""));
   else if (f.t === "list") ctl = h("input", { class: "in", value: (v || []).join(", "), placeholder: f.p || "", oninput: (e) => set(e.target.value.split(",").map((x) => x.trim()).filter(Boolean)) });
   else if (f.t === "number") ctl = h("input", { class: "in", type: "number", step: f.step || "any", value: v ?? "", placeholder: f.p || "", oninput: (e) => set(e.target.value === "" ? null : Number(e.target.value)) });
   else ctl = h("input", { class: "in", type: f.t === "password" ? "password" : "text", value: v ?? "", placeholder: f.p || "", autocomplete: "off", oninput: (e) => set(e.target.value) });

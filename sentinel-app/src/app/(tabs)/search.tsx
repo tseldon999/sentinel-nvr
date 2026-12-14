@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useLocalSearchParams } from "expo-router";
 import { api, Config, Event } from "../../lib/api";
 import { EventRow } from "../../lib/EventRow";
 import { C, title } from "../../lib/theme";
@@ -14,6 +15,9 @@ export default function Search() {
   const [err, setErr] = useState("");
   const [cfg, setCfg] = useState<Config | null>(null);
   useEffect(() => { api<Config>("api/config").then(setCfg).catch(() => {}); }, []);
+  // A search typed on Home arrives here as ?q=…
+  const params = useLocalSearchParams<{ q?: string; at?: string }>();
+  useEffect(() => { if (params.q) run(params.q); }, [params.q, params.at]);
   const run = async (query = q) => {
     if (!query.trim()) return;
     setQ(query); setBusy(true); setErr("");
