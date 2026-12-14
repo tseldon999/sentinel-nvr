@@ -51,6 +51,24 @@ sensor for doorbells, and — when the Reolink plugin talks to the cameras direc
 memory, detector time, active detections, version, and a *Phone alerts* switch. Recordings and detection clips are in
 Home Assistant's Media panel, served through Home Assistant.
 
+### Camera card
+
+The integration also adds a dashboard card, **Sentinel camera** (`custom:sentinel-camera-card`); there's nothing extra to
+install. It shows the live view with Sentinel's timeline laid on its side underneath: recorded time as a dotted track,
+gaps in orange, detections with thumbnails, and the blue playhead. Drag or tap the timeline to play back recordings, tap
+a thumbnail to jump to that detection, use the day chip to pick another day, and the → button to go back to live.
+
+```yaml
+type: custom:sentinel-camera-card
+entity: camera.front_door
+timeline_open: true   # optional: open the timeline when the card loads
+thumbnails: true      # optional: detection thumbnails above the timeline
+name: Front door      # optional
+```
+
+Live video uses Home Assistant's own camera stream, so turn on **Share streams** in Sentinel (Settings → Live view & talk).
+Recordings and pictures play through Home Assistant, so the browser never needs Sentinel's address or token.
+
 ## Layout
 
 | Path | What |

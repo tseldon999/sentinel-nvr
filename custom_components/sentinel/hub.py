@@ -44,14 +44,13 @@ class SentinelHub:
         await self.status.async_config_entry_first_refresh()
         await self.stats.async_config_entry_first_refresh()
         if self.info.get("reolink_backend") == "direct":
-            for cid, c in self.cameras.items():
-                if not c.get("reolink"):
-                    continue
-                coord = DataUpdateCoordinator(self.hass, _LOGGER, config_entry=self.entry, name=f"{DOMAIN} {cid} controls",
-                                              update_method=self._caps_updater(cid), update_interval=timedelta(seconds=CAPS_INTERVAL))
-                await coord.async_refresh()  # a camera that can't answer now just gets no controls this time
-                if coord.last_update_success:
-                    self.caps[cid] = coord
+            coords = {cid: DataUpdateCoordinator(self.hass, _LOGGER, config_entry=self.entry, name=f"{DOMAIN} {cid} controls",
+                                                 update_method=self._caps_updater(cid), update_interval=timedelta(seconds=CAPS_INTERVAL))
+                      for cid, c in self.cameras.items() if c.get("reolink")}
+            # all cameras at once, so one that doesn't answer doesn't hold up the others (or Home Assistant's start)
+            await asyncio.gather(*(c.async_refresh() for c in coords.values()))
+            # a camera that can't answer now just gets no controls this time
+            self.caps.update({cid: c for cid, c in coords.items() if c.last_update_success})
         self._task = self.hass.async_create_background_task(self._listen(), f"{DOMAIN} event stream")
 
     async def async_unload(self) -> None:

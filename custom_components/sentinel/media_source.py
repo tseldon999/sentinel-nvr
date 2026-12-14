@@ -30,8 +30,9 @@ class SentinelMediaSource(MediaSource):
         self.hass = hass
 
     def _url(self, hub: SentinelHub, path: str, query: str = "") -> str:
-        signed = async_sign_path(self.hass, PROXY_URL.format(entry_id=hub.entry_id, path=path), timedelta(hours=3))
-        return signed + (f"&{query}" if query else "")
+        # the query is part of the signature, so it goes in before signing
+        target = PROXY_URL.format(entry_id=hub.entry_id, path=path) + (f"?{query}" if query else "")
+        return async_sign_path(self.hass, target, timedelta(hours=3))
 
     async def async_resolve_media(self, item: MediaSourceItem) -> PlayMedia:
         parts = (item.identifier or "").split("/")

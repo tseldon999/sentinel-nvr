@@ -1,7 +1,9 @@
 """Sentinel NVR for Home Assistant: cameras, detections, doorbell, controls and recordings from a Sentinel server."""
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
@@ -9,7 +11,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .api import SentinelApi, SentinelAuthError, SentinelError
 from .const import CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN
@@ -20,6 +24,21 @@ PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR, Platform.
              Platform.NUMBER, Platform.BUTTON, Platform.LIGHT, Platform.SIREN]
 
 type SentinelConfigEntry = ConfigEntry[SentinelHub]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+CARD_URL = "/sentinel_static"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Serve the Sentinel dashboard cards and load them on every dashboard, and register the card's websocket API."""
+    from homeassistant.components.frontend import add_extra_js_url
+    from homeassistant.components.http import StaticPathConfig
+    from . import websocket
+    here = Path(__file__).parent
+    version = json.loads(await hass.async_add_executor_job((here / "manifest.json").read_text))["version"]
+    await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(here / "frontend"), False)])
+    add_extra_js_url(hass, f"{CARD_URL}/sentinel-camera-card.js?v={version}")
+    websocket.async_register(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SentinelConfigEntry) -> bool:
