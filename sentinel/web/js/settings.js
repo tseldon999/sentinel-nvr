@@ -800,10 +800,11 @@ function LivePage(body) {
       { title: "go2rtc", fields: [
         { k: "enabled", l: "Use go2rtc", t: "bool" },
         { k: "restream", l: "Restream to recorder & detector", t: "bool", h: "One connection per camera stream. Reolink cameras handle this much better" },
+        { k: "share_rtsp", l: "Share streams on the network", t: "bool", h: "Lets Home Assistant (the Sentinel integration) and other players open the restreams on the RTSP port, with a password. Off: only this server can" },
         { k: "path", l: "Program path", t: "text", p: "/opt/sentinel/bin/go2rtc" }] }] },
     { group: "Network", desc: "Talking needs HTTPS in browsers, for microphone permission.", subs: [
       { title: "Local ports", fields: [
-        { k: "api_port", l: "API port", t: "number", h: "Only reachable from this server" }, { k: "rtsp_port", l: "RTSP restream port", t: "number", h: "Only reachable from this server" }] },
+        { k: "api_port", l: "API port", t: "number", h: "Only reachable from this server" }, { k: "rtsp_port", l: "RTSP restream port", t: "number", h: "Only reachable from this server unless streams are shared" }] },
       { title: "WebRTC", fields: [
         { k: "webrtc_port", l: "WebRTC port (TCP+UDP)", t: "number", h: "Open this on the LXC for talk and WebRTC" },
         { k: "candidates", l: "WebRTC candidates", t: "list", p: "192.168.1.20:8555, stun:8555", h: "Add the LXC's LAN IP; add your public IP or hostname for talk away from home" }] }] },

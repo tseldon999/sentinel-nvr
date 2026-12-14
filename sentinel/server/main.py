@@ -613,7 +613,8 @@ async def auth_mw(request: Request, call_next):
     from .auth import can
     path = request.url.path
     if path.startswith("/api/") and path not in PUBLIC and app_state is not None:
-        signable = path.startswith("/api/events/") and path.endswith(("/thumb.jpg", "/snap.jpg"))
+        signable = (path.startswith("/api/events/") and path.endswith(("/thumb.jpg", "/snap.jpg", "/clip.mp4"))) or \
+            (path.startswith("/api/cameras/") and path.endswith("/export.mp4"))
         if signable and app_state.auth.signed_ok(path, request.query_params):
             return await call_next(request)
         user = app_state.auth.identify(request.headers, request.cookies, request.query_params)
@@ -1017,6 +1018,47 @@ def timeline(cam_id: str, start: float, end: float):
     return {"ranges": ranges, "events": events}
 
 
+# ------------------------------------------------------------------ Home Assistant integration
+@api.get("/api/integration")
+def integration_info(request: Request):
+    """What the Home Assistant integration needs to build its entities: cameras, their restream addresses and
+    capabilities, and which features are on."""
+    a = A()
+    ok = allowed_cams(request)
+    host = (request.headers.get("host") or "").split(":")[0] or "127.0.0.1"
+    g = a.go2rtc
+    cams = []
+    for cid, c in a.cameras.items():
+        if ok is not None and cid not in ok:
+            continue
+        cfg = c.cfg
+        cams.append({"id": cid, "name": cfg.name, "group": cfg.group,
+                     "rtsp": g.shared_rtsp(cid, host) if g and g.available else None,
+                     "rtsp_sub": g.shared_rtsp(f"{cid}_sub", host) if g and g.available else None,
+                     "ptz": (cfg.ptz or {}).get("type", "none") != "none", "talk": cfg.talk != "off",
+                     "reolink": _is_reolink(cfg), "labels": list(cfg.objects or []),
+                     "zones": list((cfg.zones or {}).keys())})
+    from . import hass
+    return {"version": sentinel_version(), "cameras": cams, "rtsp_shared": bool(g and g.shared),
+            "reolink_backend": hass.settings(a).get("backend", "direct") if hass.settings(a).get("enabled", True) else "off",
+            "faces": a.faces is not None, "plates": a.plates is not None, "ai": bool(a.cfg.ai.get("enabled"))}
+
+
+@api.post("/api/integration/sign")
+async def integration_sign(request: Request):
+    """Short-lived links for media Home Assistant plays in the browser (clips, exports, snapshots)."""
+    b = await request.json()
+    out = []
+    for path in (b.get("paths") or [])[:200]:
+        path = str(path)
+        if not (path.startswith("/api/events/") or (path.startswith("/api/cameras/") and "/export.mp4" in path)):
+            raise HTTPException(400, "can't sign that")
+        base, _, q = path.partition("?")
+        signed = A().auth.sign(base, int(b.get("ttl") or 3600))
+        out.append(signed + (f"&{q}" if q else ""))
+    return {"urls": out}
+
+
 @api.get("/api/recordings/summary")
 def recordings_summary(request: Request, tz: float = 0, camera: str | None = None):
     """Every recorded day per camera: seconds, bytes, segments, detections. tz = JS getTimezoneOffset (minutes)."""
@@ -1185,10 +1227,12 @@ def event_stats(request: Request, after: float, before: float | None = None):
     if before is not None:
         sql += " AND start<?"; args.append(before)
     by: dict[str, int] = {}
+    cams: dict[str, dict[str, int]] = {}
     for r in A().db.query(sql + " GROUP BY camera, label", tuple(args)):
         if ok is None or r["camera"] in ok:
             by[r["label"]] = by.get(r["label"], 0) + r["n"]
-    return {"total": sum(by.values()), "by_label": by}
+            cams.setdefault(r["camera"], {})[r["label"]] = r["n"]
+    return {"total": sum(by.values()), "by_label": by, "by_camera": cams}
 
 
 @api.get("/api/events/{event_id}")

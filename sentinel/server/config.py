@@ -75,7 +75,7 @@ DEFAULTS = {
     "plates": {"enabled": False, "detector_model": "/opt/sentinel/models/plate_detector.onnx",
                "ocr_model": "cct-xs-v1-global-model", "min_score": 0.5, "known": {}},
     "go2rtc": {"enabled": True, "path": None, "api_port": 1984, "rtsp_port": 8554, "webrtc_port": 8555,
-               "restream": True, "candidates": []},
+               "restream": True, "candidates": [], "share_rtsp": False},
     "ai": {"enabled": False,
            "describe": {"provider": "none", "model": "", "labels": ["person", "car", "truck", "package", "dog", "cat"],
                         "prompt": ""},

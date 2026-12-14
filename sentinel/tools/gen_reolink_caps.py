@@ -58,7 +58,19 @@ def ha_value(src: str):
 
 def main(comp: Path):
     strings = json.loads((comp / "strings.json").read_text())["entity"]
-    common = {"[%key:common::state::auto%]": "Auto", "[%key:common::state::off%]": "Off", "[%key:common::state::on%]": "On"}
+    common = {"[%key:common::state::auto%]": "Auto", "[%key:common::state::off%]": "Off", "[%key:common::state::on%]": "On",
+              "[%key:common::state::home%]": "Home", "[%key:common::state::not_home%]": "Away"}
+
+    def resolve(v, depth=0):
+        """Follow "[%key:component::reolink::entity::select::X::state::Y%]" references to the real text."""
+        if not isinstance(v, str) or not v.startswith("[%key:") or depth > 5:
+            return v
+        if v in common:
+            return common[v]
+        m = re.match(r"\[%key:component::reolink::entity::(\w+)::(\w+)::state::(\w+)%\]", v)
+        if m:
+            return resolve(((strings.get(m.group(1)) or {}).get(m.group(2)) or {}).get("state", {}).get(m.group(3)), depth + 1) or m.group(3).capitalize()
+        return v.rsplit("::", 1)[-1].rstrip("%]").replace("_", " ").capitalize()
     imports: dict[str, set] = {}
     helpers: list[str] = []
     rows: list[str] = []
@@ -94,7 +106,12 @@ def main(comp: Path):
             tk = ast.literal_eval(fields.get("translation_key", "None") or "None") or key
             tr = (strings.get(plat) or {}).get(tk) or {}
             name = tr.get("name") or tk.replace("_", " ").capitalize()
-            states = {k: common.get(v, v) for k, v in (tr.get("state") or {}).items()}
+            m = re.match(r"\[%key:component::(\w+)::title%\]", name)
+            if m:  # "[%key:component::siren::title%]" -> "Siren"
+                name = m.group(1).replace("_", " ").capitalize()
+            elif name.startswith("[%key:"):
+                name = tk.replace("_", " ").capitalize()
+            states = {k: resolve(v) for k, v in (tr.get("state") or {}).items()}
             body = [f"'platform': {plat!r}", f"'kind': {kind!r}", f"'label': {name!r}"]
             if states:
                 body.append(f"'states': {states!r}")

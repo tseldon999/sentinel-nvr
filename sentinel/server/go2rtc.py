@@ -40,8 +40,32 @@ class Go2RTC:
     def api(self) -> str:
         return f"http://127.0.0.1:{self.g['api_port']}"
 
+    @property
+    def shared(self) -> bool:
+        """Restreams offered on the network (password protected), e.g. for Home Assistant's camera entities."""
+        return bool(self.g.get("share_rtsp"))
+
+    def rtsp_password(self) -> str:
+        p = os.path.join(self.storage, ".rtsp_password")
+        try:
+            return open(p).read().strip()
+        except OSError:
+            import secrets
+            pw = secrets.token_urlsafe(18)
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(pw)
+            return pw
+
+    def _auth(self) -> str:
+        return f"sentinel:{self.rtsp_password()}@" if self.shared else ""
+
     def rtsp(self, stream: str) -> str:
-        return f"rtsp://127.0.0.1:{self.g['rtsp_port']}/{stream}"
+        return f"rtsp://{self._auth()}127.0.0.1:{self.g['rtsp_port']}/{stream}"
+
+    def shared_rtsp(self, stream: str, host: str) -> str | None:
+        """The restream address another machine on the LAN can open, or None when sharing is off."""
+        return f"rtsp://{self._auth()}{host}:{self.g['rtsp_port']}/{stream}" if self.shared else None
 
     # ------------------------------------------------------------------ config
     def build_config(self) -> dict:
@@ -68,7 +92,8 @@ class Go2RTC:
             streams[f"{cid}_sub"] = sub
         conf = {
             "api": {"listen": f"127.0.0.1:{self.g['api_port']}", "origin": "*"},
-            "rtsp": {"listen": f"127.0.0.1:{self.g['rtsp_port']}"},
+            "rtsp": ({"listen": f":{self.g['rtsp_port']}", "username": "sentinel", "password": self.rtsp_password()}
+                     if self.shared else {"listen": f"127.0.0.1:{self.g['rtsp_port']}"}),
             "webrtc": {"listen": f":{self.g['webrtc_port']}"},
             "log": {"level": "warn"},
             "streams": streams,

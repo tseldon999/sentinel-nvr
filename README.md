@@ -31,6 +31,26 @@ From 2.15.0 on you can also update from the web UI: **Settings → Updates**, or
 
 For a **private repo**, run it as `GITHUB_TOKEN=ghp_… bash -c "…"`. The raw URL for the script itself needs the token too, or copy `ct/sentinel.sh` to the host and run it with `--repo`.
 
+## Home Assistant integration
+
+`custom_components/sentinel` is a Home Assistant integration for Sentinel (installable with HACS as a custom
+repository, or by copying the folder into Home Assistant's `custom_components`). It runs alongside Sentinel's MQTT
+entities.
+
+1. HACS → ⋮ → Custom repositories → `https://github.com/tseldon999/sentinel-nvr`, type *Integration* → install
+   *Sentinel NVR*, then restart Home Assistant.
+2. Settings → Devices & services → Add integration → *Sentinel NVR*. Enter Sentinel's address (e.g.
+   `https://192.168.201.203:5443`) and a Sentinel username and password. Home Assistant creates its own API token.
+3. For live video in Home Assistant, turn on Sentinel → Settings → Live view & talk → *Share streams on the network*.
+
+What you get, per camera: a camera entity (snapshots; live video when streams are shared), online, motion and one
+*detected* sensor per object (person, car, package, …), a *Detection* event entity and a `sentinel_event` bus event for
+every detection, detections today and the last detection, detection and recording switches, a doorbell event and
+sensor for doorbells, and — when the Reolink plugin talks to the cameras directly — every control the camera reports
+(lights, siren, volumes, day/night, PTZ presets and buttons, chime, quick replies, …). For the server: storage, CPU,
+memory, detector time, active detections, version, and a *Phone alerts* switch. Recordings and detection clips are in
+Home Assistant's Media panel, served through Home Assistant.
+
 ## Layout
 
 | Path | What |

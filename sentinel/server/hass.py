@@ -317,6 +317,8 @@ def control(app, cam, entity_id: str, value=None) -> None:
     elif dom == "number":
         v = max(float(c["min"]), min(float(c["max"]), float(value)))
         ha.call("number", "set_value", {**data, "value": v})
+    elif dom == "siren" and isinstance(value, dict):
+        ha.call("siren", "turn_on", {**data, **({"duration": int(value["duration"])} if value.get("duration") else {})})
     elif dom in ("switch", "siren"):
         ha.call(dom, "turn_on" if value in (True, "on", 1, "1", "true") else "turn_off", data)
     elif dom == "light":
