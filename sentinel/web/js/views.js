@@ -931,7 +931,7 @@ function CameraView(root, parts, q) {
   const scrubImg = h("img", { class: "scrub", hidden: true, alt: "" });
   const msg = h("div", { class: "msg", hidden: true }, iconEl("noVideo"), h("b", {}, "No recording"), h("span", {}, "Nothing was recorded at this time"));
   const statusDot = h("span", { class: "dot live" });
-  const nameChip = h("span", { class: "nm-chip" }, statusDot, C.name);
+  const nameChip = h("span", { class: "nm-chip" }, C.name);
   const badgeLive = h("div", { class: "badge-row" });
   const badge = h("div", { class: "badge" }, nameChip, badgeLive);
   stage.append(blurBg, scrubImg, msg, badge);
