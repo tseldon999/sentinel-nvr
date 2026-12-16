@@ -950,12 +950,18 @@ function CameraView(root, parts, q) {
 
   // ---- bar
   const playBtn = h("button", { class: "icon-btn", hidden: true, title: "Play / pause (space)", onclick: () => togglePlay() });
+  const skip = (d) => enterPlayback((mode === "live" ? now() : player.time() || vt.t) + d).catch(errToast);
+  const backBtn = h("button", { class: "icon-btn", hidden: true, title: "Back 10 seconds (←)", html: icon("back10"), onclick: () => skip(-10) });
+  const fwdBtn = h("button", { class: "icon-btn", hidden: true, title: "Forward 10 seconds (→)", html: icon("fwd10"), onclick: () => skip(10) });
   const rateBtn = h("button", { class: "icon-btn mono", hidden: true, style: { fontWeight: 700, fontSize: "14px" }, onclick: () => {
     rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
   const muteBtn = h("button", { class: "icon-btn", title: "Sound", html: icon("mute"), onclick: () => { muted = !muted; live?.setMuted(muted); player.setMuted(muted); muteBtn.innerHTML = icon(muted ? "mute" : "speaker"); } });
   // Inside the phone app over plain HTTP the app shows its own hold-to-talk button instead.
-  const talkBtn = C.talk && can("talk", camId) && !(EMBED && !window.isSecureContext) ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
-  const ptzBtn = C.ptz && can("ptz", camId) ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
+  // Inside the phone app, talk and PTZ move into the Controls tab (the app records the voice natively).
+  const appTalk = EMBED && !!window.SENTINEL_APP?.talk && C.talk && can("talk", camId);
+  const appPtz = EMBED && C.ptz && can("ptz", camId);
+  const talkBtn = C.talk && can("talk", camId) && !EMBED ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
+  const ptzBtn = C.ptz && can("ptz", camId) && !EMBED ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
   const ctlBtn = C.reolink && can("controls", camId) ? h("button", { class: "icon-btn", title: "Camera controls", html: icon("toggles"), onclick: () => toggleControls() }) : null;
   const fsBtn = h("button", { class: "icon-btn", title: "Fullscreen", html: icon("aspect"), onclick: () => document.fullscreenElement ? document.exitFullscreen?.() : stage.requestFullscreen?.() });
   function openViewSettings() {
@@ -987,52 +993,64 @@ function CameraView(root, parts, q) {
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
     can("export", camId) && ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
     ["sliders", "View settings…", openViewSettings], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
-  const bar = h("div", { class: "cv-bar" }, playBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn,
+  const bar = h("div", { class: "cv-bar" }, backBtn, playBtn, fwdBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn,
     can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
 
   // ---- PTZ overlay
   let ptzEl = null;
+  // PTZ moves, shared by the overlay (browser) and the Controls tab (app).
+  const ptzSend = (body) => api(`api/cameras/${camId}/ptz`, { json: body }).catch(errToast);
+  // Speed levels: a tap is a short nudge timed on the server; holding moves continuously until release.
+  const SPEEDS = [["Fine", 0.016, 60], ["Slow", 0.08, 90], ["Normal", 0.25, 130], ["Fast", 0.6, 220]];
+  let ptzLvl = +(localStorage.getItem(`ptzLevel:${camId}`) ?? 0); if (!(ptzLvl in SPEEDS)) ptzLvl = 0;
+  const speedButton = (cls, label = (n) => n) => {
+    const b = h("button", { class: cls, title: "Movement speed (tap to change)" }, label(SPEEDS[ptzLvl][0]));
+    b.onclick = () => { ptzLvl = (ptzLvl + 1) % SPEEDS.length; localStorage.setItem(`ptzLevel:${camId}`, ptzLvl); fill(b, label(SPEEDS[ptzLvl][0])); };
+    return b;
+  };
+  const ptzControl = (b, pan, tilt, zoom) => {
+    const send = ptzSend, lvl = () => ptzLvl;
+    let timer = null, moving = false;
+    const start = (e) => {
+      e.preventDefault(); b.setPointerCapture?.(e.pointerId); b.classList.add("on");
+      timer = setTimeout(() => { timer = null; moving = true; send({ action: "move", pan, tilt, zoom, speed: SPEEDS[lvl()][1] }); }, 230);
+    };
+    const end = () => {
+      if (!b.classList.contains("on")) return;
+      b.classList.remove("on");
+      if (timer) { clearTimeout(timer); timer = null; send({ action: "nudge", pan, tilt, zoom, speed: SPEEDS[lvl()][1], ms: SPEEDS[lvl()][2] }); }
+      else if (moving) { moving = false; send({ action: "stop" }); }
+    };
+    b.addEventListener("pointerdown", start); b.addEventListener("pointerup", end); b.addEventListener("pointercancel", end);
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+    return b;
+  };
+  const ptzHold = (dir) => ptzControl(h("button", { class: dir[0], "aria-label": { u: "Up", d: "Down", l: "Left", r: "Right" }[dir[0]], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") }), dir[1], dir[2], 0);
+  const ptzPresets = async () => {
+    try {
+      if (C.reolink) return ((await api(`api/cameras/${camId}/reolink`)).features.ptz?.presets || []).map((p) => ({ id: p.id, name: p.name }));
+      return await api(`api/cameras/${camId}/ptz/presets`);
+    } catch { return []; }
+  };
+  const ptzGoTo = (p) => C.reolink ? api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_goto", id: p.id } }).catch(errToast)
+    : ptzSend({ action: "preset", preset: p.id });
+  const ptzSave = async (n, after) => {
+    const name = await prompt2("Save this position", `Preset ${n + 1}`); if (!name) return;
+    try { await api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_save", name } }); note(`Saved "${name}"`); after?.(); } catch (e) { errToast(e); }
+  };
   async function togglePtz() {
     if (ptzEl) { ptzEl.remove(); ptzEl = null; ptzBtn.classList.remove("on"); return; }
     ptzBtn.classList.add("on");
-    const send = (body) => api(`api/cameras/${camId}/ptz`, { json: body }).catch(errToast);
-    // Speed levels: a tap is a short nudge timed on the server; holding moves continuously until release.
-    const SPEEDS = [["Fine", 0.016, 60], ["Slow", 0.08, 90], ["Normal", 0.25, 130], ["Fast", 0.6, 220]];
-    let lvl = +(localStorage.getItem(`ptzLevel:${camId}`) ?? 0); if (!(lvl in SPEEDS)) lvl = 0;
-    const speedBtn = h("button", { class: "ptz-speed", title: "Movement speed (tap to change)" }, SPEEDS[lvl][0]);
-    speedBtn.onclick = () => { lvl = (lvl + 1) % SPEEDS.length; localStorage.setItem(`ptzLevel:${camId}`, lvl); speedBtn.textContent = SPEEDS[lvl][0]; };
-    const control = (b, pan, tilt, zoom) => {
-      let timer = null, moving = false;
-      const start = (e) => {
-        e.preventDefault(); b.setPointerCapture?.(e.pointerId); b.classList.add("on");
-        timer = setTimeout(() => { timer = null; moving = true; send({ action: "move", pan, tilt, zoom, speed: SPEEDS[lvl][1] }); }, 230);
-      };
-      const end = () => {
-        if (!b.classList.contains("on")) return;
-        b.classList.remove("on");
-        if (timer) { clearTimeout(timer); timer = null; send({ action: "nudge", pan, tilt, zoom, speed: SPEEDS[lvl][1], ms: SPEEDS[lvl][2] }); }
-        else if (moving) { moving = false; send({ action: "stop" }); }
-      };
-      b.addEventListener("pointerdown", start); b.addEventListener("pointerup", end); b.addEventListener("pointercancel", end);
-      b.addEventListener("contextmenu", (e) => e.preventDefault());
-      return b;
-    };
-    const hold = (dir) => control(h("button", { class: dir[0], html: icon({ u: "up", d: "down", l: "left", r: "right" }[dir[0]], "ic") }), dir[1], dir[2], 0);
+    const speedBtn = speedButton("ptz-speed");
+    const control = ptzControl;
+    const hold = ptzHold;
     const zoom = (dir) => control(h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") }), 0, 0, dir);
     // Saved positions as one-tap buttons, plus "Save position" and "Manage" (Reolink).
     const strip = h("div", { class: "ptz-presets" });
     const drawStrip = async () => {
-      let list = [];
-      try {
-        if (C.reolink) list = ((await api(`api/cameras/${camId}/reolink`)).features.ptz?.presets || []).map((p) => ({ id: p.id, name: p.name }));
-        else list = await api(`api/cameras/${camId}/ptz/presets`);
-      } catch {}
-      const goTo = (p) => C.reolink ? api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_goto", id: p.id } }).catch(errToast)
-        : send({ action: "preset", preset: p.id });
-      fill(strip, list.map((p) => h("button", { class: "pp-chip", title: `Go to ${p.name}`, onclick: () => goTo(p) }, iconEl("pin", "ic sm"), h("span", {}, p.name))),
-        C.reolink && h("button", { class: "pp-chip add", title: "Save where the camera is pointing now", onclick: async () => {
-          const name = await prompt2("Save this position", `Preset ${list.length + 1}`); if (!name) return;
-          try { await api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_save", name } }); note(`Saved "${name}"`); drawStrip(); } catch (e) { errToast(e); } } },
+      const list = await ptzPresets();
+      fill(strip, list.map((p) => h("button", { class: "pp-chip", title: `Go to ${p.name}`, onclick: () => ptzGoTo(p) }, iconEl("pin", "ic sm"), h("span", {}, p.name))),
+        C.reolink && h("button", { class: "pp-chip add", title: "Save where the camera is pointing now", onclick: () => ptzSave(list.length, drawStrip) },
           iconEl("plus", "ic sm"), h("span", {}, "Save position")),
         C.reolink && h("button", { class: "pp-chip", title: "Rename, delete, patrols, guard position", onclick: () => openPresets(camId, strip, drawStrip) }, h("span", {}, "Manage")));
     };
@@ -1079,13 +1097,13 @@ function CameraView(root, parts, q) {
     stage.prepend(blurBg); }
   function enterLive() {
     mode = "live"; follow = true; player.hide(); scrubImg.hidden = blurBg.hidden = msg.hidden = true;
-    startLive(); boxes.set(overlays); playBtn.hidden = rateBtn.hidden = true; setBadge();
+    startLive(); boxes.set(overlays); playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = true; setBadge();
     vt.setTime(now(), true); history.replaceState(null, "", `#/camera/${camId}`);
   }
   async function enterPlayback(t) {
     t = Math.min(t, now() - 3);
     if (mode === "live") { live?.destroy(); live = null; boxes.set(false); if (talkBtn) talkBtn.classList.remove("on"); }
-    mode = "playback"; playBtn.hidden = rateBtn.hidden = false; setBadge();
+    mode = "playback"; playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = false; setBadge();
     vt.setTime(t);
     await player.seek(t, true);
     scrubImg.hidden = true; playBtn.innerHTML = icon("pause");
@@ -1148,14 +1166,116 @@ function CameraView(root, parts, q) {
   const dateBtn = h("button", { class: "date", title: "Pick a day", onclick: (e) => openCalendar(e.currentTarget) }, iconEl("calendar", "ic sm"), dateLbl, iconEl("chev-down", "ic sm"));
   const detList = h("div", { class: "det-list", hidden: true });
   const findBox = h("div", { class: "det-list", hidden: true });
+  // In the app the third tab is Controls (talk, PTZ, quick replies) instead of Find.
+  const ctlBox = EMBED && (appTalk || appPtz) ? buildControlsTab() : null;
+  const thirdBox = EMBED ? ctlBox : findBox;
   const showRTab = (i, user) => {
+    if (i === 2 && !thirdBox) i = 0;
     tabs.forEach((b, j) => b.classList.toggle("on", j === i));
-    vtHost.hidden = i !== 0; detList.hidden = i !== 1; findBox.hidden = i !== 2;
-    if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2 && user) $("input", findBox)?.focus();
-    if (user) setLayout("cvTab", i);
+    vtHost.hidden = i !== 0; detList.hidden = i !== 1; findBox.hidden = EMBED || i !== 2; if (ctlBox) ctlBox.hidden = i !== 2;
+    cvEl.classList.toggle("ctl-tab", !!ctlBox && i === 2);
+    if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2 && user && !EMBED) $("input", findBox)?.focus();
+    if (i === 2 && ctlBox) ctlBox.onShow?.();
+    if (user) setLayout(EMBED ? "cvTabApp" : "cvTab", i);
   };
-  const tabs = ["Timeline", "Detections", "Find"].map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: () => showRTab(i, true) }, n));
-  rbody.append(vtHost, detList, findBox);
+  const tabs = ["Timeline", "Detections", EMBED ? (ctlBox && "Controls") : "Find"].filter(Boolean)
+    .map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: () => showRTab(i, true) }, n));
+  rbody.append(vtHost, detList, findBox, ...(ctlBox ? [ctlBox] : []));
+
+  function buildControlsTab() {
+    const box = h("div", { class: "cc", hidden: true });
+    const parts = [];
+    // hold to talk: the app records natively, so the page just tells it when the button goes down and up
+    if (appTalk) {
+      const lbl = h("div", { class: "cc-mic-l" }, "Hold to talk");
+      const mic = h("button", { class: "cc-mic" + (appPtz ? "" : " xl"), "aria-label": "Hold to talk", html: icon("mic") });
+      const post = (on) => { try { window.ReactNativeWebView?.postMessage(JSON.stringify(on === null ? { type: "hello", camera: camId, talk: true } : { type: "talk", camera: camId, on })); } catch {} };
+      let down = false;
+      mic.addEventListener("pointerdown", (e) => { e.preventDefault(); down = true; mic.setPointerCapture?.(e.pointerId); mic.classList.add("on"); post(true); });
+      const up = () => { if (!down) return; down = false; mic.classList.remove("on"); post(false); };
+      mic.addEventListener("pointerup", up); mic.addEventListener("pointercancel", up);
+      mic.addEventListener("contextmenu", (e) => e.preventDefault());
+      window.sentinelTalkState = (st) => {
+        mic.dataset.state = st;
+        lbl.textContent = { idle: "Hold to talk", rec: "Talking… let go to send", send: "Sending…", sent: "Played on the camera" }[st] || "Hold to talk";
+      };
+      onCleanup(() => { if (window.sentinelTalkState) delete window.sentinelTalkState; });
+      post(null);  // tells the app this page has its own mic, so it hides its floating one
+      parts.push(h("div", { class: "cc-talk" }, mic, lbl));
+    }
+    // PTZ: pad, zoom slider that springs back, presets dropdown, speed
+    if (appPtz) {
+      const pad = h("div", { class: "cc-pad" }, ptzHold(["u", 0, 1]), ptzHold(["d", 0, -1]), ptzHold(["l", -1, 0]), ptzHold(["r", 1, 0]), h("i"));
+      // How far you drag sets how fast it zooms; letting go stops and the slider returns to the middle.
+      const zs = h("input", { type: "range", min: -100, max: 100, step: 1, value: 0, "aria-label": "Zoom" });
+      let zKey = 0;
+      const zSet = () => {
+        const v = +zs.value, mag = Math.abs(v);
+        const key = mag < 12 ? 0 : Math.sign(v) * Math.min(4, Math.ceil((mag - 12) / 22));
+        if (key === zKey) return; zKey = key;
+        if (!key) ptzSend({ action: "stop" });
+        else ptzSend({ action: "move", pan: 0, tilt: 0, zoom: Math.sign(key), speed: [0, 0.08, 0.2, 0.4, 0.7][Math.abs(key)] });
+      };
+      const zEnd = () => { zs.value = 0; if (zKey) { zKey = 0; ptzSend({ action: "stop" }); } };
+      zs.addEventListener("input", zSet); zs.addEventListener("change", zEnd);
+      zs.addEventListener("pointerup", zEnd); zs.addEventListener("pointercancel", zEnd); zs.addEventListener("touchend", zEnd);
+      const zrow = h("div", { class: "cc-zoom" }, h("span", { html: icon("zout", "ic sm") }), zs, h("span", { html: icon("zin", "ic sm") }));
+      let list = [], last = localStorage.getItem(`ptzPreset:${camId}`) || "";
+      const ddLabel = h("span", { class: "cc-dd-v" });
+      const setLast = (name) => { last = name; localStorage.setItem(`ptzPreset:${camId}`, name); ddLabel.textContent = name || "Choose…"; };
+      setLast(last);
+      const dd = h("button", { class: "cc-dd" }, iconEl("pin", "ic sm"), h("small", {}, "Preset"), ddLabel, h("span", { class: "spacer" }), iconEl("chev-down", "ic sm"));
+      const load = async () => { list = await ptzPresets(); if (last && !list.some((p) => p.name === last)) setLast(""); };
+      dd.onclick = async () => {
+        if (!list.length) await load();
+        menu(dd, [...list.map((p) => ["pin", p.name, () => { setLast(p.name); ptzGoTo(p); }]),
+          C.reolink && ["plus", "Save current position", () => ptzSave(list.length, load)],
+          C.reolink && ["sliders", "Manage presets & patrols", () => openPresets(camId, dd, load)],
+          !list.length && !C.reolink && ["pin", "No presets on this camera", () => {}]]);
+      };
+      const spd = speedButton("cc-spd", (n) => [h("small", {}, "Speed"), n]);
+      parts.push(h("div", { class: "cc-ptz" }, pad, zrow, h("div", { class: "cc-row" }, dd, spd)));
+      box.onShow = () => load();
+    }
+    // Doorbell quick replies (the messages saved on the doorbell), and the automatic reply
+    const qr = h("div", { class: "cc-qr" });
+    parts.push(qr);
+    if (C.reolink) loadQuick();
+    async function loadQuick() {
+      let st;
+      try { st = await api(`api/cameras/${camId}/reolink/capabilities`); } catch { return; }
+      const caps = st.capabilities || [];
+      const play = caps.find((c) => c.domain === "select" && /quick_reply/.test(c.id) && /play/.test(c.id) && c.available);
+      const auto = caps.find((c) => c.domain === "select" && /auto_quick_reply/.test(c.id) && c.available);
+      const time = caps.find((c) => c.domain === "number" && /auto_quick_reply_time/.test(c.id) && c.available);
+      if (!play && !auto) { fill(qr); return; }
+      const set = (id, value, label) => api(`api/cameras/${camId}/reolink/capabilities`, { json: { id, value } }).then(() => label && note(label)).catch((e) => note("The camera said no", String(e.message || e)));
+      const out = [];
+      if (play) {
+        const opts = play.options || [];
+        let pick = localStorage.getItem(`quickReply:${camId}`);
+        if (!opts.includes(pick)) pick = opts[0] || "";
+        const v = h("span", { class: "cc-dd-v" }, pick || "No messages");
+        const dd = h("button", { class: "cc-dd" }, iconEl("msg", "ic sm"), v, h("span", { class: "spacer" }), iconEl("chev-down", "ic sm"));
+        dd.onclick = () => opts.length && menu(dd, opts.map((o) => ["msg", o, () => { pick = o; v.textContent = o; localStorage.setItem(`quickReply:${camId}`, o); }]));
+        const go = h("button", { class: "cc-play", "aria-label": "Play this message on the doorbell", html: icon("play"), onclick: () => pick && set(play.id, pick, `Playing "${pick}"`) });
+        out.push(h("div", { class: "cc-h" }, "Quick reply"), h("div", { class: "cc-row" }, dd, go));
+      }
+      if (auto) {
+        const off = (o) => /^off$/i.test(o);
+        const sel = h("select", { class: "in cc-sel", onchange: (e) => set(auto.id, e.target.value, off(e.target.value) ? "Auto-reply off" : "Auto-reply set") },
+          ...(auto.options || []).map((o) => h("option", { value: o, selected: o === String(auto.state) }, off(o) ? "Off" : o)));
+        const tv = parseInt(time?.state) || 10;
+        const steps = [...new Set([5, 10, 15, 20, 30, 45, 60, tv])].sort((a, b) => a - b);
+        const tsel = time && h("select", { class: "in cc-sel cc-t", onchange: (e) => set(time.id, +e.target.value, `Auto-reply after ${e.target.value} s`) },
+          ...steps.map((n) => h("option", { value: n, selected: n === tv }, `${n} s`)));
+        out.push(h("div", { class: "cc-h" }, "Auto-reply when nobody answers"), h("div", { class: "cc-row" }, sel, tsel && h("span", { class: "muted" }, "after"), tsel));
+      }
+      fill(qr, ...out);
+    }
+    fill(box, ...parts);
+    return box;
+  }
   const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
   const right = h("div", { class: "cv-right" },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
@@ -1305,7 +1425,7 @@ function CameraView(root, parts, q) {
   if (!canRec) { showCams(); cvEl.classList.add("tl-hidden", "no-rec"); }
   else if (layout("cvDrawer", "") === "Cameras" && dtabs[1]) dtabs[1].click();  // reopen the drawer tab you left on
   else showRecs();
-  const rt = +layout("cvTab", 0) || 0;
+  const rt = +layout(EMBED ? "cvTabApp" : "cvTab", 0) || 0;
   if (canRec && rt) showRTab(rt, false);
   if (q.t) enterPlayback(Number(q.t)); else enterLive();
   loadTimeline(true);

@@ -8,9 +8,14 @@ import { C } from "./theme";
 
 /** Hold to talk: records while held, then Sentinel plays the clip through the camera's speaker (via go2rtc).
  *  Works over plain HTTP because the app records natively; browsers would need HTTPS for the microphone. */
-export function TalkButton({ camId }: { camId: string }) {
+export type TalkState = "idle" | "rec" | "send" | "sent";
+export const TALK_LABEL: Record<TalkState, string> = { idle: "Hold to talk", rec: "Talking… let go to send", send: "Sending…", sent: "Played on the camera" };
+
+/** The recorder behind hold-to-talk: start() when pressed, finish() when let go. Used by the floating button and by
+ *  the big mic in Sentinel's Controls tab (the web page tells the app when its button goes down and up). */
+export function useTalk(camId: string) {
   const rec = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const [state, setState] = useState<"idle" | "rec" | "send" | "sent">("idle");
+  const [state, setState] = useState<TalkState>("idle");
   const started = useRef(0);
   const pulse = useRef(new Animated.Value(1)).current;
   const pressed = useRef(false);
@@ -65,7 +70,12 @@ export function TalkButton({ camId }: { camId: string }) {
     }
   };
 
-  const label = { idle: "Hold to talk", rec: "Talking… let go to send", send: "Sending…", sent: "Played on the camera" }[state];
+  return { state, start, finish, pulse };
+}
+
+export function TalkButton({ camId }: { camId: string }) {
+  const { state, start, finish, pulse } = useTalk(camId);
+  const label = TALK_LABEL[state];
   return (
     <View style={s.wrap} pointerEvents="box-none">
       {state !== "idle" && <Text style={s.pill}>{label}</Text>}
