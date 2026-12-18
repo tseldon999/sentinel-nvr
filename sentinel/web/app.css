@@ -3,16 +3,23 @@
   --accent: #e8264a;
   --accent-ink: #fff;
   --live: #1aa3ff;
+  /* Android (Material 3) look: warm tonal surfaces, no outlines or glows */
   --bg: #0e0e0f;
-  --bg-2: #151516;
-  --panel: #1b1b1d;
-  --panel-2: #232326;
-  --panel-3: #2c2c30;
-  --line: #2a2a2d;
+  --bg-2: #141213;
+  --panel: #1e1b1c;
+  --panel-2: #2a2526;
+  --panel-3: #3b3335;
+  --line: #2f2a2b;
+  --outline: #4a4346;
   --text: #f2f2f3;
-  --text-2: #b4b4ba;
-  --muted: #7c7c84;
-  --input: #121213;
+  --text-2: #cbc2c4;
+  --muted: #a9a0a2;
+  --input: #141213;
+  /* tonal accent roles, derived from the accent so a custom accent still works */
+  --tonal: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  --on-tonal: color-mix(in srgb, var(--accent) 16%, #fff);
+  --fab: color-mix(in srgb, var(--accent) 58%, #000);
+  --link: color-mix(in srgb, var(--accent) 35%, #fff);
   --good: #34d399;
   --warn: #f5b13d;
   --bad: #ff4d5e;
@@ -20,31 +27,29 @@
   --vehicle: #f5b13d;
   --animal: #e47be0;
   --package: #34d399;
-  --shadow: 0 18px 50px rgb(0 0 0 / .55);
-  --radius: 18px;
-  --radius-sm: 12px;
+  --shadow: 0 8px 24px rgb(0 0 0 / .5);
+  --radius: 24px;
+  --radius-sm: 16px;
   --pad: 1;
-  /* dark: a faint light rim and glow so panels lift off the background */
-  --card-glow: 0 0 30px rgb(255 255 255 / .07), 0 24px 50px rgb(0 0 0 / .8), 0 6px 12px rgb(0 0 0 / .5),
-    inset 0 1.5px 0 rgb(255 255 255 / .18), inset 0 -2px 0 rgb(0 0 0 / .5);
-  --dock-glow: 0 0 36px rgb(255 255 255 / .09), 0 24px 50px rgb(0 0 0 / .8),
-    inset 0 1.5px 0 rgb(255 255 255 / .2), inset 0 -2px 0 rgb(0 0 0 / .5);
-  --card-sheen: linear-gradient(180deg, rgb(255 255 255 / .045), transparent 45%);
-  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --rail: 92px;
+  --card-glow: none;
+  --dock-glow: 0 8px 24px rgb(0 0 0 / .5);
+  --card-sheen: none;
+  --font: Roboto, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --rail: 112px;
   --top: 64px;
   color-scheme: dark;
 }
 [data-theme="light"] {
-  --bg: #f3f3f5; --bg-2: #ffffff; --panel: #ffffff; --panel-2: #f0f0f3; --panel-3: #e6e6ea; --line: #e2e2e7;
-  --text: #17171a; --text-2: #4a4a52; --muted: #8a8a93; --input: #f6f6f8;
-  --shadow: 0 18px 50px rgb(0 0 0 / .15);
-  /* light: a soft shadow instead */
-  --card-glow: 0 0 0 1px rgb(16 16 24 / .04), 0 2px 4px rgb(16 16 24 / .06), 0 12px 30px rgb(16 16 24 / .12),
-    0 28px 60px rgb(16 16 24 / .08), inset 0 1px 0 rgb(255 255 255 / .9);
-  --dock-glow: 0 0 0 1px rgb(16 16 24 / .05), 0 3px 6px rgb(16 16 24 / .08), 0 16px 40px rgb(16 16 24 / .16),
-    0 32px 70px rgb(16 16 24 / .10), inset 0 1px 0 rgb(255 255 255 / .9);
+  --bg: #f7f2f3; --bg-2: #fdf8f8; --panel: #ffffff; --panel-2: #f3eaeb; --panel-3: #e7dbdd; --line: #eadfe1; --outline: #d4c4c7;
+  --text: #1f1a1b; --text-2: #524346; --muted: #857375; --input: #fdf8f8;
+  --tonal: color-mix(in srgb, var(--accent) 16%, #fff);
+  --on-tonal: color-mix(in srgb, var(--accent) 70%, #000);
+  --fab: color-mix(in srgb, var(--accent) 22%, #fff);
+  --link: color-mix(in srgb, var(--accent) 80%, #000);
+  --shadow: 0 6px 20px rgb(40 20 24 / .14);
+  --card-glow: none;
+  --dock-glow: 0 6px 20px rgb(40 20 24 / .14);
   --card-sheen: none;
   color-scheme: light;
 }
@@ -1220,3 +1225,194 @@ a.sys-issue:hover { background: var(--panel-2); }
 .cc-zoom input { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px; background: var(--panel-3, var(--line)); outline: none; }
 .cc-zoom input::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); border: 0; box-shadow: 0 2px 8px rgb(0 0 0 / .35); }
 .cc-zoom input::-moz-range-thumb { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); border: 0; }
+
+/* ================================================================== Android look (2.21)
+   Material 3 style: Roboto, warm tonal surfaces, a labelled navigation rail with a pill on the
+   active destination, filled search bar, tonal chips and buttons, Settings as two cards in the page.
+   Kept as one block at the end so it reads as a layer over the base styles above. */
+a.link, .s-body a:not(.pill):not(.chip):not(.s-item), .modal-body a:not(.pill):not(.chip) { color: var(--link); }
+
+/* ---- navigation rail */
+.rail { padding: 0 0 40px 16px; justify-content: flex-start; }
+.rail .dock { width: 80px; padding: 16px 0; gap: 4px; border: 0; border-radius: 28px; background: var(--panel); box-shadow: var(--dock-glow); }
+.rail .fab { width: 56px; height: 56px; border-radius: 16px; margin-bottom: 12px; background: var(--fab); color: var(--on-tonal); box-shadow: 0 3px 8px rgb(0 0 0 / .4); display: grid; place-items: center; flex: none; transition: filter .15s; }
+.rail .fab:hover { background: var(--fab); color: var(--on-tonal); filter: brightness(1.12); }
+.rail .fab.active { background: var(--fab); color: var(--on-tonal); box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--on-tonal); }
+.rail .fab .ic { width: 24px; height: 24px; }
+.rail a:not(.fab), .rail button { width: 80px; height: auto; padding: 0; border-radius: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; color: var(--text-2); }
+.rail a:not(.fab):hover, .rail button:hover { background: none; color: var(--text); }
+.rail .ind { width: 56px; height: 32px; border-radius: 16px; display: grid; place-items: center; position: relative; transition: background .15s, color .15s; }
+.rail .ind .ic { grid-area: 1 / 1; }
+.rail a:hover .ind { background: var(--panel-2); }
+.rail a.active { background: none; color: var(--text); --cut: var(--tonal); }
+.rail a.active .ind { background: var(--tonal); color: var(--on-tonal); }
+.rail .tip { position: static; opacity: 1; transform: none; background: none; box-shadow: none; padding: 0; border-radius: 0; pointer-events: none;
+  font-size: 12px; line-height: 16px; font-weight: 500; color: inherit; white-space: nowrap; }
+.rail a.active .tip { font-weight: 700; }
+.rail .sep { width: 40px; background: var(--panel-3); margin: 8px 0; }
+.rail .ha-dock { color: var(--text-2); }
+.rail .ha-dock .ind { color: #41bdf5; }
+.rail .ha-dock:hover { background: none; color: var(--text); }
+.rail .ha-dock:hover .ind { background: color-mix(in srgb, #41bdf5 14%, transparent); }
+.rail .ha-dock .ha-pip { right: 13px; bottom: 3px; }
+/* "Show menu labels" in the account menu: a wide rail with the labels beside the icons */
+.app.expanded { --rail: 264px; }
+.app.expanded .rail .dock { width: 232px; align-items: stretch; padding: 16px 12px; }
+.app.expanded .rail .fab { width: auto; height: 56px; justify-content: start; padding: 0 20px; grid-auto-flow: column; gap: 12px; }
+.app.expanded .rail .fab::after { content: "AI search"; font-weight: 600; font-size: 14px; }
+.app.expanded .rail a:not(.fab) { width: auto; flex-direction: row; gap: 4px; height: 48px; padding: 0 12px 0 0; border-radius: 24px; }
+.app.expanded .rail a.active { background: var(--tonal); color: var(--on-tonal); }
+.app.expanded .rail a .ind { width: 48px; background: none !important; }
+.app.expanded .rail a:not(.active):hover { background: var(--panel-2); }
+.app.expanded .rail .tip { font-size: 14px; font-weight: 500; }
+.app.expanded .rail .sep { width: auto; margin: 8px 12px; }
+
+/* ---- top bar */
+.topbar .acct { border: 0; background: var(--panel); font-weight: 500; }
+.topbar .acct:hover { background: var(--panel-2); }
+.topbar .acct .av { font-weight: 700; color: #fff; }
+.search-box input { height: 48px; border: 0; border-radius: 24px; background: var(--panel); padding: 0 56px 0 48px; font-size: 15px; transition: background .15s, box-shadow .15s; }
+.search-box input::placeholder { color: var(--muted); }
+.search-box input:hover { background: var(--panel-2); }
+.search-box input:focus { border: 0; background: var(--panel-2); box-shadow: 0 0 0 2px var(--accent); }
+.search-box .ic { left: 18px; top: 13px; }
+.search-box kbd { top: 14px; right: 16px; border-color: var(--outline); }
+.round { width: 48px; height: 48px; color: var(--text-2); }
+.round:hover { color: var(--text); }
+.round .pip { top: 12px; right: 13px; width: 8px; height: 8px; border: 0; }
+.det-chip, .upd-chip { height: 40px; border: 0 !important; border-radius: 20px; background: var(--panel); }
+.det-chip:hover { background: var(--panel-2); }
+.upd-chip { background: var(--tonal); color: var(--on-tonal); }
+
+/* ---- buttons, tabs, chips */
+.pill { height: 40px; padding: 0 20px; border-radius: 20px; background: var(--panel-2); color: var(--text); font-weight: 600; }
+.pill:hover { background: var(--panel-3); }
+.pill.primary { background: var(--fab); color: var(--on-tonal); }
+.pill.primary:hover { filter: brightness(1.12); }
+.pill.tonal { background: var(--tonal); color: var(--on-tonal); }
+.pill.sm { height: 36px; padding: 0 16px; }
+.icon-btn { border-radius: 50%; }
+.icon-btn.on { color: var(--on-tonal); background: var(--tonal); }
+.tabs { background: none; padding: 0; gap: 8px; }
+.tabs button { height: 36px; padding: 0 16px; border: 0; border-radius: 18px; color: var(--text-2); font-weight: 500; }
+.tabs button:hover { background: var(--panel-2); color: var(--text); }
+.tabs button.on { background: var(--tonal); color: var(--on-tonal); font-weight: 600; border: 0; }
+.seg { background: var(--input); border-radius: 22px; padding: 4px; }
+.seg button { height: 36px; border-radius: 18px; color: var(--text-2); font-weight: 500; font-size: 13.5px; }
+.seg button.on { background: var(--tonal); color: var(--on-tonal); font-weight: 600; }
+.utabs button.on { color: var(--on-tonal); border-color: var(--accent); }
+.chip { height: 32px; padding: 0 14px; border-radius: 8px; background: none; border: 1px solid var(--outline); color: var(--text-2); font-weight: 500; font-size: 13px; }
+.chip:hover { background: var(--panel-2); }
+.chip.on { background: var(--tonal); border-color: var(--tonal); color: var(--on-tonal); }
+.tag { border-radius: 8px; }
+
+/* ---- form controls */
+input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); border-radius: 12px; background: var(--input); }
+.in:focus { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.switch { width: 52px; height: 32px; }
+.switch span { background: var(--panel-2); box-shadow: inset 0 0 0 2px var(--outline); }
+.switch span::after { left: 8px; top: 8px; width: 16px; height: 16px; background: var(--muted); transition: transform .2s, width .2s, height .2s, top .2s, left .2s; }
+.switch input:checked + span { background: var(--accent); box-shadow: none; }
+.switch input:checked + span::after { left: 4px; top: 4px; width: 24px; height: 24px; background: #fff; transform: translateX(20px); }
+.switch input:focus-visible + span { outline: 2px solid var(--on-tonal); outline-offset: 2px; }
+.switch.sm { width: 40px; height: 24px; }
+.switch.sm span::after { left: 6px; top: 6px; width: 12px; height: 12px; }
+.switch.sm input:checked + span::after { left: 3px; top: 3px; width: 18px; height: 18px; transform: translateX(16px); }
+.swatch.on { border-color: var(--panel); box-shadow: 0 0 0 2px var(--on-tonal); }
+
+/* ---- cards and thumbnails */
+.card { border-radius: var(--radius); background: var(--panel); }
+.cam-tile, .rec { border-radius: 16px; }
+.det .th { border-radius: 16px; }
+.det .th .len { border-radius: 6px; background: rgb(14 14 15 / .75); }
+.ev-list img { border-radius: 12px; width: 64px; height: 64px; }
+.shortcut { border-radius: 16px; }
+.picker .opt { border-radius: 16px; }
+.picker .opt:hover { border-color: transparent; background: var(--panel-3); }
+.picker .opt .ic, .shortcut .ic { color: var(--on-tonal); }
+.dash-greet { margin: 4px 0 14px; font-size: 28px; font-weight: 700; letter-spacing: 0; }
+.cv-bar .icon-btn { width: 44px; height: 44px; background: var(--panel-2); }
+.cv-bar .icon-btn:hover { background: var(--panel-3); }
+.cv-bar .icon-btn.on { background: var(--tonal); color: var(--on-tonal); }
+.recs-head .recs-day:hover { background: var(--panel-3); }
+.tl-grip:hover::after, .tl-grip.on::after { background: var(--on-tonal); }
+
+/* ---- popovers, menus, dialogs, toasts */
+.popover { border: 0; border-radius: 16px; background: var(--panel-2); }
+.menu { padding: 8px 0; border-radius: 12px; }
+.menu button { border-radius: 0; padding: 12px 16px; }
+.menu button:hover { background: var(--panel-3); }
+.modal { background: var(--panel); border-radius: 28px; }
+.modal-head { background: var(--panel); border-bottom: 0; padding: 20px 24px 12px; }
+.modal-head h2 { font-size: 22px; font-weight: 500; }
+.modal-body { padding: 12px 24px 24px; }
+.tst { border: 0 !important; border-radius: 16px; background: var(--panel-2); }
+
+/* ---- Settings: a menu card and a page card beside the rail, under the top bar (desktop) */
+@media (min-width: 761px) {
+  .s-overlay { inset: var(--top) 20px 20px var(--rail); padding: 0; background: var(--bg); backdrop-filter: none; display: block; z-index: 15; animation: none; }
+  .s-sheet { width: 100%; height: 100%; background: none; border: 0; border-radius: 0; box-shadow: none; overflow: visible; animation: fade .12s; }
+  .s-sheet .settings { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; background: none; overflow: visible; }
+  .s-sheet .s-nav { background: var(--panel); border: 0; border-radius: 24px; padding: 8px 12px 12px; }
+  .s-sheet .s-body { background: var(--panel); border-radius: 24px; padding: 0 32px; }
+  .s-close { top: 14px; right: 16px; width: 44px; height: 44px; background: var(--panel-2); }
+}
+.s-nav h6 { padding: 14px 16px 6px; font-size: 13px; color: var(--muted); }
+.s-item { height: 40px; padding: 0 16px; gap: 12px; border-radius: 20px; color: var(--text-2); }
+.s-item:hover { background: var(--panel-2); color: var(--text); }
+.s-item.on { background: var(--tonal); color: var(--on-tonal); }
+.s-item.on .ic { color: var(--on-tonal); }
+.s-item .ic { width: 18px; height: 18px; }
+.s-item b { font-size: 14px; font-weight: 400; }
+.s-item.on b { font-weight: 600; color: var(--on-tonal); }
+.s-body > h1, .s-head h1 { font-size: 26px; font-weight: 700; letter-spacing: 0; margin-top: 20px; }
+.s-desc { margin-top: 6px; color: var(--muted); border-bottom: 0; padding-bottom: 8px; }
+.s-group { padding-top: 18px; }
+.s-group + .s-group { border-top: 0; margin-top: 8px; }
+.s-ghead h2 { font-size: 16px; font-weight: 700; }
+.s-sec { border: 0; border-radius: 16px; background: var(--panel-2); }
+.s-sec-head { background: none; border-bottom: 1px solid var(--panel-3); }
+.s-sec .field, .s-sec .list-row, .s-sec .tbl td { border-color: var(--panel-3) !important; }
+.s-sec .in { background: var(--input); }
+.settings .field { border-bottom-color: var(--line); }
+.settings input.in, .settings select.in { height: 40px; min-height: 40px; border-radius: 12px; font-size: 14px; padding: 0 16px; }
+.settings select.in { padding-right: 34px; }
+.settings textarea.in { border-radius: 12px; }
+.settings .pill { height: 40px; padding: 0 20px; border-radius: 20px; font-size: 14px; }
+.settings .pill.sm { height: 36px; padding: 0 16px; font-size: 13.5px; border-radius: 18px; }
+.settings .chip { height: 32px; padding: 0 14px; border-radius: 8px; }
+.s-tabs, .s-sheet .s-tabs { background: var(--panel); border-bottom-color: var(--line); }
+.s-tabs button.on { color: var(--on-tonal); }
+.s-tabs button.on .ic { color: var(--on-tonal); }
+.s-save { background: var(--panel); border-top-color: var(--line); }
+.s-filter, .s-seg { border-color: var(--outline); border-radius: 20px; }
+.s-filter { height: 40px; padding: 0 14px; }
+.s-seg button { border-radius: 16px; }
+.s-badge { border-radius: 8px; }
+.log-box { border-color: var(--panel-3); border-radius: 16px; }
+
+/* ---- phones: bottom navigation bar with labels */
+@media (max-width: 760px) {
+  .app { grid-template-rows: var(--top) 1fr calc(80px + env(safe-area-inset-bottom)); }
+  .rail { padding: 0; }
+  .rail .dock { width: 100%; padding: 12px 4px env(safe-area-inset-bottom); border-radius: 0; border: 0; box-shadow: none; justify-content: space-around; background: var(--panel); }
+  .rail .fab, .rail .desk, .rail .sep { display: none !important; }
+  .rail a:not(.fab), .rail button { width: 64px; height: auto; flex: 1 1 0; min-width: 56px; max-width: 88px; }
+  .rail .tip { display: block; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .search-box input { height: 44px; }
+  .search-box .ic { top: 11px; }
+  #toasts { bottom: 100px; }
+}
+
+/* ---- camera page: drawer tabs as tonal chips, timeline labels in the UI font */
+.utabs { gap: 8px; padding: 12px 20px; border-bottom: 0; align-items: center; }
+.utabs button { height: 36px; padding: 0 16px; border: 0; border-radius: 18px; margin: 0; font-size: 14px; font-weight: 500; color: var(--text-2); }
+.utabs button:hover { background: var(--panel-2); color: var(--text); }
+.utabs button.on { background: var(--tonal); color: var(--on-tonal); font-weight: 600; }
+.vt .ph-pill, .det-row .t { font-family: var(--font); font-variant-numeric: tabular-nums; }
+.vt .ph-pill { border-radius: 10px; }
+.vt .day-chip { border-radius: 16px; }
+@media (max-width: 760px) {
+  .rail a:not(.fab), .rail button { min-width: 0; }
+}
+@media (max-width: 760px) { .s-body > .pill.sm:first-child { align-self: flex-start; margin-top: 8px !important; } }

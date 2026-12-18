@@ -255,12 +255,14 @@ const note = (msg, sub = "", kind = "success") => toastX({ kind, title: msg, bod
 const errToast = (e) => toastX({ kind: "error", title: "Something went wrong", body: String(e?.message || e), ms: 7000 });
 
 // ============================================================================ theme
-const DEFAULT_THEME = { mode: "dark", accent: "#e8264a", radius: 18, density: "normal", font: "system", tiles: "rounded",
+const DEFAULT_THEME = { mode: "dark", accent: "#e8264a", radius: 24, density: "normal", font: "system", tiles: "rounded",
   names: "show", clock: "12h", dateFormat: "auto", weekStart: "sun", toastCooldown: 30, css: "" };
-const FONTS = { system: 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+const FONTS = { system: 'Roboto, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
   rounded: 'ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif', mono: 'ui-monospace, "JetBrains Mono", Menlo, monospace',
   serif: 'ui-serif, Georgia, "Times New Roman", serif' };
 function applyTheme() {
+  // 2.21 Android look: older saved themes kept the old 18 px corners; move them to the new default once.
+  if (S.ui.theme && !S.ui.theme.look) { if (S.ui.theme.radius === 18) S.ui.theme.radius = 24; S.ui.theme.look = 2; }
   const t = { ...DEFAULT_THEME, ...(S.ui.theme || {}) };
   const root = document.documentElement;
   const mode = t.mode === "auto" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : t.mode;
@@ -272,7 +274,7 @@ function applyTheme() {
   root.style.setProperty("--radius", `${t.radius}px`);
   root.style.setProperty("--radius-sm", `${Math.round(t.radius * 0.66)}px`);
   root.style.setProperty("--font", FONTS[t.font] || FONTS.system);
-  $('meta[name="theme-color"]')?.setAttribute("content", mode === "light" ? "#ffffff" : "#151516");
+  $('meta[name="theme-color"]')?.setAttribute("content", mode === "light" ? "#fdf8f8" : "#0e0e0f");
   let st = $("#custom-css");
   if (!st) { st = h("style", { id: "custom-css" }); document.head.append(st); }
   st.textContent = t.css || "";
@@ -444,9 +446,11 @@ function showLogin(reason) {
 const LOGO = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="width:30px;height:30px"><path d="M15 9C20 13 23 15 26 15H38C41 15 44 13 49 9C51 18 51 24 50 32C50 46 42 55 32 55S14 46 14 32C13 24 13 18 15 9Z" stroke-width="4.4"/><circle cx="24.5" cy="26" r="7.5" stroke-width="4"/><circle cx="24.5" cy="26" r="2.6" fill="currentColor" stroke="none"/><circle cx="39.5" cy="26" r="7.5" stroke-width="4"/><circle cx="39.5" cy="26" r="3.4" stroke-width="2.6"/><path d="M32 30L34.6 34 32 38.5 29.4 34Z" fill="currentColor" stroke-width="1.5"/><path d="M6 59H58" stroke-width="4.4"/></svg>';
 
 // ============================================================================ shell
+// [icon, link, label, class, permission]. AI search is the button at the top of the rail, not a row.
 const NAV = [
-  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections", "", "recordings"], ["film", "#/episodes", "Episodes", "", "recordings"], ["disk", "#/recordings", "Recordings", "", "recordings"], "sep",
-  ["cctv", "#/camera", "Camera"], ["sparkle", "#/search", "AI search", "desk", "recordings"], ["face", "#/faces", "Faces", "desk", "recordings"], ["server", "#/system", "System", "", "settings"],
+  ["home", "#/home", "Home"], ["grid", "#/cameras", "Cameras"], ["gallery", "#/detections", "Detections", "", "recordings"], ["film", "#/episodes", "Episodes", "", "recordings"], ["disk", "#/recordings", "Recordings", "", "recordings"],
+  ["cctv", "#/camera", "Camera"], ["face", "#/faces", "Faces", "desk", "recordings"], "sep",
+  ["server", "#/system", "System", "desk", "settings"], ["gear", "#/settings", "Settings", "desk"],
 ];
 /** What the signed-in user may do (the admin account and admins can do everything). camera: limited to that camera too. */
 const can = (perm, camera) => {
@@ -457,13 +461,15 @@ const can = (perm, camera) => {
 const EMBED = new URLSearchParams(location.search).get("embed") === "1";  // inside the mobile app: no rail / top bar
 function renderShell() {
   // Floating dock: a short rounded panel at the left edge (a bottom bar on phones).
-  const rail = h("nav", { class: "rail", "aria-label": "Main" }, h("div", { class: "dock" }, h("div", { class: "logo", html: LOGO }),
+  // Android-style navigation rail: AI search button on top, then labelled destinations with a pill on the active one.
+  const fab = can("recordings") ? h("a", { class: "fab", href: "#/search", "data-nav": "search", "aria-label": "AI search", title: "AI search" }, iconEl("sparkle")) : null;
+  const rail = h("nav", { class: "rail", "aria-label": "Main" }, h("div", { class: "dock" }, fab,
     ...NAV.filter((n) => typeof n === "string" || !n[4] || can(n[4])).map((n) => n === "sep" ? h("div", { class: "sep" }) : n === "grow" ? h("div", { class: "grow" }) :
-      h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null, "aria-label": n[2] }, ...iconPair(n[0]), h("span", { class: "tip" }, n[2]))),
+      h("a", { href: n[1], "data-nav": n[1].slice(2), class: n[3] || null, "aria-label": n[2] }, h("span", { class: "ind" }, ...iconPair(n[0])), h("span", { class: "tip" }, n[2]))),
     // Home Assistant: only shown while it's connected (core.js checkHA)
     h("div", { class: "ha-slot", hidden: true }, h("div", { class: "sep" }),
       h("a", { class: "ha-dock", href: can("settings") ? "#/settings/mqtt" : "#/home", "aria-label": "Home Assistant connected" },
-        ...iconPair("hass"), h("i", { class: "ha-pip" }), h("span", { class: "tip" }, "Home Assistant connected")))));
+        h("span", { class: "ind" }, ...iconPair("hass"), h("i", { class: "ha-pip" })), h("span", { class: "tip" }, "Home Assistant")))));
   const searchIn = h("input", { placeholder: S.config.ai?.enabled ? "Ask anything… “red truck in the driveway last night”" : "Search events…",
     onkeydown: (e) => { if (e.key === "Enter" && searchIn.value.trim()) { go(`#/search?q=${encodeURIComponent(searchIn.value.trim())}`); searchIn.blur(); } } });
   const themeBtn = h("button", { class: "round", title: "Light / dark", onclick: () => {
@@ -689,13 +695,15 @@ function route() {
   if (isSettings(hash) && !EMBED) {
     if (!mounted) { mounted = "#/home"; mountView("#/home"); }  // opened straight from a link: put home behind it
     openSheet(path0.split("/"), Object.fromEntries(new URLSearchParams(query0 || "")));
+    markNav("settings");
     return;
   }
   const wasOpen = !!sheet;
   dropSheet();
-  if (wasOpen && hash === mounted) return;  // closing settings: the page underneath is still there, as you left it
+  if (wasOpen && hash === mounted) { markNav((mounted.slice(2).split(/[/?]/)[0]) || "home"); return; }  // closing settings: the page underneath is still there, as you left it
   mountView(hash);
 }
+const markNav = (section) => $$(".rail a").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
 function mountView(hash) {
   mounted = hash;
   cleanup.forEach((fn) => { try { fn(); } catch {} });
@@ -708,7 +716,7 @@ function mountView(hash) {
   view.replaceChildren();
   view.scrollTop = 0;
   const section = parts[0] || "home";
-  $$(".rail a").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
+  markNav(section);
   const views = { home: HomeView, cameras: CamviewView, detections: DetectionsView, camera: CameraView, search: SearchView,
     faces: FacesView, system: SystemView, settings: SettingsView, notifications: NotificationsView, episodes: EpisodesView, recordings: RecordingsView };
   (views[section] || HomeView)(view, parts, q);

@@ -2,6 +2,15 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.21.0 — 2026-12-17
+- **New Android-style look for the web app** (the approved "Sentinel web app, in the same Android style" design). Roboto type, warm dark surfaces with no outlines or glows, rounder cards (24 px), and tonal highlights taken from your accent colour, so a custom accent still works. A matching light theme.
+- **Navigation rail with labels**: each destination shows its name under the icon, and the active one sits in a pill. AI search is the large button at the top of the rail (it replaces the owl logo there). Settings now has its own spot at the bottom, under System. "Show menu labels" in the account menu still gives a wide rail.
+- **Top bar**: a filled, rounded search bar, and the account, detections and update chips are filled the same way.
+- **Settings sits in the page** instead of a pop-up over it: a menu card and a page card beside the rail, with the rail and top bar still showing. Esc or the close button goes back to where you were. Grouped settings are tonal cards; switches, selects, segmented buttons, chips and buttons follow the Android (Material 3) style.
+- **Home** greets you by name. **Camera page**: round tonal tool buttons, Recordings / Cameras as chips, and timeline times in the UI font.
+- **Phones**: the bottom bar shows labels too; System and Settings move to the account menu there.
+- Saved themes still using the old 18 px corner default move to the new 24 px default once. "System" font is now Roboto (falls back to the device font when offline).
+
 ## 2.18.0 — 2026-12-13
 - **One shared connection per Reolink NVR / camera.** Before, Sentinel logged in to the same NVR three times (its own HTTP client, a second one for PTZ, and reolink_aio), each with its own retries and up to 4 requests at once. That filled the NVR's few login sessions and overloaded its web server (HTTP 502, its own web page failing to log in). Now everything (controls, PTZ, chimes, snapshots, codec checks, talk) goes through one reolink_aio connection per device: one HTTP login and one Reolink-protocol login, HTTP requests one at a time, big batches split at 35 commands, commands that hang the firmware skipped, and Reolink's protocol used when the web API refuses a command.
 - **Connected at startup.** The NVR's capability scan runs once in the background a few seconds after Sentinel starts (and every 6 hours), instead of inside the first button press, and no longer every 10 minutes.

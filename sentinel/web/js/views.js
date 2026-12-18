@@ -223,7 +223,9 @@ function HomeView(root, parts, q) {
   let editing = false, snapshot = null;
   const grid = h("div", { class: "dgrid" });
   const head = h("div", { class: "dash-head" });
-  const page = h("div", { class: "page" }, head, grid);
+  const hr = new Date().getHours();
+  const greet = h("h1", { class: "dash-greet" }, `${hr < 5 ? "Good evening" : hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening"}${S.user ? `, ${S.user}` : ""}`);
+  const page = h("div", { class: "page" }, greet, head, grid);
   root.append(page);
   let cleanups = [];
   const els = new Map();
@@ -660,7 +662,7 @@ class VTimeline {
     // ticks
     const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200];
     const step = steps.find((s) => s / spp >= 90) || 86400, minor = step / 5;
-    c.font = "500 15px " + cssVar("--mono"); c.textBaseline = "middle";
+    c.font = "500 13px " + cssVar("--font"); c.textBaseline = "middle";
     for (let t = Math.ceil(bottom / minor) * minor; t <= top; t += minor) {
       const yy = Math.round(y(t)) + .5, major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
       c.strokeStyle = major ? muted : line; c.lineWidth = major ? 1.5 : 1;

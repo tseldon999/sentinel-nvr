@@ -276,7 +276,7 @@ function AppearancePage(body) {
   const custom = h("input", { type: "color", value: t.accent, style: { width: "48px", height: "40px", border: 0, background: "none", cursor: "pointer" }, oninput: (e) => { t.accent = e.target.value; sw.forEach((s) => s.classList.remove("on")); apply(); } });
   const radius = h("input", { type: "range", min: 0, max: 28, value: t.radius, style: { width: "100%" }, oninput: (e) => { t.radius = +e.target.value; apply(); } });
   const css = h("textarea", { class: "in", placeholder: ".cam-tile .nm { font-size: 15px; }\n:root { --bg: #000; }" }, t.css || "");
-  const font = h("select", { class: "in", onchange: (e) => { t.font = e.target.value; apply(); } }, ...[["system", "System (Inter)"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]].map(([v, l]) => h("option", { value: v, selected: t.font === v }, l)));
+  const font = h("select", { class: "in", onchange: (e) => { t.font = e.target.value; apply(); } }, ...[["system", "System (Roboto)"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]].map(([v, l]) => h("option", { value: v, selected: t.font === v }, l)));
   const toasts = h("input", { type: "checkbox", onchange: (e) => { t.toasts = e.target.checked; apply(); } }); toasts.checked = t.toasts ?? true;
   const preview = h("span", {});
   const showPreview = () => { preview.textContent = `Looks like: ${fmtDate(now(), { weekday: "long" })} · ${fmtTime(now())}`; };
