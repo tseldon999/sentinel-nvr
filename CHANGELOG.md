@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.21.1 — 2026-12-17
+- **Camera page, timeline**: the Find tab is gone (AI search is the button at the top of the rail). The date button beside the zoom slider is gone too, since the day chip on the timeline already opens the calendar; the zoom slider now fills the header.
+- **Camera page, under the picture**: the Recordings and Cameras tabs are removed, so the picture uses the full height. The space under it now holds only the pan, tilt & zoom controls, opened and closed with the PTZ button (or the card's X). Cameras without PTZ show no PTZ button and no controls.
+- **PTZ controls**: centred pad with the speed button beside it, zoom as a slider under the pad (drag further to zoom faster, let go to stop; it springs back to the middle), saved positions as chips below. The phone app's Controls tab uses the same slider.
+
 ## 2.21.0 — 2026-12-17
 - **New Android-style look for the web app** (the approved "Sentinel web app, in the same Android style" design). Roboto type, warm dark surfaces with no outlines or glows, rounder cards (24 px), and tonal highlights taken from your accent colour, so a custom accent still works. A matching light theme.
 - **Navigation rail with labels**: each destination shows its name under the icon, and the active one sits in a pill. AI search is the large button at the top of the rail (it replaces the owl logo there). Settings now has its own spot at the bottom, under System. "Show menu labels" in the account menu still gives a wide rail.

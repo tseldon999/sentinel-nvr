@@ -1416,3 +1416,51 @@ input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); 
   .rail a:not(.fab), .rail button { min-width: 0; }
 }
 @media (max-width: 760px) { .s-body > .pill.sm:first-child { align-self: flex-start; margin-top: 8px !important; } }
+
+/* ---- camera page (2.21.1): nothing under the picture unless PTZ is open; PTZ controls in a card there */
+.cv.drawer-hidden .stage { height: calc(100vh - 168px); }
+.ptz-panel { flex: 1; min-height: 0; padding: 14px 20px 18px; gap: 12px; overflow-y: auto; }
+.ptz-panel[hidden] { display: none; }
+.ptz-panel .ptz-head { display: flex; align-items: center; gap: 8px; }
+.ptz-panel .ptz-head b { font-size: 16px; font-weight: 700; }
+.ptz-panel .ptz-wrap { position: static; max-width: none; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 24px; flex: 1; }
+.ptz-panel .ptz-presets { justify-content: flex-start; align-content: flex-start; max-width: none; flex: 1; align-self: stretch; }
+.ptz-panel .ptz { align-items: center; gap: 16px; }
+.ptz-panel .ptz-pad { background: var(--panel-2); border: 0; backdrop-filter: none; }
+.ptz-panel .ptz-pad button { color: var(--text); }
+.ptz-panel .ptz-pad button:hover { background: var(--panel-3); }
+.ptz-panel .ptz-pad button:active, .ptz-panel .ptz-pad button.on { background: var(--tonal); color: var(--on-tonal); }
+.ptz-panel .ptz-pad .c { background: var(--panel-3); }
+.ptz-panel .ptz-side button, .ptz-panel .ptz-side select { background: var(--panel-2); color: var(--text); backdrop-filter: none; }
+.ptz-panel .ptz-side button:hover { background: var(--panel-3); }
+.ptz-panel .pp-chip { height: 36px; border-radius: 8px; border: 1px solid var(--outline); background: none; color: var(--text-2); }
+.ptz-panel .pp-chip:hover { background: var(--panel-2); color: var(--text); }
+@media (max-width: 760px) {
+  .ptz-panel { border-radius: 0; min-height: 0; }
+  .ptz-panel .ptz-wrap { flex-direction: column; align-items: center; }
+  .ptz-panel .ptz-presets { justify-content: center; }
+}
+.cv:not(.drawer-hidden) .stage { max-height: calc(100vh - 168px - 260px); }
+.cv:not(.drawer-hidden) .ptz-panel { flex: none; }
+.cv:not(.drawer-hidden) .drag-handle { display: none; }
+.ptz-panel .ptz-wrap { justify-content: flex-end; }
+@media (max-width: 760px) { .cv:not(.drawer-hidden) .stage { max-height: none; } }
+.cv:not(.drawer-hidden) .ptz-panel { margin-top: 14px; }
+/* PTZ card: everything centred — speed + pad, the zoom slider under it, saved positions last */
+.ptz-panel .ptz-wrap, .ptz-panel .ptz-wrap { flex-direction: column; justify-content: flex-start; align-items: center; gap: 14px; }
+.ptz-panel .ptz-presets { justify-content: center; align-self: center; flex: none; max-width: 640px; }
+.ptz-panel .ptz-presets:empty { display: none; }
+.ptz-panel .ptz { align-items: center; gap: 16px; margin-left: -62px; }  /* keeps the pad itself on the centre line */
+.ptz-zoom { display: flex; align-items: center; gap: 12px; width: 300px; max-width: 100%; color: var(--text-2); }
+.ptz-zoom input { flex: 1; -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px; background: var(--panel-3); outline: none; cursor: pointer; }
+.ptz-zoom input::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); border: 0; box-shadow: 0 2px 6px rgb(0 0 0 / .35); }
+.ptz-zoom input::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); border: 0; }
+.ptz-zoom input:focus-visible { outline: 2px solid var(--on-tonal); outline-offset: 4px; }
+.cv:not(.drawer-hidden) .stage { max-height: calc(100vh - 168px - 300px); }
+@media (max-width: 760px) { .ptz-panel .ptz { margin-left: 0; } }
+/* timeline zoom: with the date gone, the slider takes the width of the header */
+.cv-right .rhead { gap: 10px; padding-left: 20px; }
+.cv-right .rhead input[type=range] { flex: 1 1 auto; width: auto; min-width: 80px; -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px; background: var(--panel-3); outline: none; cursor: pointer; }
+.cv-right .rhead input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 0; box-shadow: 0 2px 6px rgb(0 0 0 / .35); }
+.cv-right .rhead input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 0; }
+.cv-right .rhead input[type=range]:focus-visible { outline: 2px solid var(--on-tonal); outline-offset: 4px; }

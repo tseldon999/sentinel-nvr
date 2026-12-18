@@ -1040,13 +1040,28 @@ function CameraView(root, parts, q) {
     const name = await prompt2("Save this position", `Preset ${n + 1}`); if (!name) return;
     try { await api(`api/cameras/${camId}/reolink/ptz`, { json: { action: "preset_save", name } }); note(`Saved "${name}"`); after?.(); } catch (e) { errToast(e); }
   };
+  // Zoom slider: how far you drag sets how fast it zooms; letting go stops and the slider returns to the middle.
+  const ptzZoomSlider = (cls) => {
+    const zs = h("input", { type: "range", min: -100, max: 100, step: 1, value: 0, "aria-label": "Zoom (drag left to zoom out, right to zoom in)" });
+    let zKey = 0;
+    const zSet = () => {
+      const v = +zs.value, mag = Math.abs(v);
+      const key = mag < 12 ? 0 : Math.sign(v) * Math.min(4, Math.ceil((mag - 12) / 22));
+      if (key === zKey) return; zKey = key;
+      if (!key) ptzSend({ action: "stop" });
+      else ptzSend({ action: "move", pan: 0, tilt: 0, zoom: Math.sign(key), speed: [0, 0.08, 0.2, 0.4, 0.7][Math.abs(key)] });
+    };
+    const zEnd = () => { zs.value = 0; if (zKey) { zKey = 0; ptzSend({ action: "stop" }); } };
+    zs.addEventListener("input", zSet); zs.addEventListener("change", zEnd);
+    zs.addEventListener("pointerup", zEnd); zs.addEventListener("pointercancel", zEnd); zs.addEventListener("touchend", zEnd);
+    return h("div", { class: cls }, h("span", { title: "Zoom out", html: icon("zout", "ic sm") }), zs, h("span", { title: "Zoom in", html: icon("zin", "ic sm") }));
+  };
   async function togglePtz() {
-    if (ptzEl) { ptzEl.remove(); ptzEl = null; ptzBtn.classList.remove("on"); return; }
+    if (ptzEl) { ptzEl.remove(); ptzEl = null; ptzBtn.classList.remove("on"); setPtzPanel(false); return; }
     ptzBtn.classList.add("on");
     const speedBtn = speedButton("ptz-speed");
     const control = ptzControl;
     const hold = ptzHold;
-    const zoom = (dir) => control(h("button", { title: dir > 0 ? "Zoom in" : "Zoom out", html: icon(dir > 0 ? "zin" : "zout", "ic sm") }), 0, 0, dir);
     // Saved positions as one-tap buttons, plus "Save position" and "Manage" (Reolink).
     const strip = h("div", { class: "ptz-presets" });
     const drawStrip = async () => {
@@ -1058,9 +1073,14 @@ function CameraView(root, parts, q) {
     };
     drawStrip();
 
-    ptzEl = h("div", { class: "ptz-wrap" }, strip, h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, speedBtn, zoom(1), zoom(-1)),
-      h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" }))));
-    stage.append(ptzEl);
+    ptzEl = h("div", { class: "ptz-wrap" },
+      h("div", { class: "ptz" }, h("div", { class: "ptz-side" }, speedBtn),
+        h("div", { class: "ptz-pad" }, hold(["u", 0, 1]), hold(["d", 0, -1]), hold(["l", -1, 0]), hold(["r", 1, 0]), h("div", { class: "c" }))),
+      ptzZoomSlider("ptz-zoom"), strip);
+    // Under the picture, in the panel that only exists for PTZ cameras and only while the PTZ button is on.
+    fill(ptzPanel, h("div", { class: "ptz-head" }, h("b", {}, "Pan, tilt & zoom"), h("div", { class: "spacer" }),
+      h("button", { class: "icon-btn sm", title: "Close", "aria-label": "Close pan, tilt & zoom", html: icon("x"), onclick: () => togglePtz() })), ptzEl);
+    setPtzPanel(true);
   }
   // ---- camera controls drawer (Reolink)
   let ctlEl = null;
@@ -1162,27 +1182,24 @@ function CameraView(root, parts, q) {
     dateLbl.textContent = fmtDay(vt.t, true);
     loaded = [0, 0]; loadTimeline(true);
     if (!detList.hidden) loadDetections();
-    if (recsOpen()) showRecs();
   }
   const dateLbl = h("span", {});
-  const dateBtn = h("button", { class: "date", title: "Pick a day", onclick: (e) => openCalendar(e.currentTarget) }, iconEl("calendar", "ic sm"), dateLbl, iconEl("chev-down", "ic sm"));
   const detList = h("div", { class: "det-list", hidden: true });
-  const findBox = h("div", { class: "det-list", hidden: true });
   // In the app the third tab is Controls (talk, PTZ, quick replies) instead of Find.
   const ctlBox = EMBED && (appTalk || appPtz) ? buildControlsTab() : null;
-  const thirdBox = EMBED ? ctlBox : findBox;
+  const thirdBox = EMBED ? ctlBox : null;  // the browser has no third tab (Find was removed in 2.21.1)
   const showRTab = (i, user) => {
     if (i === 2 && !thirdBox) i = 0;
     tabs.forEach((b, j) => b.classList.toggle("on", j === i));
-    vtHost.hidden = i !== 0; detList.hidden = i !== 1; findBox.hidden = EMBED || i !== 2; if (ctlBox) ctlBox.hidden = i !== 2;
+    vtHost.hidden = i !== 0; detList.hidden = i !== 1; if (ctlBox) ctlBox.hidden = i !== 2;
     cvEl.classList.toggle("ctl-tab", !!ctlBox && i === 2);
-    if (i === 1) loadDetections(); if (i === 0) vt.draw(); if (i === 2 && user && !EMBED) $("input", findBox)?.focus();
+    if (i === 1) loadDetections(); if (i === 0) vt.draw();
     if (i === 2 && ctlBox) ctlBox.onShow?.();
     if (user) setLayout(EMBED ? "cvTabApp" : "cvTab", i);
   };
-  const tabs = ["Timeline", "Detections", EMBED ? (ctlBox && "Controls") : "Find"].filter(Boolean)
+  const tabs = ["Timeline", "Detections", EMBED && ctlBox && "Controls"].filter(Boolean)
     .map((n, i) => h("button", { class: i === 0 ? "on" : "", onclick: () => showRTab(i, true) }, n));
-  rbody.append(vtHost, detList, findBox, ...(ctlBox ? [ctlBox] : []));
+  rbody.append(vtHost, detList, ...(ctlBox ? [ctlBox] : []));
 
   function buildControlsTab() {
     const box = h("div", { class: "cc", hidden: true });
@@ -1208,20 +1225,7 @@ function CameraView(root, parts, q) {
     // PTZ: pad, zoom slider that springs back, presets dropdown, speed
     if (appPtz) {
       const pad = h("div", { class: "cc-pad" }, ptzHold(["u", 0, 1]), ptzHold(["d", 0, -1]), ptzHold(["l", -1, 0]), ptzHold(["r", 1, 0]), h("i"));
-      // How far you drag sets how fast it zooms; letting go stops and the slider returns to the middle.
-      const zs = h("input", { type: "range", min: -100, max: 100, step: 1, value: 0, "aria-label": "Zoom" });
-      let zKey = 0;
-      const zSet = () => {
-        const v = +zs.value, mag = Math.abs(v);
-        const key = mag < 12 ? 0 : Math.sign(v) * Math.min(4, Math.ceil((mag - 12) / 22));
-        if (key === zKey) return; zKey = key;
-        if (!key) ptzSend({ action: "stop" });
-        else ptzSend({ action: "move", pan: 0, tilt: 0, zoom: Math.sign(key), speed: [0, 0.08, 0.2, 0.4, 0.7][Math.abs(key)] });
-      };
-      const zEnd = () => { zs.value = 0; if (zKey) { zKey = 0; ptzSend({ action: "stop" }); } };
-      zs.addEventListener("input", zSet); zs.addEventListener("change", zEnd);
-      zs.addEventListener("pointerup", zEnd); zs.addEventListener("pointercancel", zEnd); zs.addEventListener("touchend", zEnd);
-      const zrow = h("div", { class: "cc-zoom" }, h("span", { html: icon("zout", "ic sm") }), zs, h("span", { html: icon("zin", "ic sm") }));
+      const zrow = ptzZoomSlider("cc-zoom");
       let list = [], last = localStorage.getItem(`ptzPreset:${camId}`) || "";
       const ddLabel = h("span", { class: "cc-dd-v" });
       const setLast = (name) => { last = name; localStorage.setItem(`ptzPreset:${camId}`, name); ddLabel.textContent = name || "Choose…"; };
@@ -1281,7 +1285,7 @@ function CameraView(root, parts, q) {
   const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
   const right = h("div", { class: "cv-right" },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
-    h("div", { class: "rhead" }, dateBtn, h("div", { class: "spacer" }),
+    h("div", { class: "rhead" },
       h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), collapseBtn),
     h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
 
@@ -1299,62 +1303,11 @@ function CameraView(root, parts, q) {
   function highlight(t) {
     for (const r of rowEls) { const cur = t >= r._ev.start - pre && t <= (r._ev.end || now()) + 2; if (cur !== r.classList.contains("cur")) r.classList.toggle("cur", cur); }
   }
-  // find tab (AI search scoped to this camera by default)
-  const findIn = h("input", { class: "in", placeholder: `Search ${C.name}…`, style: { borderRadius: "99px" } });
-  const findRes = h("div", {});
-  const allCams = h("input", { type: "checkbox" });
-  findBox.append(h("div", { style: { padding: "6px 4px 12px" } }, findIn,
-    h("label", { class: "row muted", style: { fontSize: "13px", marginTop: "8px", gap: "8px" } }, allCams, "Search all cameras")), findRes);
-  findIn.addEventListener("keydown", async (e) => {
-    if (e.key !== "Enter" || !findIn.value.trim()) return;
-    fill(findRes, h("div", { class: "muted", style: { padding: "10px" } }, "Searching…"));
-    try {
-      const qq = allCams.checked ? findIn.value : `${findIn.value} on ${C.name}`;
-      const r = await api("api/search", { json: { q: qq, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
-      const res = allCams.checked ? r.results : r.results.filter((x) => x.camera === camId);
-      fill(findRes, ...(res.length ? res.map((ev) => h("div", { class: "det-row", onclick: () => ev.camera === camId ? enterPlayback(ev.start - pre) : go(`#/camera/${ev.camera}?t=${Math.floor(ev.start - pre)}`) },
-        h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }), h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, `${fmtTime(ev.start)} · ${fmtDay(ev.start)}`),
-          h("div", { class: "d" }, `${camName(ev.camera)} · ${title(ev.sub_label || ev.label)}`), ev.description && h("div", { class: "desc" }, ev.description)))) : [h("div", { class: "empty" }, "No matches")]));
-    } catch (ex) { fill(findRes, h("div", { class: "empty" }, ex.message)); }
-  });
-
-  // ---- drawer
-  const dbody = h("div", { class: "dbody" });
+  // ---- panel under the picture
   const canRec = can("recordings", camId);
-  const dtabs = (canRec ? ["Recordings", "Cameras"] : ["Cameras"]).map((n, i) => h("button", { class: i === 0 ? "on" : "",
-    onclick: (e) => { dtabs.forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); setLayout("cvDrawer", n); setDrawer(false); n === "Cameras" ? showCams() : showRecs(); } }, n));
-  // Fold the drawer away to give the picture all the room.
-  const drawerBtn = h("button", { class: "icon-btn sm drawer-toggle", title: "Hide", html: icon("chev-down"), onclick: () => setDrawer(!cvEl.classList.contains("drawer-hidden")) });
-  const setDrawer = (hide) => {
-    cvEl.classList.toggle("drawer-hidden", hide); setLayout("drawerHidden", hide ? "1" : "");
-    drawerBtn.title = hide ? "Show" : "Hide"; drawerBtn.innerHTML = icon(hide ? "chev-up" : "chev-down");
-  };
-  let stopCams = null, recsDay = null, recsReq = 0;
-  const dayOf = (t) => { const d = new Date(t * 1000); d.setHours(0, 0, 0, 0); return d / 1000; };
-  // Recordings drawer: only the day the timeline is on. Reloads when that day changes.
-  async function showRecs() {
-    stopCams?.(); stopCams = null;
-    const day = recsDay = dayOf(vt.t), mine = ++recsReq;
-    const count = h("span", { class: "muted" }, "Loading…");
-    const grid = h("div", { class: "det-grid" });
-    fill(dbody, h("div", { class: "recs-head" },
-      h("button", { class: "icon-btn sm", title: "Previous day", html: icon("chev-left"), onclick: () => pickDay(day - 86400 + 3600) }),
-      h("button", { class: "recs-day", title: "Pick a day", onclick: (e) => openCalendar(e.currentTarget) }, iconEl("calendar", "ic sm"), h("b", {}, fmtDay(day + 43200, true))),
-      h("button", { class: "icon-btn sm", title: "Next day", html: icon("chev-right"), disabled: day + 86400 > now(), onclick: () => pickDay(day + 86400 + 3600) }),
-      count), grid);
-    const evs = await api(`api/events?camera=${camId}&after=${day}&before=${day + 86400}&limit=500`).catch(() => []);
-    if (mine !== recsReq) return;
-    count.textContent = evs.length ? `${evs.length} recording${evs.length === 1 ? "" : "s"} with detections` : "";
-    fill(grid, ...(evs.length ? evs.map((ev) => detTile(ev, { len: true, onclick: () => enterPlayback(ev.start - pre) }))
-      : [h("div", { class: "empty", style: { width: "100%" } }, `No recordings with detections on ${fmtDay(day + 43200, true)}`)]));
-  }
-  const recsOpen = () => canRec && dtabs[0].classList.contains("on");
-  function showCams() {
-    const tiles = cams.filter((c) => c.id !== camId).map((c) => camTile(c, { live: false }));
-    fill(dbody, h("div", { class: "cam-tiles", style: { "--tile-min": "240px" } }, ...tiles));
-    stopCams = () => tiles.forEach((t) => t._stop());
-  }
-  onCleanup(() => stopCams?.());
+  // The space under the picture holds only the PTZ controls, opened with the PTZ button (PTZ cameras only).
+  const ptzPanel = h("div", { class: "cv-drawer ptz-panel", hidden: true });
+  const setPtzPanel = (open) => { ptzPanel.hidden = !open; cvEl.classList.toggle("drawer-hidden", !open); cvEl.classList.toggle("no-drawer", !open); };
   const handle = h("div", { class: "drag-handle", title: "Drag to resize" });
   handle.addEventListener("pointerdown", (e) => {
     handle.setPointerCapture(e.pointerId); const sy = e.clientY, h0 = stage.offsetHeight;
@@ -1377,9 +1330,9 @@ function CameraView(root, parts, q) {
   });
   vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); setLayout("tlW", 380); vt.draw(); });
   cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
-      h("div", { class: "cv-drawer" }, h("div", { class: "utabs" }, dtabs, h("div", { class: "spacer" }), drawerBtn), dbody)), vgrip, right);
+      ptzPanel), vgrip, right);
   if (layout("tlHidden", "")) cvEl.classList.add("tl-hidden");
-  if (layout("drawerHidden", "")) setDrawer(true);
+  setPtzPanel(false);
   root.append(cvEl);
 
   // ---- data + clocks
@@ -1396,7 +1349,6 @@ function CameraView(root, parts, q) {
     if (mode === "live") vt.setTime(now(), true);
     dateLbl.textContent = fmtDay(vt.t, true);
     loadTimeline(false);
-    if (recsOpen() && recsDay !== null && dayOf(vt.t) !== recsDay) showRecs();
   }, 1000);
   const refresh = setInterval(() => loadTimeline(true), 15000);
   onCleanup(() => { clearInterval(tick); clearInterval(refresh); });
@@ -1424,9 +1376,7 @@ function CameraView(root, parts, q) {
   }
 
   setBadge();
-  if (!canRec) { showCams(); cvEl.classList.add("tl-hidden", "no-rec"); }
-  else if (layout("cvDrawer", "") === "Cameras" && dtabs[1]) dtabs[1].click();  // reopen the drawer tab you left on
-  else showRecs();
+  if (!canRec) cvEl.classList.add("tl-hidden", "no-rec");
   const rt = +layout(EMBED ? "cvTabApp" : "cvTab", 0) || 0;
   if (canRec && rt) showRTab(rt, false);
   if (q.t) enterPlayback(Number(q.t)); else enterLive();
