@@ -965,7 +965,14 @@ function CameraView(root, parts, q) {
   const talkBtn = C.talk && can("talk", camId) && !EMBED ? h("button", { class: "icon-btn talk-btn", title: "Hold a conversation (two-way audio)", html: icon("mic"), hidden: !view.talk, onclick: () => toggleTalk() }) : null;
   const ptzBtn = C.ptz && can("ptz", camId) && !EMBED ? h("button", { class: "icon-btn", title: "Pan / tilt / zoom", html: icon("joystick"), onclick: () => togglePtz() }) : null;
   const ctlBtn = C.reolink && can("controls", camId) ? h("button", { class: "icon-btn", title: "Camera controls", html: icon("toggles"), onclick: () => toggleControls() }) : null;
-  const fsBtn = h("button", { class: "icon-btn", title: "Fullscreen", html: icon("aspect"), onclick: () => document.fullscreenElement ? document.exitFullscreen?.() : stage.requestFullscreen?.() });
+  // Fullscreen. Where the web view can't (some in-app browsers), the picture fills the screen with CSS instead.
+  const toggleFull = () => {
+    if (document.fullscreenElement) return void document.exitFullscreen?.();
+    if (stage.classList.contains("fake-fs")) return void stage.classList.remove("fake-fs");
+    const p = stage.requestFullscreen?.();
+    if (!p) stage.classList.add("fake-fs"); else p.catch(() => stage.classList.add("fake-fs"));
+  };
+  const fsBtn = h("button", { class: "icon-btn", title: "Fullscreen", html: icon("aspect"), onclick: toggleFull });
   function openViewSettings() {
     const viewBtn = moreBtn;
     const seg = (key, opts, apply) => h("div", { class: "seg vs-seg" }, ...opts.map(([v, l]) => {
@@ -1056,6 +1063,39 @@ function CameraView(root, parts, q) {
     zs.addEventListener("pointerup", zEnd); zs.addEventListener("pointercancel", zEnd); zs.addEventListener("touchend", zEnd);
     return h("div", { class: cls }, h("span", { title: "Zoom out", html: icon("zout", "ic sm") }), zs, h("span", { title: "Zoom in", html: icon("zin", "ic sm") }));
   };
+  // Hold to talk (app only): the app records natively, so the page just tells it when a talk button goes down and up.
+  // A newer app buzzes when asked (SENTINEL_APP.haptics); otherwise the page tries the phone's vibration itself.
+  const toApp = (m) => { try { window.ReactNativeWebView?.postMessage(JSON.stringify(m)); } catch {} };
+  const haptic = (kind = "press") => { if (window.SENTINEL_APP?.haptics) toApp({ type: "haptic", kind }); else navigator.vibrate?.(kind === "press" ? 18 : 10); };
+  const talkSetters = [];
+  const talkButton = (cls, label) => {
+    const b = h("button", { class: cls, "aria-label": "Hold to talk", title: "Hold to talk", html: icon("mic") });
+    let down = false;
+    b.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); down = true; b.setPointerCapture?.(e.pointerId); b.classList.add("on"); haptic("press"); toApp({ type: "talk", camera: camId, on: true }); });
+    const up = () => { if (!down) return; down = false; b.classList.remove("on"); haptic("release"); toApp({ type: "talk", camera: camId, on: false }); };
+    b.addEventListener("pointerup", up); b.addEventListener("pointercancel", up);
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+    talkSetters.push((st) => { b.dataset.state = st; if (label) label.textContent = { idle: "Hold to talk", rec: "Talking… let go to send", send: "Sending…", sent: "Played on the camera" }[st] || "Hold to talk"; });
+    return b;
+  };
+  if (appTalk) {
+    window.sentinelTalkState = (st) => talkSetters.forEach((f) => f(st));
+    onCleanup(() => { if (window.sentinelTalkState) delete window.sentinelTalkState; });
+    toApp({ type: "hello", camera: camId, talk: true });  // tells the app this page has its own mic, so it hides its floating one
+  }
+  // Fullscreen (and the app turned sideways): PTZ zoom on the left, pad on the right, a see-through talk button bottom right.
+  const fsPtz = C.ptz && can("ptz", camId);
+  if (fsPtz || appTalk) {
+    const parts = [];
+    if (fsPtz) {
+      const fsZoom = ptzZoomSlider("fs-zoom");
+      fsZoom.querySelector("input").setAttribute("aria-label", "Zoom (drag up to zoom in, down to zoom out)");
+      parts.push(fsZoom, h("div", { class: "spacer" }), h("div", { class: "cc-pad fs-pad" }, ptzHold(["u", 0, 1]), ptzHold(["d", 0, -1]), ptzHold(["l", -1, 0]), ptzHold(["r", 1, 0]), h("i")));
+    }
+    if (appTalk) parts.push(talkButton("fs-talk"));
+    parts.push(h("button", { class: "fs-exit", title: "Exit fullscreen", "aria-label": "Exit fullscreen", html: icon("x"), onclick: toggleFull }));
+    stage.append(h("div", { class: "fs-ptz" + (fsPtz ? "" : " talk-only") }, ...parts));
+  }
   async function togglePtz() {
     if (ptzEl) { ptzEl.remove(); ptzEl = null; ptzBtn.classList.remove("on"); setPtzPanel(false); return; }
     ptzBtn.classList.add("on");
@@ -1207,20 +1247,7 @@ function CameraView(root, parts, q) {
     // hold to talk: the app records natively, so the page just tells it when the button goes down and up
     if (appTalk) {
       const lbl = h("div", { class: "cc-mic-l" }, "Hold to talk");
-      const mic = h("button", { class: "cc-mic" + (appPtz ? "" : " xl"), "aria-label": "Hold to talk", html: icon("mic") });
-      const post = (on) => { try { window.ReactNativeWebView?.postMessage(JSON.stringify(on === null ? { type: "hello", camera: camId, talk: true } : { type: "talk", camera: camId, on })); } catch {} };
-      let down = false;
-      mic.addEventListener("pointerdown", (e) => { e.preventDefault(); down = true; mic.setPointerCapture?.(e.pointerId); mic.classList.add("on"); post(true); });
-      const up = () => { if (!down) return; down = false; mic.classList.remove("on"); post(false); };
-      mic.addEventListener("pointerup", up); mic.addEventListener("pointercancel", up);
-      mic.addEventListener("contextmenu", (e) => e.preventDefault());
-      window.sentinelTalkState = (st) => {
-        mic.dataset.state = st;
-        lbl.textContent = { idle: "Hold to talk", rec: "Talking… let go to send", send: "Sending…", sent: "Played on the camera" }[st] || "Hold to talk";
-      };
-      onCleanup(() => { if (window.sentinelTalkState) delete window.sentinelTalkState; });
-      post(null);  // tells the app this page has its own mic, so it hides its floating one
-      parts.push(h("div", { class: "cc-talk" }, mic, lbl));
+      parts.push(h("div", { class: "cc-talk" }, talkButton("cc-mic" + (appPtz ? "" : " xl"), lbl), lbl));
     }
     // PTZ: pad, zoom slider that springs back, presets dropdown, speed
     if (appPtz) {

@@ -1418,7 +1418,7 @@ input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); 
 @media (max-width: 760px) { .s-body > .pill.sm:first-child { align-self: flex-start; margin-top: 8px !important; } }
 
 /* ---- camera page (2.21.1): nothing under the picture unless PTZ is open; PTZ controls in a card there */
-.cv.drawer-hidden .stage { height: calc(100vh - 168px); }
+@media (min-width: 761px) { .cv.drawer-hidden .stage { height: calc(100vh - 168px); } }
 .ptz-panel { flex: 1; min-height: 0; padding: 14px 20px 18px; gap: 12px; overflow-y: auto; }
 .ptz-panel[hidden] { display: none; }
 .ptz-panel .ptz-head { display: flex; align-items: center; gap: 8px; }
@@ -1440,7 +1440,7 @@ input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); 
   .ptz-panel .ptz-wrap { flex-direction: column; align-items: center; }
   .ptz-panel .ptz-presets { justify-content: center; }
 }
-.cv:not(.drawer-hidden) .stage { max-height: calc(100vh - 168px - 260px); }
+@media (min-width: 761px) { .cv:not(.drawer-hidden) .stage { max-height: calc(100vh - 168px - 260px); } }
 .cv:not(.drawer-hidden) .ptz-panel { flex: none; }
 .cv:not(.drawer-hidden) .drag-handle { display: none; }
 .ptz-panel .ptz-wrap { justify-content: flex-end; }
@@ -1456,7 +1456,7 @@ input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); 
 .ptz-zoom input::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); border: 0; box-shadow: 0 2px 6px rgb(0 0 0 / .35); }
 .ptz-zoom input::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); border: 0; }
 .ptz-zoom input:focus-visible { outline: 2px solid var(--on-tonal); outline-offset: 4px; }
-.cv:not(.drawer-hidden) .stage { max-height: calc(100vh - 168px - 300px); }
+@media (min-width: 761px) { .cv:not(.drawer-hidden) .stage { max-height: calc(100vh - 168px - 300px); } }
 @media (max-width: 760px) { .ptz-panel .ptz { margin-left: 0; } }
 /* timeline zoom: with the date gone, the slider takes the width of the header */
 .cv-right .rhead { gap: 10px; padding-left: 20px; }
@@ -1464,3 +1464,95 @@ input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); 
 .cv-right .rhead input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 0; box-shadow: 0 2px 6px rgb(0 0 0 / .35); }
 .cv-right .rhead input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 0; }
 .cv-right .rhead input[type=range]:focus-visible { outline: 2px solid var(--on-tonal); outline-offset: 4px; }
+
+/* ---- fullscreen PTZ (2.21.2): zoom slider on the left, pad on the right, over the picture */
+.fs-ptz { display: none; position: absolute; inset: 0; z-index: 6; align-items: center; gap: 16px; pointer-events: none;
+  padding: max(20px, env(safe-area-inset-top)) max(28px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(28px, env(safe-area-inset-left)); }
+.fs-ptz > * { pointer-events: auto; }
+.fs-ptz > .spacer { pointer-events: none; }
+.stage:fullscreen .fs-ptz, .stage.fake-fs .fs-ptz { display: flex; }
+.fs-zoom { display: flex; flex-direction: column-reverse; align-items: center; gap: 12px; width: 56px; height: min(62%, 280px); padding: 16px 0; border-radius: 28px;
+  background: rgb(0 0 0 / .42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: #fff; }
+.fs-zoom span { display: grid; place-items: center; }
+.fs-zoom input { writing-mode: vertical-lr; direction: rtl; flex: 1; width: 6px; min-height: 0; margin: 0; -webkit-appearance: none; appearance: none;
+  border-radius: 3px; background: rgb(255 255 255 / .35); outline: none; cursor: pointer; touch-action: none; }
+.fs-zoom input::-webkit-slider-thumb { -webkit-appearance: none; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); border: 0; box-shadow: 0 2px 8px rgb(0 0 0 / .45); }
+.fs-zoom input::-moz-range-thumb { width: 30px; height: 30px; border-radius: 50%; background: var(--accent); border: 0; }
+.fs-pad { background: rgb(0 0 0 / .42); border: 0; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.fs-pad button { color: #fff; }
+.fs-pad i { background: rgb(255 255 255 / .16); }
+.fs-exit { display: none; position: absolute; top: max(16px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); width: 44px; height: 44px; border-radius: 50%; border: 0;
+  background: rgb(0 0 0 / .42); color: #fff; place-items: center; cursor: pointer; }
+.stage.fake-fs .fs-exit { display: grid; }
+.stage.fake-fs { position: fixed !important; inset: 0; z-index: 2000; width: 100vw !important; height: 100vh !important; height: 100dvh !important; max-height: none !important; aspect-ratio: auto !important; border-radius: 0 !important; background: #000; }
+.fs-pad { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .22); }
+/* zoom slider floats on its own, no pill behind it */
+.fs-zoom { background: none; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none; padding: 0; }
+.fs-zoom span { filter: drop-shadow(0 1px 3px rgb(0 0 0 / .8)); }
+.fs-zoom input { background: rgb(255 255 255 / .45); box-shadow: 0 0 4px rgb(0 0 0 / .5); }
+
+/* app on a phone turned sideways: the picture fills the screen, with the PTZ controls over it (same as fullscreen) */
+@media (orientation: landscape) and (max-height: 520px) {
+  .app.embed .cv .stage { position: fixed !important; inset: 0; z-index: 2000; width: 100vw !important; height: 100vh !important; height: 100dvh !important;
+    max-height: none !important; aspect-ratio: auto !important; border-radius: 0 !important; background: #000; margin: 0; }
+  .app.embed .cv .stage .fs-ptz { display: flex; }
+}
+@media (orientation: portrait) { .fs-ptz { align-items: flex-end; padding-bottom: max(40px, env(safe-area-inset-bottom)); } .fs-zoom { height: min(40%, 260px); } }
+
+/* ---- app Controls tab (2.21.2): sized from the space it has, so it always fits and fills it sensibly */
+.cc { container-type: size; justify-content: space-evenly; gap: 10px; padding: 10px 18px 16px; }
+.cc-talk { gap: 6px; }
+.cc-mic { width: clamp(60px, 15cqh, 104px); height: clamp(60px, 15cqh, 104px); }
+.cc-mic svg, .cc-mic .ic { width: 44% !important; height: 44% !important; }
+.cc-mic.xl { width: clamp(110px, 34cqh, 180px); height: clamp(110px, 34cqh, 180px); }
+.cc-ptz { gap: clamp(8px, 2.4cqh, 18px); }
+/* the pad is laid out in percentages so it can be any size */
+.cc-pad { width: var(--padsz, 190px); height: var(--padsz, 190px); }
+.cc .cc-pad { --padsz: clamp(140px, min(40cqh, 66cqw), 250px); }
+.cc-pad button { width: 33%; height: 33%; }
+.cc-pad .u { top: 1%; left: 33.5%; } .cc-pad .d { bottom: 1%; top: auto; left: 33.5%; }
+.cc-pad .l { left: 1%; top: 33.5%; } .cc-pad .r { right: 1%; left: auto; top: 33.5%; }
+.cc-pad i { width: 24%; height: 24%; left: 38%; top: 38%; }
+.cc-dd, .cc-spd { height: clamp(42px, 9cqh, 52px); }
+
+/* fullscreen pad sized from the screen */
+.fs-pad { --padsz: min(220px, 52vh, 52vw); }
+@media (orientation: portrait) { .fs-pad { --padsz: min(230px, 56vw); } }
+
+/* ghost talk button: bottom right, landscape fullscreen (and the app turned sideways) */
+.fs-talk { display: none; position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); width: 60px; height: 60px; border-radius: 50%;
+  place-items: center; border: 1.5px solid rgb(255 255 255 / .6); background: rgb(255 255 255 / .08); color: #fff; cursor: pointer; touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; transition: transform .12s, background .12s, border-color .12s;
+  filter: drop-shadow(0 1px 4px rgb(0 0 0 / .6)); }
+.fs-talk .ic, .fs-talk svg { width: 26px !important; height: 26px !important; }
+.fs-talk.on, .fs-talk[data-state="rec"] { background: var(--accent); border-color: var(--accent); transform: scale(1.1); }
+.fs-talk[data-state="send"] { opacity: .7; }
+@media (orientation: landscape) {
+  .stage:fullscreen .fs-talk, .stage.fake-fs .fs-talk { display: grid; }
+  /* keep the pad clear of the talk button */
+  .stage:fullscreen .fs-ptz:has(.fs-talk) .fs-pad, .stage.fake-fs .fs-ptz:has(.fs-talk) .fs-pad { margin-right: 52px; margin-bottom: 40px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .app.embed .cv .stage .fs-talk { display: grid; }
+  .app.embed .cv .stage .fs-ptz:has(.fs-talk) .fs-pad { margin-right: 52px; margin-bottom: 40px; }
+}
+.cc-mic svg, .cc-mic .ic { width: clamp(26px, 6.4cqh, 46px) !important; height: clamp(26px, 6.4cqh, 46px) !important; }
+.cc-mic.xl svg, .cc-mic.xl .ic { width: clamp(48px, 14cqh, 72px) !important; height: clamp(48px, 14cqh, 72px) !important; }
+/* portrait talk button bigger; landscape talk button solid red, no outline */
+.cc-mic { width: clamp(84px, 22cqh, 132px); height: clamp(84px, 22cqh, 132px); }
+.cc-mic svg, .cc-mic .ic { width: clamp(34px, 8.6cqh, 54px) !important; height: clamp(34px, 8.6cqh, 54px) !important; }
+.cc .cc-pad { --padsz: clamp(136px, min(36cqh, 64cqw), 240px); }
+.fs-talk { border: 0; background: var(--accent); box-shadow: 0 4px 14px rgb(0 0 0 / .45); filter: none; }
+.fs-talk.on, .fs-talk[data-state="rec"] { background: var(--accent); box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 30%, transparent), 0 4px 14px rgb(0 0 0 / .45); }
+/* landscape talk button: red but a little see-through; solid while held */
+.fs-talk { background: color-mix(in srgb, var(--accent) 62%, transparent); box-shadow: 0 3px 10px rgb(0 0 0 / .3); }
+.fs-talk.on, .fs-talk[data-state="rec"] { background: var(--accent); }
+/* fullscreen PTZ more see-through */
+.fs-pad { background: rgb(0 0 0 / .2); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .18); }
+.fs-pad i { background: rgb(255 255 255 / .1); }
+.fs-pad button { color: rgb(255 255 255 / .85); filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); }
+.fs-pad button.on { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.fs-zoom input { background: rgb(255 255 255 / .3); }
+.fs-zoom input::-webkit-slider-thumb { background: color-mix(in srgb, var(--accent) 70%, transparent); }
+.fs-zoom input::-moz-range-thumb { background: color-mix(in srgb, var(--accent) 70%, transparent); }
+.fs-zoom span { opacity: .85; }

@@ -2,6 +2,14 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.21.2 / app 1.10.0 — 2026-12-19
+- **Phone app, camera page**: no more scrolling to reach the controls. The picture is back to a normal widescreen size on phones (2.21.1 had stretched it), and the Controls tab sizes itself to the space it has: a bigger talk button on top, then the pad, zoom slider, preset and speed, spread to fill the screen.
+- **Fullscreen PTZ**: on PTZ cameras the controls appear over the picture automatically in fullscreen: zoom slider on the left (drag up to zoom in), pad on the right, both see-through. Upright, they sit at the bottom within thumb reach.
+- **Phone turned sideways** (app): goes straight to the fullscreen view with the PTZ controls; turn it back upright for the timeline and Controls tab.
+- **Talk in landscape** (app): a see-through red talk button in the lower right corner, solid while held. Shown for any camera with talk.
+- **Haptics**: talk buttons buzz the moment you press them and tick when you let go. Needs app 1.10.0; older apps fall back to the page's own vibration where the phone allows it.
+- Fullscreen falls back to filling the screen with CSS where a web view can't go truly fullscreen.
+
 ## 2.21.1 — 2026-12-17
 - **Camera page, timeline**: the Find tab is gone (AI search is the button at the top of the rail). The date button beside the zoom slider is gone too, since the day chip on the timeline already opens the calendar; the zoom slider now fills the header.
 - **Camera page, under the picture**: the Recordings and Cameras tabs are removed, so the picture uses the full height. The space under it now holds only the pan, tilt & zoom controls, opened and closed with the PTZ button (or the card's X). Cameras without PTZ show no PTZ button and no controls.

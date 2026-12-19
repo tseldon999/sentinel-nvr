@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
+import * as Haptics from "expo-haptics";
 import { api, Config, webUrl } from "../../lib/api";
 import { TalkButton, useTalk } from "../../lib/TalkButton";
 import { C } from "../../lib/theme";
@@ -24,6 +25,8 @@ export default function CameraScreen() {
   const onMessage = (e: WebViewMessageEvent) => {
     let m: any; try { m = JSON.parse(e.nativeEvent.data); } catch { return; }
     if (m?.type === "hello" && m.talk) setPageTalk(true);
+    // Sentinel 2.21.2+ asks for a buzz the moment a talk button goes down or up (the page can't reliably vibrate itself).
+    if (m?.type === "haptic") m.kind === "release" ? Haptics.selectionAsync() : Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (m?.type === "talk" && m.camera === id) { setPageTalk(true); m.on ? talker.start() : talker.finish(); }
   };
   useEffect(() => {
@@ -33,7 +36,7 @@ export default function CameraScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <Stack.Screen options={{ title: name ?? "" }} />
-      <WebView ref={web} onMessage={onMessage} injectedJavaScriptBeforeContentLoaded={"window.SENTINEL_APP = { talk: 1 }; true;"}
+      <WebView ref={web} onMessage={onMessage} injectedJavaScriptBeforeContentLoaded={"window.SENTINEL_APP = { talk: 1, haptics: 1 }; true;"}
         showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} source={{ uri: src }} style={{ flex: 1, backgroundColor: C.bg }}
         allowsInlineMediaPlayback mediaPlaybackRequiresUserAction={false} mediaCapturePermissionGrantType="grant"
         sharedCookiesEnabled thirdPartyCookiesEnabled javaScriptEnabled domStorageEnabled allowsFullscreenVideo
