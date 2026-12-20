@@ -38,6 +38,8 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="event/[id]" options={{ title: "Event" }} />
           <Stack.Screen name="camera/[id]" options={{ title: "", headerTransparent: false }} />
+          <Stack.Screen name="add-cameras" options={{ presentation: "modal", headerShown: false }} />
+          <Stack.Screen name="add-camera-ip" options={{ headerShown: false }} />
         </Stack.Protected>
         <Stack.Protected guard={!session}>
           <Stack.Screen name="login" options={{ headerShown: false }} />

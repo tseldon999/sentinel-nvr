@@ -2,6 +2,13 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.22.0 / app 1.11.0 — 2026-12-19
+- **Adding cameras in the phone app, redone.** A **+** on the Cameras tab (and an Add cameras button when there are none) opens a native screen that starts scanning straight away with your saved camera login (`CAM_PASSWORD` in sentinel.env), so there's nothing to type. Cameras are listed with a live thumbnail and what they can do (resolution, PTZ, talk, doorbell), grouped by NVR or "On your network". Ones already in Sentinel show as Added; everything new is pre-ticked, and one button adds them all. It only asks for a login when there's no saved password or the cameras refuse it.
+- **Name and place them** (optional, right after adding): rename each camera, pick where it is (Front, Back, Side, Garage, Inside, or your existing groups), choose whether they record around the clock, and optionally notify only about people.
+- **Not listed? Add by IP address**: type one address (or tap one seen nearby that couldn't be added); Sentinel works out the model, streams, PTZ and talk, shows a live picture, and adds it. A Reolink NVR's address lists its channels to pick from.
+- New `POST /api/discover/quick` (needs the Change settings permission): the scan above, plus a re-read of any Reolink NVR Sentinel already records from, even on another subnet. The Cameras tab now refreshes when you come back to it.
+- Needs the new app build (1.11.0) for the phone screens.
+
 ## 2.21.3 — 2026-12-19
 - **Security: the admin password no longer shows in the update log.** install.sh used to end with "Login: admin / <password>", and because updates from the web UI run install.sh, that line landed in the update log under Settings → System. Now the password is only printed on a brand-new install in a terminal; updates say where it's kept instead. This update also scrubs it from the existing log, makes the log root-only, and the log shown in the UI hides any password lines.
 - **Security: wrong-password throttling.** After 5 wrong passwords from one address, that address has to wait 30 s, doubling with each further miss up to 15 minutes (a correct sign-in clears it). It covers the login page and HTTP basic auth, which had no limit at all before. Failed sign-ins are logged with the address and username. Behind a reverse proxy or tunnel, add its address to `server.trusted_proxies` (this machine is trusted by default) so the real caller's address is used.

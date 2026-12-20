@@ -1,3 +1,5 @@
+import { Pressable } from "react-native";
+import { router } from "expo-router";
 import { Tabs } from "expo-router/js-tabs";
 import { Ionicons } from "@expo/vector-icons";
 import { C } from "../../lib/theme";
@@ -14,7 +16,13 @@ export default function TabsLayout() {
       sceneStyle: { backgroundColor: C.bg },
     }}>
       <Tabs.Screen name="index" options={{ title: "Home", tabBarLabel: "Home", tabBarIcon: icon("home") }} />
-      <Tabs.Screen name="cameras" options={{ title: "Cameras", tabBarIcon: icon("grid") }} />
+      <Tabs.Screen name="cameras" options={{ title: "Cameras", tabBarIcon: icon("grid"),
+        headerRight: () => (
+          <Pressable onPress={() => router.push("/add-cameras")} hitSlop={8} accessibilityRole="button" accessibilityLabel="Add cameras"
+            style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", marginRight: 6 }}>
+            <Ionicons name="add" size={28} color={C.text} />
+          </Pressable>
+        ) }} />
       <Tabs.Screen name="events" options={{ title: "Events", tabBarIcon: icon("notifications") }} />
       <Tabs.Screen name="search" options={{ title: "Search", tabBarIcon: icon("sparkles") }} />
       <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings") }} />

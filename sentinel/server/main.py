@@ -2572,6 +2572,73 @@ async def discover_nvr(request: Request):
         raise HTTPException(400, str(e))
 
 
+def _reolink_hosts() -> set[str]:
+    """Reolink devices Sentinel already records from (NVRs included), so a quick scan can re-read them even on
+    another subnet."""
+    from urllib.parse import urlsplit
+    from .config import _expand_env
+    hosts = set()
+    for c in A().cfg.cameras.values():
+        u = _expand_env(c.record_url or "")
+        if "/Preview_" in u or "/h264Preview_" in u:
+            try:
+                if urlsplit(u).hostname:
+                    hosts.add(urlsplit(u).hostname)
+            except ValueError:
+                pass
+    return hosts
+
+
+@api.post("/api/discover/quick")
+async def discover_quick(request: Request):
+    """The phone app's Add cameras: scan with the saved camera login (CAM_PASSWORD in sentinel.env), and re-read any
+    Reolink NVR Sentinel already uses. {"host"?: "192.168.1.57", "username"?, "password"?} - host checks one address.
+    Answers {"needs_password": true} when there's no saved password and none was given, or every login was refused."""
+    from .discovery import discover, import_nvr
+    try:
+        b = await request.json()
+    except Exception:  # noqa: BLE001 - empty body
+        b = {}
+    saved = bool(os.environ.get("CAM_PASSWORD"))
+    user = str(b.get("username") or os.environ.get("CAM_USERNAME") or "admin")
+    pw = str(b.get("password") or ("{CAM_PASSWORD}" if saved else ""))
+    if not pw:
+        return {"needs_password": True, "saved_password": False, "cameras": []}
+    host = str(b.get("host") or "").strip()
+    known = _known_camera_hosts()
+    t0 = time.time()
+
+    def run():
+        if host:
+            try:
+                res = discover(user, pw, [f"{host}/32"], True, known)
+                rows = [r for r in res["cameras"] if r.get("ip") == host]
+            except ValueError as e:
+                return [], str(e)
+            if not rows or all(r.get("error") and not r.get("suggested") for r in rows):
+                try:  # a Reolink NVR / Home Hub that answers neither ONVIF nor RTSP on its own address
+                    rows = import_nvr(host, user, pw, None, None, known)["cameras"] or rows
+                except ValueError as e:
+                    if not rows:
+                        return [], str(e)
+            return rows, None
+        rows = discover(user, pw, None, True, known)["cameras"]
+        seen = {r.get("ip") for r in rows}
+        for h in sorted(_reolink_hosts() - seen):
+            try:
+                rows += import_nvr(h, user, pw, None, None, known)["cameras"]
+            except ValueError as e:
+                rows.append({"ip": h, "brand": "Reolink", "error": str(e), "auth_failed": "login" in str(e).lower()})
+        return rows, None
+
+    rows, err = await asyncio.to_thread(run)
+    refused = bool(rows) and all(r.get("auth_failed") for r in rows)
+    if err and not rows:
+        raise HTTPException(400, err)
+    return {"cameras": rows, "needs_password": refused, "saved_password": saved and not b.get("password"),
+            "username": user, "seconds": round(time.time() - t0, 1)}
+
+
 @api.post("/api/system/restart")
 def system_restart():
     A().restart()

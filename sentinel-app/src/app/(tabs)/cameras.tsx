@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -13,7 +13,8 @@ export default function Cameras() {
   const [status, setStatus] = useState<Record<string, any>>({});
   const { width } = useWindowDimensions();
   const cols = width > 700 ? 2 : 1;
-  useEffect(() => { api<Config>("api/config").then((c) => setCams(c.cameras)).catch(() => {}); }, []);
+  // Re-read on focus, so cameras added from the Add cameras screen show up straight away.
+  useFocusEffect(useCallback(() => { api<Config>("api/config").then((c) => setCams(c.cameras)).catch(() => {}); }, []));
   useFocusEffect(useCallback(() => {
     const iv = setInterval(() => setTick((t) => t + 1), 2000);
     const st = setInterval(() => api("api/status").then((s) => setStatus(Object.fromEntries(s.cameras.map((c: any) => [c.id, c])))).catch(() => {}), 4000);
@@ -21,7 +22,15 @@ export default function Cameras() {
   }, []));
   return (
     <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} key={cols} numColumns={cols} data={cams} keyExtractor={(c) => c.id} contentContainerStyle={{ padding: 10, gap: 10 }} columnWrapperStyle={cols > 1 ? { gap: 10 } : undefined}
-      ListEmptyComponent={<Text style={{ color: C.muted, textAlign: "center", marginTop: 60 }}>No cameras</Text>}
+      ListEmptyComponent={
+        <View style={{ alignItems: "center", marginTop: 80, gap: 14 }}>
+          <Ionicons name="videocam-outline" size={40} color={C.muted} />
+          <Text style={{ color: C.text2, fontSize: 15 }}>No cameras yet</Text>
+          <Pressable onPress={() => router.push("/add-cameras")} accessibilityRole="button"
+            style={{ height: 48, paddingHorizontal: 24, borderRadius: 99, backgroundColor: C.accent, justifyContent: "center" }}>
+            <Text style={{ color: "#fff", fontWeight: "600", fontSize: 15 }}>Add cameras</Text>
+          </Pressable>
+        </View>}
       renderItem={({ item: c }) => {
         const st = status[c.id];
         const objs: string[] = [...new Set<string>((st?.objects ?? []).map((o: any) => o.sub_label || o.label))];
