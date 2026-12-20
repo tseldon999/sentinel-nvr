@@ -40,10 +40,14 @@ SENTINEL_MQTT_PASSWORD=
 CAM_PASSWORD=
 EOF
   echo "    wrote $ETC/sentinel.env (web UI password generated)"
+  FRESH=1
 fi
 chmod 640 "$ETC/sentinel.env"; chgrp sentinel "$ETC/sentinel.env"
 chown -R sentinel:sentinel "$DATA" "$ETC"
 chown -R root:root "$APP"; chown -R sentinel:sentinel "$APP/models"
+# Older versions printed the admin password at the end of every update; scrub it from the update log.
+[ -f /var/log/sentinel-update.log ] && sed -i -E 's#(Login:[[:space:]]*[^[:space:]]+[[:space:]]*/[[:space:]]*)[^[:space:](]+.*$#\1(hidden)#' /var/log/sentinel-update.log
+chmod 600 /var/log/sentinel-update.log 2>/dev/null || true
 
 echo "==> go2rtc (live view, WebRTC, two-way talk)"
 mkdir -p "$APP/bin"
@@ -87,5 +91,11 @@ IP=$(hostname -I | awk '{print $1}')
 echo
 echo "Sentinel is running:  http://$IP:5080"
 echo "Secure (for talking): https://$IP:5443  (self-signed certificate: accept the warning once)"
-echo "  Login: admin / $(grep ^SENTINEL_PASSWORD= "$ETC/sentinel.env" | cut -d= -f2)"
+# Only show the generated password on a brand-new install. Updates from the web UI run this script too, and
+# their output is kept in the update log, which the UI displays.
+if [ "${FRESH:-0}" = 1 ] && [ -t 1 ]; then
+  echo "  Login: admin / $(grep ^SENTINEL_PASSWORD= "$ETC/sentinel.env" | cut -d= -f2)"
+else
+  echo "  Login: admin (password: SENTINEL_PASSWORD in $ETC/sentinel.env, or the one you set)"
+fi
 echo "  Config: $ETC/config.yml   Secrets: $ETC/sentinel.env   Logs: journalctl -u sentinel -f"

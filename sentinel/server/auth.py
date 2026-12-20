@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
+import logging
 import secrets
+import threading
 import time
 
 from .db import DB
@@ -48,6 +51,67 @@ def verify_password(pw: str, stored: str) -> bool:
         return False
 
 
+log = logging.getLogger("sentinel.auth")
+
+
+class Throttle:
+    """Failed sign-ins per client address. The first few misses are free; after that the address has to wait,
+    30 s doubling each further miss up to 15 minutes. A success clears it, and misses older than the window are forgotten.
+    Covers the login form and HTTP basic auth, so a password can't be guessed at internet speed."""
+    FREE, WINDOW, MAX_WAIT = 5, 900, 900
+
+    def __init__(self):
+        self._f: dict[str, list] = {}  # ip -> [misses, first miss, blocked until]
+        self._lock = threading.Lock()
+
+    def wait(self, ip: str) -> int:
+        """Seconds this address must still wait (0 = may try)."""
+        with self._lock:
+            e = self._f.get(ip)
+            return max(0, int(e[2] - time.time()) + 1) if e and e[2] > time.time() else 0
+
+    def fail(self, ip: str, who: str = "") -> None:
+        now = time.time()
+        with self._lock:
+            if len(self._f) > 5000:  # forget stale addresses
+                self._f = {k: v for k, v in self._f.items() if now - v[1] < self.WINDOW or v[2] > now}
+            e = self._f.get(ip)
+            if not e or (now - e[1] > self.WINDOW and e[2] <= now):
+                e = self._f[ip] = [0, now, 0.0]
+            e[0] += 1
+            if e[0] >= self.FREE:
+                e[2] = now + min(self.MAX_WAIT, 30 * 2 ** (e[0] - self.FREE))
+            n, until = e[0], e[2]
+        log.warning("Failed sign-in from %s%s (%d in a row)%s", ip, f" as {who!r}" if who else "", n,
+                    f"; blocked for {int(until - now)} s" if until > now else "")
+
+    def ok(self, ip: str) -> None:
+        with self._lock:
+            self._f.pop(ip, None)
+
+
+def client_ip(scope_client, headers, trusted: list | None = None) -> str:
+    """The caller's address. Behind a reverse proxy or tunnel on a trusted address (server.trusted_proxies, default
+    this machine only), use the address the proxy reports, so one attacker can't get every remote user blocked."""
+    peer = scope_client.host if scope_client else "unknown"
+    nets = []
+    for t in (trusted if trusted is not None else ["127.0.0.1/32", "::1/128"]):
+        try:
+            nets.append(ipaddress.ip_network(str(t), strict=False))
+        except ValueError:
+            pass
+    try:
+        is_trusted = any(ipaddress.ip_address(peer) in n for n in nets)
+    except ValueError:
+        is_trusted = False
+    if is_trusted:
+        fwd = headers.get("cf-connecting-ip") or headers.get("x-real-ip") or \
+            (headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+        if fwd:
+            return fwd
+    return peer
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -55,6 +119,7 @@ def _hash(token: str) -> str:
 class Auth:
     def __init__(self, db: DB, cfg):
         self.db, self.cfg = db, cfg
+        self.throttle = Throttle()
         db.execute("""CREATE TABLE IF NOT EXISTS tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
             hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created REAL NOT NULL,
@@ -209,8 +274,8 @@ class Auth:
         want = hmac.new(self._secret(), f"{path}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
         return hmac.compare_digest(want, str(sig))
 
-    def identify(self, headers, cookies, query) -> dict | None:
-        """Who's asking: a user dict, or None if not signed in."""
+    def identify(self, headers, cookies, query, ip: str = "unknown") -> dict | None:
+        """Who's asking: a user dict, or None if not signed in. ip is used to throttle wrong basic-auth passwords."""
         if not self.enabled:
             return self.owner()
         h = headers.get("authorization", "")
@@ -218,20 +283,27 @@ class Auth:
         if h.lower().startswith("bearer "):
             row = self.validate(h[7:].strip())
         elif h.lower().startswith("basic "):
+            if self.throttle.wait(ip):
+                return None
             try:
                 u, _, p = base64.b64decode(h[6:]).decode().partition(":")
-                return self.check_password(u, p)
             except Exception:  # noqa: BLE001
                 return None
+            who = self.check_password(u, p)
+            if who:
+                self.throttle.ok(ip)
+            else:
+                self.throttle.fail(ip, u)
+            return who
         row = row or self.validate(cookies.get(SESSION_COOKIE)) or self.validate(query.get("token"))
         return self.user(row["user_id"]) if row else None
 
-    def request_ok(self, headers, cookies, query, path: str | None = None) -> bool:
+    def request_ok(self, headers, cookies, query, path: str | None = None, ip: str = "unknown") -> bool:
         if not self.enabled:
             return True
         if path and self.signed_ok(path, query):
             return True
-        return self.identify(headers, cookies, query) is not None
+        return self.identify(headers, cookies, query, ip) is not None
 
 
 def can(user: dict | None, perm: str, camera: str | None = None) -> bool:

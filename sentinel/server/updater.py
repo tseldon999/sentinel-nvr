@@ -172,10 +172,18 @@ def start_install(storage: str) -> dict:
     return {"ok": True, "target": target}
 
 
+_SECRET_LINE = re.compile(r"(Login:\s*\S+\s*/\s*)\S+|((?:PASSWORD|TOKEN|SECRET|KEY)[A-Z_]*=)\S+", re.I)
+
+
+def redact(text: str) -> str:
+    """Hide passwords in the update log. Before 2.21.3, install.sh ended by printing the admin login."""
+    return _SECRET_LINE.sub(lambda m: (m.group(1) or m.group(2)) + "••••••", text)
+
+
 def log_tail(lines: int = 60) -> str:
     try:
         with open(LOG_FILE, errors="replace") as f:
-            return "".join(f.readlines()[-lines:])
+            return redact("".join(f.readlines()[-lines:]))
     except OSError:
         return ""
 

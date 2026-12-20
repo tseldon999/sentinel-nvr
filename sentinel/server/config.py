@@ -51,7 +51,9 @@ def slugify(text: str) -> str:
 
 
 DEFAULTS = {
-    "server": {"host": "0.0.0.0", "port": 5080, "https_port": 5443, "tls_cert": None, "tls_key": None},
+    "server": {"host": "0.0.0.0", "port": 5080, "https_port": 5443, "tls_cert": None, "tls_key": None,
+               # Reverse proxies / tunnels whose X-Forwarded-For / CF-Connecting-IP is believed (for sign-in throttling).
+               "trusted_proxies": ["127.0.0.1/32", "::1/128"]},
     "auth": {"username": None, "password": None},
     "storage": {"path": "/var/lib/sentinel", "retain_days": 14, "event_retain_days": 30,
                 "min_free_gb": 20, "segment_seconds": 10, "pre_capture": 5, "post_capture": 5,

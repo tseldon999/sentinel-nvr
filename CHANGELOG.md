@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.21.3 — 2026-12-19
+- **Security: the admin password no longer shows in the update log.** install.sh used to end with "Login: admin / <password>", and because updates from the web UI run install.sh, that line landed in the update log under Settings → System. Now the password is only printed on a brand-new install in a terminal; updates say where it's kept instead. This update also scrubs it from the existing log, makes the log root-only, and the log shown in the UI hides any password lines.
+- **Security: wrong-password throttling.** After 5 wrong passwords from one address, that address has to wait 30 s, doubling with each further miss up to 15 minutes (a correct sign-in clears it). It covers the login page and HTTP basic auth, which had no limit at all before. Failed sign-ins are logged with the address and username. Behind a reverse proxy or tunnel, add its address to `server.trusted_proxies` (this machine is trusted by default) so the real caller's address is used.
+- Security headers on every response (`X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, so a `?token=` link is never passed on to other sites), and the phone app's sign-in cookie is marked Secure over HTTPS.
+
 ## 2.21.2 / app 1.10.0 — 2026-12-19
 - **Phone app, camera page**: no more scrolling to reach the controls. The picture is back to a normal widescreen size on phones (2.21.1 had stretched it), and the Controls tab sizes itself to the space it has: a bigger talk button on top, then the pad, zoom slider, preset and speed, spread to fill the screen.
 - **Fullscreen PTZ**: on PTZ cameras the controls appear over the picture automatically in fullscreen: zoom slider on the left (drag up to zoom in), pad on the right, both see-through. Upright, they sit at the bottom within thumb reach.

@@ -5,6 +5,8 @@
 server:
   host: 0.0.0.0
   port: 5080
+  # trusted_proxies: [127.0.0.1/32, ::1/128]   # reverse proxy / tunnel addresses whose X-Forwarded-For or
+  #                                            # CF-Connecting-IP is believed, so sign-in throttling sees real callers
 
 auth:                       # sign-in for the web UI, API and mobile app. Leave blank to disable (LAN only!)
   username: admin

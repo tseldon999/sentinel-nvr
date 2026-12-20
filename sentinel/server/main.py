@@ -596,6 +596,12 @@ def needs(method: str, path: str) -> tuple[str | None, dict]:
     return None, {}
 
 
+def ip_of(conn) -> str:
+    """Client address of a request or websocket, through a trusted proxy if there is one."""
+    from .auth import client_ip
+    return client_ip(conn.client, conn.headers, (app_state.cfg.server.get("trusted_proxies") if app_state else None))
+
+
 def user_of(request) -> dict | None:
     return getattr(request.state, "user", None)
 
@@ -617,7 +623,7 @@ async def auth_mw(request: Request, call_next):
             (path.startswith("/api/cameras/") and path.endswith("/export.mp4"))
         if signable and app_state.auth.signed_ok(path, request.query_params):
             return await call_next(request)
-        user = app_state.auth.identify(request.headers, request.cookies, request.query_params)
+        user = app_state.auth.identify(request.headers, request.cookies, request.query_params, ip_of(request))
         if user is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         request.state.user = user
@@ -638,6 +644,15 @@ async def auth_mw(request: Request, call_next):
             return JSONResponse({"error": "forbidden", "detail": f"Your account isn't allowed to: {what.lower()}"
                                  + (" on this camera" if cam and perm in user["perms"] else "")}, status_code=403)
     return await call_next(request)
+
+
+@api.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    # Pages can carry ?token= (the phone app's sign-in link); never send it on to other sites.
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    return resp
 
 
 def A() -> App:
@@ -1505,7 +1520,7 @@ from .auth import SESSION_COOKIE, SESSION_DAYS  # noqa: E402
 def auth_status(request: Request):
     from .auth import public_user
     a = A()
-    u = a.auth.identify(request.headers, request.cookies, request.query_params)
+    u = a.auth.identify(request.headers, request.cookies, request.query_params, ip_of(request))
     return {"auth_required": a.auth.enabled, "authenticated": u is not None,
             "username": u["username"] if u else None, "me": public_user(u) if u else None,
             "version": sentinel_version()}
@@ -1517,10 +1532,18 @@ async def login(request: Request):
     a = A()
     if not a.auth.enabled:
         return {"ok": True, "token": None}
-    who = a.auth.check_password(str(body.get("username", "")).strip(), str(body.get("password", "")))
+    ip = ip_of(request)
+    wait = a.auth.throttle.wait(ip)
+    if wait:
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {wait // 60} min {wait % 60} s.",
+                            headers={"Retry-After": str(wait)})
+    username = str(body.get("username", "")).strip()
+    who = a.auth.check_password(username, str(body.get("password", "")))
     if not who:
+        a.auth.throttle.fail(ip, username[:40])
         await asyncio.sleep(1)  # slow down guessing
         raise HTTPException(401, "Wrong username or password")
+    a.auth.throttle.ok(ip)
     name = str(body.get("device") or request.headers.get("user-agent", "browser"))[:80]
     token = a.auth.create(name, "session", SESSION_DAYS, who["id"])
     resp = JSONResponse({"ok": True, "token": token})
@@ -1545,7 +1568,8 @@ def session_from_token(request: Request, next: str = "/"):
     tok = request.query_params.get("token")
     resp = RedirectResponse(next if next.startswith("/") else "/")
     if tok and A().auth.validate(tok):
-        resp.set_cookie(SESSION_COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax")
+        resp.set_cookie(SESSION_COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
+                        secure=request.url.scheme == "https")
     return resp
 
 
@@ -1639,7 +1663,7 @@ async def change_my_password(request: Request):
 async def live_ws(ws: WebSocket, src: str):
     from .auth import can
     a = A()
-    u = a.auth.identify(ws.headers, ws.cookies, ws.query_params)
+    u = a.auth.identify(ws.headers, ws.cookies, ws.query_params, ip_of(ws))
     if not u:
         await ws.close(code=4401)
         return
@@ -2083,7 +2107,7 @@ async def talk_ws(ws: WebSocket, cam_id: str):
     message, as binary messages, and closes (or sends "stop") when done."""
     from .auth import can
     a = A()
-    if not can(a.auth.identify(ws.headers, ws.cookies, ws.query_params), "talk", cam_id):
+    if not can(a.auth.identify(ws.headers, ws.cookies, ws.query_params, ip_of(ws)), "talk", cam_id):
         await ws.close(code=4401)
         return
     cam = a.cameras.get(cam_id)
