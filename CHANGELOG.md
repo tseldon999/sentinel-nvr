@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.22.1 — 2026-12-20
+- **Phone app, camera page**: the Timeline / Detections / Controls tabs now sit right under the video controls, with the timeline's zoom slider below them, directly above the timeline it zooms. The slider only shows on the Timeline tab (it was already hidden on Controls), so the tab bar no longer moves when you switch tabs. The browser layout is unchanged.
+
 ## 2.22.0 / app 1.11.0 — 2026-12-19
 - **Adding cameras in the phone app, redone.** A **+** on the Cameras tab (and an Add cameras button when there are none) opens a native screen that starts scanning straight away with your saved camera login (`CAM_PASSWORD` in sentinel.env), so there's nothing to type. Cameras are listed with a live thumbnail and what they can do (resolution, PTZ, talk, doorbell), grouped by NVR or "On your network". Ones already in Sentinel show as Added; everything new is pre-ticked, and one button adds them all. It only asks for a login when there's no saved password or the cameras refuse it.
 - **Name and place them** (optional, right after adding): rename each camera, pick where it is (Front, Back, Side, Garage, Inside, or your existing groups), choose whether they record around the clock, and optionally notify only about people.

@@ -1233,6 +1233,7 @@ function CameraView(root, parts, q) {
     tabs.forEach((b, j) => b.classList.toggle("on", j === i));
     vtHost.hidden = i !== 0; detList.hidden = i !== 1; if (ctlBox) ctlBox.hidden = i !== 2;
     cvEl.classList.toggle("ctl-tab", !!ctlBox && i === 2);
+    if (EMBED) rhead.hidden = i !== 0;  // the zoom slider only zooms the timeline
     if (i === 1) loadDetections(); if (i === 0) vt.draw();
     if (i === 2 && ctlBox) ctlBox.onShow?.();
     if (user) setLayout(EMBED ? "cvTabApp" : "cvTab", i);
@@ -1310,11 +1311,14 @@ function CameraView(root, parts, q) {
     return box;
   }
   const collapseBtn = h("button", { class: "icon-btn sm tl-collapse", title: "Hide the timeline", html: icon("chev-right"), onclick: () => setCollapsed(true) });
-  const right = h("div", { class: "cv-right" },
+  const rhead = h("div", { class: "rhead" },
+    h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), collapseBtn);
+  const rtabs = h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs));
+  // In the phone app the tabs come first and the zoom slider sits under them, right above the timeline it zooms
+  // (and only on the Timeline tab). The browser keeps the slider on top.
+  const right = h("div", { class: "cv-right" + (EMBED ? " tabs-first" : "") },
     h("button", { class: "tl-open", title: "Show the timeline", onclick: () => setCollapsed(false) }, iconEl("calendar", "ic sm"), h("span", {}, "Timeline")),
-    h("div", { class: "rhead" },
-      h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), collapseBtn),
-    h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs)), rbody);
+    ...(EMBED ? [rtabs, rhead] : [rhead, rtabs]), rbody);
 
   // detections tab
   let rowEls = [];
