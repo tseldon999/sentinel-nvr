@@ -14,6 +14,7 @@ const SETTINGS_NAV = [
   ["ai", "robot", "AI", "Describe events and search with Ollama, OpenAI, Claude or Gemini."],
   ["faces", "face", "Faces & plates", "Face recognition and licence plates."],
   ["mqtt", "mqtt", "MQTT & Home Assistant", "Broker connection and discovery."],
+  ["network", "globe", "Network & remote access", "Ports, HTTPS and running behind a reverse proxy."],
   ["Plugins"],
   ["plugin-reolink", "puzzle", "Reolink", "Lights, sirens, presets and chimes for Reolink cameras and NVRs, directly or through Home Assistant."],
   ["Access"],
@@ -44,14 +45,18 @@ async function SettingsView(root, parts) {
   const body = h("div", { class: "s-body" });
   wrap.append(nav, body);
   root.append(wrap);
-  root.style.overflow = "hidden";
-  onCleanup(() => (root.style.overflow = ""));
+  // On the web the page card scrolls inside the window. In the phone app (Android preferences) the page is one long list,
+  // so the view itself has to scroll; hiding its overflow there cut every page off at the bottom of the screen.
+  if (!EMBED) {
+    root.style.overflow = "hidden";
+    onCleanup(() => (root.style.overflow = ""));
+  }
   if (!sec) return;
   if (can("settings")) { try { SETTINGS = await api("api/settings"); } catch (e) { body.append(h("div", { class: "empty" }, e.message)); return; } }
   else SETTINGS = { sections: {}, cameras: {} };
   const back = innerWidth <= 760 ? h("button", { class: "pill sm", icon: "back", style: { margin: "0 0 12px 8px" }, onclick: () => go("#/settings") }, "Settings") : null;
   const fn = { account: AccountPage, appearance: AppearancePage, notifications: NotificationsPage, cameras: CamerasPage, detection: DetectionPage,
-    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, backup: BackupPage, updates: UpdatesPage, logs: LogsPage, users: UsersPage, "plugin-reolink": ReolinkPluginPage }[sec];
+    recording: RecordingPage, live: LivePage, ai: AIPage, faces: FacesPage, mqtt: MqttPage, network: NetworkPage, backup: BackupPage, updates: UpdatesPage, logs: LogsPage, users: UsersPage, "plugin-reolink": ReolinkPluginPage }[sec];
   if (back) body.append(back);
   fn ? fn(body, parts.slice(2)) : body.append(h("div", { class: "empty" }, "Not found"));
   // Page header: the title each page adds, with its one-line description underneath.
@@ -418,14 +423,45 @@ async function NotificationsPage(body) {
   };
   body.append(sGroup("Phones", "Each phone signed in to the Sentinel app, and what it's sent. Cameras set their own rules too, under Settings → Cameras.", devBox));
   load();
+  if (can("settings")) {
+    // Firebase: Sentinel sends to Android phones itself, signed with this key. No Expo account needed.
+    const keyBlock = secBlock("Service-account key", h("div", { class: "muted" }, "Checking…"));
+    const card = $(".s-card", keyBlock) || keyBlock;
+    const stat = { fill: (...kids) => fill(card, ...kids, file) };
+    const file = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async (e) => {
+      const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+      try { await api("api/settings/push/fcm", { method: "PUT", body: await f.text(), headers: { "Content-Type": "application/json" } }); note("Firebase key saved and accepted by Google"); }
+      catch (ex) { errToast(ex); }
+      drawFcm();
+    } });
+    const drawFcm = async () => {
+      let st; try { st = await api("api/settings/push/fcm"); } catch (e) { stat.fill(h("div", { class: "muted" }, e.message)); return; }
+      stat.fill(
+        h("div", { class: "field inline" },
+          h("div", {}, h("label", {}, st.configured ? "Firebase key added" : "No Firebase key yet"),
+            h("div", { class: "help" }, st.configured ? `Project ${st.project_id} · ${st.client_email}` : "Android phones can't get notifications until you add one.")),
+          h("i", { class: "dot", style: { background: st.configured ? "var(--good)" : "var(--warn)" } })),
+        h("div", { class: "actions" },
+          h("button", { class: "pill" + (st.configured ? "" : " primary"), icon: "upload", onclick: () => file.click() }, st.configured ? "Replace key" : "Upload key file"),
+          st.configured && h("button", { class: "pill danger", onclick: async () => {
+            if (await confirmBox("Remove the Firebase key? Android phones stop getting notifications until you add one again.", "Remove")) { await api("api/settings/push/fcm", { method: "DELETE" }); drawFcm(); } } }, "Remove")));
+    };
+    const steps = h("ol", { style: { marginTop: "4px", marginBottom: "8px", paddingLeft: "20px", lineHeight: "1.6" } },
+      h("li", {}, "Open the Firebase console, pick your project, then the gear → Project settings → Service accounts."),
+      h("li", {}, "Click Generate new private key. A .json file downloads."),
+      h("li", {}, "Upload that file here. Sentinel checks it with Google straight away. (google-services.json is a different file: it goes into the app build.)"));
+    body.append(sGroup("Firebase", "Sentinel sends notifications to Android phones through Google's Firebase, signed with your project's key. The key stays on this machine.",
+      keyBlock, secBlock("Where to get it", steps)));
+    drawFcm();
+  }
   const draft = deep(SETTINGS.sections.push);
-  body.append(sGroup("Delivery", "Notifications go through Expo's push service to Apple and Google, so they arrive within a second or two even when the app is closed.",
+  body.append(sGroup("Delivery", "Android phones get notifications through Firebase (above) within a second or two, even when the app is closed.",
     secBlock("Push service",
       formField({ k: "enabled", l: "Send push notifications", t: "bool" }, draft),
       formField({ k: "cooldown", l: "Cooldown per camera & object (s)", t: "number", h: "Stops a person walking around from sending ten notifications" }, draft)),
     secBlock("Away from home",
       formField({ k: "public_url", l: "Public URL", t: "text", p: "https://nvr.example.com", h: "Optional. Lets phones load pictures when you're away from home" }, draft),
-      formField({ k: "expo_access_token", l: "Expo access token", t: "password", h: "Optional. Only if you turned on enhanced push security in your Expo project" }, draft),
+      formField({ k: "expo_access_token", l: "Expo access token", t: "password", h: "Optional, for older app builds that registered through Expo. Only if you turned on enhanced push security there" }, draft),
       h("div", { class: "actions" }, h("button", { class: "pill primary", onclick: () => saveSection("push", draft) }, "Save delivery")))));
   const bn = S.ui.browserNotify ||= { enabled: false, cameras: [], labels: [] };
   const en = h("input", { type: "checkbox", onchange: async (e) => {
@@ -1070,6 +1106,55 @@ function MqttPage(body) {
         h: "Off unless you don't use Home Assistant's Reolink integration. Sentinel would read every camera's settings from the NVR every 5 minutes, and Reolink NVRs struggle with that." }] }] },
   ]);
 }
+// ============================================================================ network & remote access
+function NetworkPage(body) {
+  const draft = sectionPage(body, "Network & remote access", "server", [
+    { group: "Ports", desc: "Sentinel answers on two ports. Keep the HTTP port on your home network; give the outside world only the HTTPS one, through a reverse proxy.", subs: [
+      { title: "Listening", fields: [
+        { k: "port", l: "HTTP port", t: "number", step: 1, h: "Plain, unencrypted. Fine at home; never forward it from your router." },
+        { k: "https_port", l: "HTTPS port", t: "number", step: 1, h: "Encrypted. This is the port to point a reverse proxy at. 0 turns it off." }] }] },
+    { group: "Reverse proxy", desc: "A reverse proxy (Nginx Proxy Manager, Caddy, Traefik, a Cloudflare tunnel…) passes on the real visitor's address and whether they used HTTPS. Sentinel only believes that from the addresses listed here, so nobody else can fake it.", subs: [
+      { title: "Trusted proxies", fields: [
+        { k: "trusted_proxies", l: "Proxy addresses", t: "list", p: "127.0.0.1, ::1, 192.168.1.10",
+          h: "Your proxy's IP address, or a range like 192.168.1.0/24, separated by commas. Keep 127.0.0.1 and ::1 if the proxy or a Cloudflare tunnel runs on this same machine." }] }] },
+    { group: "Certificate", desc: "Left empty, Sentinel makes its own certificate for the HTTPS port. That's fine behind a reverse proxy: the proxy shows visitors its own trusted certificate.", subs: [
+      { title: "Your own certificate (optional)", fields: [
+        { k: "tls_cert", l: "Certificate file", t: "text", p: "Not set: Sentinel's own", h: "Full path on the Sentinel machine, e.g. /etc/sentinel/tls/fullchain.pem" },
+        { k: "tls_key", l: "Key file", t: "text", p: "Not set: Sentinel's own", h: "Full path on the Sentinel machine, e.g. /etc/sentinel/tls/privkey.pem" }] }] },
+  ], { note: "Sentinel restarts to apply these" });
+  if (typeof draft.trusted_proxies === "string") draft.trusted_proxies = draft.trusted_proxies.split(",").map((x) => x.trim()).filter(Boolean);
+
+  // How this page reached Sentinel: the quickest way to check a proxy is set up right.
+  const out = h("div", { style: { display: "contents" } }, h("div", { class: "muted" }, "Checking…"));
+  const line = (label, value, bad) => h("div", { class: "field" }, h("label", {}, label), h("div", { style: { paddingTop: "6px", color: bad ? "var(--bad)" : "" } }, value));
+  const check = async () => {
+    let c;
+    try { c = await api("api/system/connection"); } catch (e) { fill(out, h("div", { class: "muted" }, e.message)); return; }
+    const rows = [
+      line("This page", `${c.scheme === "https" ? "HTTPS (encrypted)" : "HTTP (not encrypted)"} · ${c.host || ""}`),
+      line("Reached Sentinel", c.via_proxy ? `Through the trusted proxy at ${c.via_proxy}` : "Directly"),
+      line("Your address, as Sentinel sees it", c.client || "unknown"),
+    ];
+    if (c.untrusted_forwarding) rows.push(line("Proxy not trusted",
+      `This request carries reverse-proxy headers but came from ${c.client}, which isn't in Proxy addresses. If that's your proxy, add ${c.client} above and save.`, true));
+    else if (c.via_proxy && c.scheme !== "https") rows.push(line("Proxy says HTTP",
+      "The proxy reports a plain HTTP visit. Turn on HTTPS (Force SSL / a certificate) on the proxy for this address.", true));
+    fill(out, ...rows);
+  };
+  const how = h("ol", { style: { marginTop: "4px", marginBottom: "8px", paddingLeft: "20px", lineHeight: "1.6" } },
+    h("li", {}, "On your proxy, add a host for your Sentinel address with a real certificate (e.g. Let's Encrypt)."),
+    h("li", {}, `Forward it to https://<this machine's IP>:${draft.https_port || 5443}. The certificate on that hop is Sentinel's own, so tell the proxy not to verify it: in Nginx Proxy Manager just choose scheme "https"; in Caddy add tls_insecure_skip_verify; in Traefik insecureSkipVerify.`),
+    h("li", {}, "Turn on websocket support (live view, talk and live updates use websockets)."),
+    h("li", {}, "Add the proxy's IP address under Proxy addresses above, then open Sentinel through the proxy: This connection should say HTTPS, through the trusted proxy."),
+    h("li", {}, "On your router, forward port 443 to the proxy, never to Sentinel's ports directly."));
+  // Put the check and the how-to above the save bar.
+  const bar = $(":scope > .s-save", body);
+  body.insertBefore(sGroup("Check", "Open this page through your proxy to see what Sentinel receives.",
+    secBlock("This connection", out, h("div", { class: "actions" }, h("button", { class: "pill", icon: "refresh", onclick: check }, "Check again"))),
+    secBlock("Setting up a reverse proxy", how)), bar);
+  check();
+}
+
 function BackupPage(body) {
   const file = h("input", { type: "file", accept: ".zip", hidden: true, onchange: async (e) => {
     const f = e.target.files[0]; if (!f) return;

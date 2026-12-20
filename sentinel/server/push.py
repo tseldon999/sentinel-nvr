@@ -1,16 +1,137 @@
-"""Push notifications to the Sentinel companion app via the Expo push service (FCM on Android, APNs on iOS)."""
+"""Push notifications to the Sentinel companion app.
+
+Android phones register their own Firebase (FCM) address ("fcm:<token>") and Sentinel sends to Firebase directly,
+signed with the Firebase service-account key uploaded under Settings -> Notifications. Phones registered with an
+Expo push token (older app builds, iOS) still go through Expo's push service.
+"""
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import os
 import queue
 import threading
 import time
 
 import httpx
 
+from .config import CONFIG_PATH
+
 log = logging.getLogger("sentinel.push")
 EXPO_URL = "https://exp.host/--/api/v2/push/send"
+EXPO_PREFIXES = ("ExponentPushToken[", "ExpoPushToken[")
+FCM_PREFIX = "fcm:"
+FCM_KEY_FILE = os.path.join(os.path.dirname(CONFIG_PATH), "fcm-service-account.json")
+FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+
+
+def check_service_account(sa: dict) -> None:
+    """Raise ValueError unless this looks like a Firebase service-account key (not google-services.json)."""
+    if not isinstance(sa, dict):
+        raise ValueError("That isn't a JSON object")
+    if "project_info" in sa and "client" in sa:
+        raise ValueError("That's google-services.json (it goes in the app build). Upload the service-account private key from "
+                         "Firebase → Project settings → Service accounts → Generate new private key")
+    if sa.get("type") != "service_account":
+        raise ValueError("That isn't a service-account key (its \"type\" should be \"service_account\")")
+    for k in ("project_id", "private_key", "client_email"):
+        if not sa.get(k):
+            raise ValueError(f"The key file is missing \"{k}\"")
+
+
+class FCM:
+    """Firebase Cloud Messaging HTTP v1, authorised with a service-account key (OAuth2 JWT bearer, RS256)."""
+
+    def __init__(self, client: httpx.Client, path: str = FCM_KEY_FILE):
+        self.client, self.path = client, path
+        self._sa, self._mtime, self._tok, self._exp = None, None, None, 0.0
+        self._lock = threading.Lock()
+
+    def account(self) -> dict | None:
+        try:
+            m = os.path.getmtime(self.path)
+        except OSError:
+            self._sa = self._mtime = None
+            return None
+        if m != self._mtime:
+            try:
+                with open(self.path) as f:
+                    sa = json.load(f)
+                check_service_account(sa)
+                self._sa, self._tok = sa, None
+            except (OSError, ValueError) as e:
+                log.warning("Firebase key %s unusable: %s", self.path, e)
+                self._sa = None
+            self._mtime = m
+        return self._sa
+
+    def status(self) -> dict:
+        sa = self.account()
+        return {"configured": bool(sa), "project_id": (sa or {}).get("project_id"), "client_email": (sa or {}).get("client_email")}
+
+    def _access_token(self) -> str:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        sa = self.account()
+        if not sa:
+            raise RuntimeError("No Firebase key yet: upload it under Settings → Notifications → Firebase")
+        with self._lock:
+            if self._tok and time.time() < self._exp - 120:
+                return self._tok
+            now = int(time.time())
+            uri = sa.get("token_uri") or "https://oauth2.googleapis.com/token"
+            b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")  # noqa: E731
+            enc = lambda o: b64(json.dumps(o, separators=(",", ":")).encode())  # noqa: E731
+            signing = enc({"alg": "RS256", "typ": "JWT"}) + b"." + enc(
+                {"iss": sa["client_email"], "scope": FCM_SCOPE, "aud": uri, "iat": now, "exp": now + 3600})
+            key = serialization.load_pem_private_key(sa["private_key"].encode(), password=None)
+            jwt = (signing + b"." + b64(key.sign(signing, padding.PKCS1v15(), hashes.SHA256()))).decode()
+            r = self.client.post(uri, data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": jwt})
+            if r.status_code != 200:
+                raise RuntimeError(f"Google refused the Firebase key ({r.status_code}): {r.text[:200]}")
+            j = r.json()
+            self._tok, self._exp = j["access_token"], now + int(j.get("expires_in", 3600))
+            return self._tok
+
+    @staticmethod
+    def build(token: str, m: dict) -> dict:
+        """An Expo-style message (to/title/body/data/channelId/richContent...) as an FCM v1 message for expo-notifications.
+        The app's own data goes in data.body as JSON, which is where expo-notifications reads it from. With a picture the
+        message carries a notification part too, as Android only shows pictures from that."""
+        channel = m.get("channelId") or "events"
+        data = {"title": m.get("title") or "", "message": m.get("body") or "", "channelId": channel,
+                "body": json.dumps(m.get("data") or {}, separators=(",", ":"))}
+        if m.get("categoryId"):
+            data["categoryId"] = m["categoryId"]
+        msg = {"token": token, "data": data,
+               "android": {"priority": "HIGH" if m.get("priority", "high") == "high" else "NORMAL", "ttl": f"{int(m.get('ttl') or 3600)}s"}}
+        img = (m.get("richContent") or {}).get("image")
+        if img:
+            msg["notification"] = {"title": data["title"], "body": data["message"], "image": img}
+            an = {"channel_id": channel, "image": img}
+            if m.get("sound"):
+                an["sound"] = "default"
+            msg["android"]["notification"] = an
+        return {"message": msg}
+
+    def send(self, token: str, m: dict) -> tuple[bool, str, bool]:
+        """-> (sent, error, phone gone). The phone is gone when Firebase says the address no longer exists."""
+        sa = self.account()
+        url = f"https://fcm.googleapis.com/v1/projects/{(sa or {}).get('project_id')}/messages:send"
+        try:
+            r = self.client.post(url, json=self.build(token, m), headers={"Authorization": f"Bearer {self._access_token()}"})
+        except Exception as e:  # noqa: BLE001
+            return False, str(e)[:300], False
+        if r.status_code == 200:
+            return True, "", False
+        try:
+            err = r.json().get("error") or {}
+        except ValueError:
+            err = {}
+        codes = {d.get("errorCode") for d in err.get("details") or [] if isinstance(d, dict)}
+        gone = r.status_code == 404 or "UNREGISTERED" in codes
+        return False, f"Firebase {r.status_code}: {err.get('message') or r.text[:200]}", gone
 
 
 class Push:
@@ -29,6 +150,7 @@ class Push:
         self.last_sent: dict[tuple, float] = {}
         self.stats = {"sent": 0, "errors": 0, "last_error": ""}
         self.client = httpx.Client(timeout=10)
+        self.fcm = FCM(self.client)
         threading.Thread(target=self._worker, name="push", daemon=True).start()
 
     # ------------------------------------------------------------------ devices
@@ -93,7 +215,27 @@ class Push:
                  "channelId": "system", "data": {"notice_id": n["id"], "kind": n["kind"], "camera": n.get("camera")}} for d in devs]
         self._post(msgs)
 
-    def _post(self, msgs: list[dict]):
+    def _post(self, msgs: list[dict]) -> list[str]:
+        """Send to every phone, Firebase or Expo by how it registered. Returns the errors (also kept in stats)."""
+        errors: list[str] = []
+        for m in [m for m in msgs if m["to"].startswith(FCM_PREFIX)]:
+            ok, err, gone = self.fcm.send(m["to"][len(FCM_PREFIX):], m)
+            if ok:
+                self.stats["sent"] += 1
+                continue
+            self.stats["errors"] += 1
+            self.stats["last_error"] = err
+            errors.append(err)
+            if gone:
+                log.info("Removing a phone Firebase no longer knows about")
+                self.remove(m["to"])
+        msgs = [m for m in msgs if m["to"].startswith(EXPO_PREFIXES)]
+        if msgs:
+            errors += self._post_expo(msgs)
+        return errors
+
+    def _post_expo(self, msgs: list[dict]) -> list[str]:
+        errors: list[str] = []
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.cfg.get("expo_access_token"):
             headers["Authorization"] = f"Bearer {self.cfg['expo_access_token']}"
@@ -106,8 +248,10 @@ class Push:
                         self.remove(msg["to"])
                     self.stats["last_error"] = res.get("message", "")[:300]
                     self.stats["errors"] += 1
+                    errors.append(self.stats["last_error"])
                 else:
                     self.stats["sent"] += 1
+        return errors
 
     def camera_rule(self, ev: dict) -> dict:
         """The camera's own notification rules (camera settings → Phone notifications)."""
@@ -266,4 +410,6 @@ class Push:
             msg["richContent"] = {"image": img}
             msg["data"] = {"image": img, "camera": recent[0]["camera"]}
             msg["body"] = "Test notification ✔ with the latest snapshot"
-        self._post([msg])
+        errors = self._post([msg])
+        if errors:
+            raise RuntimeError(errors[0])

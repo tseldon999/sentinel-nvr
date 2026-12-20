@@ -1648,7 +1648,7 @@ html.prefs .s-thumb { width: 68px; height: 42px; border-radius: 10px; object-fit
 html.prefs .s-tbl .s-badge { font-size: 11.5px; padding: 2px 8px; border-radius: 8px; margin-top: 4px; }
 html.prefs .s-tbl td[colspan] { padding: 24px; }
 html.prefs .s-card > :not(.field):not(.actions), html.prefs .s-body > .empty, html.prefs .s-group > :not(.s-ghead):not(.s-sec) { margin-left: 24px; margin-right: 24px; }
-html.prefs .actions { border: 0 !important; padding: 6px 24px 12px; margin: 0; }
+html.prefs .actions, html.prefs .settings .s-sec .actions { border: 0 !important; padding: 6px 24px 12px; margin: 0; }
 html.prefs .actions .pill.primary { background: var(--accent); color: #fff; }
 html.prefs .list-row { padding-left: 0; padding-right: 0; }
 html.prefs .s-sec > :not(.s-sec-head):not(.s-card) { margin-left: 24px; margin-right: 24px; }

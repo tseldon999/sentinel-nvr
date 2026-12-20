@@ -43,16 +43,23 @@ export async function registerForPush(): Promise<string | null> {
   let { status } = await Notifications.getPermissionsAsync();
   if (status !== "granted") ({ status } = await Notifications.requestPermissionsAsync());
   if (status !== "granted") return null;
-  const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-  if (!projectId) throw new PushSetupError("This copy of the app was built without an Expo project ID, so it can't receive notifications yet.");
   let token: string;
   try {
-    token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+    if (Platform.OS === "android") {
+      // Android: the phone's own Firebase address. Sentinel sends to Firebase directly with its service-account key,
+      // so no Expo account or project is involved; the build only needs google-services.json.
+      token = "fcm:" + String((await Notifications.getDevicePushTokenAsync()).data);
+    } else {
+      const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+      if (!projectId) throw new PushSetupError("This copy of the app was built without an Expo project ID, so it can't receive notifications yet.");
+      token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+    }
   } catch (e: any) {
+    if (e instanceof PushSetupError) throw e;
     const m = String(e?.message ?? e);
-    if (/firebase|FCM|google-services|FirebaseApp/i.test(m))
+    if (/firebase|FCM|google-services|FirebaseApp|SERVICE_NOT_AVAILABLE|MISSING_INSTANCEID/i.test(m))
       throw new PushSetupError("This copy of the app was built without Firebase, which Android needs for notifications.");
-    throw new Error(`Couldn't get a notification address from Expo: ${m}`);
+    throw new Error(`Couldn't get a notification address: ${m}`);
   }
   await api("api/push/register", { json: { token, name: Device.deviceName ?? "Phone", platform: `${Platform.OS} ${Device.osVersion ?? ""}`.trim(), base_url: getSession()?.server ?? "" } });
   const s = getSession();

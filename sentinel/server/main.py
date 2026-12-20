@@ -2285,8 +2285,9 @@ async def ai_test(request: Request):
 async def push_register(request: Request):
     b = await request.json()
     token = str(b.get("token", ""))
-    if not token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
-        raise HTTPException(400, "expected an Expo push token")
+    from .push import EXPO_PREFIXES, FCM_PREFIX
+    if not (token.startswith(EXPO_PREFIXES) or (token.startswith(FCM_PREFIX) and 20 < len(token) < 4096)):
+        raise HTTPException(400, "expected an Expo push token or fcm:<Firebase token>")
     base = str(b.get("base_url") or "").strip()[:200]
     A().push.register(token, str(b.get("name") or "Phone")[:80], str(b.get("platform") or ""), base if base.startswith(("http://", "https://")) else "",
                       (user_of(request) or {}).get("id") or 0)
@@ -2315,7 +2316,47 @@ def _my_device(request, token: str):
 
 @api.get("/api/push/devices")
 def push_devices(request: Request):
-    return {"devices": _my_devices(request), "stats": A().push.stats}
+    return {"devices": _my_devices(request), "stats": A().push.stats, "fcm": A().push.fcm.status()}
+
+
+@api.get("/api/settings/push/fcm")
+def fcm_status():
+    return A().push.fcm.status()
+
+
+@api.put("/api/settings/push/fcm")
+async def fcm_upload(request: Request):
+    """The Firebase service-account key (JSON), used to send to Android phones. Kept next to config.yml, readable by root only."""
+    from .push import FCM_KEY_FILE, check_service_account
+    raw = await request.body()
+    if len(raw) > 64 * 1024:
+        raise HTTPException(400, "That file is too big to be a Firebase key")
+    try:
+        sa = json.loads(raw)
+        check_service_account(sa)
+    except ValueError as e:
+        raise HTTPException(400, str(e) if not isinstance(e, json.JSONDecodeError) else "That file isn't JSON")
+    tmp = FCM_KEY_FILE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(sa, f)
+    os.replace(tmp, FCM_KEY_FILE)
+    st = A().push.fcm.status()
+    try:  # prove the key works: ask Google for an access token now, rather than at the first doorbell press
+        await asyncio.to_thread(A().push.fcm._access_token)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Saved, but Google didn't accept it: {e}")
+    return {"ok": True, **st}
+
+
+@api.delete("/api/settings/push/fcm")
+def fcm_delete():
+    from .push import FCM_KEY_FILE
+    try:
+        os.remove(FCM_KEY_FILE)
+    except FileNotFoundError:
+        pass
+    return {"ok": True}
 
 
 @api.put("/api/push/devices")
@@ -2330,7 +2371,10 @@ async def push_update(request: Request):
 async def push_test(request: Request):
     tok = (await request.json())["token"]
     _my_device(request, tok)
-    await asyncio.to_thread(A().push.test, tok)
+    try:
+        await asyncio.to_thread(A().push.test, tok)
+    except RuntimeError as e:
+        raise HTTPException(502, f"The notification wasn't sent. {e}")
     return {"ok": True}
 
 
@@ -2389,6 +2433,35 @@ def _providers() -> list[str]:
         return ["CPUExecutionProvider"]
 
 
+def _check_server(b: dict) -> None:
+    """Refuse server settings that would leave Sentinel unreachable or that aren't what they look like."""
+    def port(v, name, zero_ok=False):
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{name} must be a number")
+        if (zero_ok and n == 0) or 1 <= n <= 65535:
+            return n
+        raise HTTPException(400, f"{name} must be between 1 and 65535" + (" (or 0 for off)" if zero_ok else ""))
+    p = port(b.get("port", 5080), "HTTP port")
+    hp = port(b.get("https_port", 0) or 0, "HTTPS port", zero_ok=True)
+    if hp and hp == p:
+        raise HTTPException(400, "The HTTP and HTTPS ports must be different")
+    tp = b.get("trusted_proxies") or []
+    if isinstance(tp, str):
+        tp = [x.strip() for x in tp.replace("\n", ",").split(",") if x.strip()]
+        b["trusted_proxies"] = tp
+    _, bad = proxy_nets(tp)
+    if bad:
+        raise HTTPException(400, "Not an IP address or range: " + ", ".join(bad))
+    for k in ("tls_cert", "tls_key"):
+        v = b.get(k)
+        if v and not os.path.isfile(str(v)):
+            raise HTTPException(400, f"{'Certificate' if k == 'tls_cert' else 'Key'} file not found: {v}")
+    if bool(b.get("tls_cert")) != bool(b.get("tls_key")):
+        raise HTTPException(400, "Give both a certificate and a key file, or neither (Sentinel then makes its own)")
+
+
 @api.put("/api/settings/{section}")
 async def put_settings(section: str, request: Request):
     if section not in SECTIONS:
@@ -2396,6 +2469,8 @@ async def put_settings(section: str, request: Request):
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(400, "expected an object")
+    if section == "server":
+        _check_server(body)
     c = A().cfg
     raw = dict(c.raw_unexpanded or {})
     raw[section] = _unmask(body, c.effective_section(section))
@@ -2639,6 +2714,20 @@ async def discover_quick(request: Request):
             "username": user, "seconds": round(time.time() - t0, 1)}
 
 
+@api.get("/api/system/connection")
+def system_connection(request: Request):
+    """How this request reached Sentinel: for checking a reverse proxy from the Network settings page."""
+    s = A().cfg.server
+    via = request.scope.get("sentinel_proxy")
+    fwd = {k: request.headers[k] for k in ("x-forwarded-proto", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "x-forwarded-host")
+           if k in request.headers}
+    return {"scheme": request.url.scheme, "client": request.client.host if request.client else None,
+            "via_proxy": via, "host": request.headers.get("host"), "forwarded_headers": fwd,
+            "untrusted_forwarding": bool(fwd) and not via,
+            "port": int(s.get("port") or 0), "https_port": int(s.get("https_port") or 0),
+            "custom_cert": bool(s.get("tls_cert") and s.get("tls_key")), "trusted_proxies": s.get("trusted_proxies") or []}
+
+
 @api.post("/api/system/restart")
 def system_restart():
     A().restart()
@@ -2802,6 +2891,12 @@ async def http_error(_: Request, exc: HTTPException):
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
 
+# Outermost: a trusted reverse proxy's X-Forwarded-* headers are applied before anything else looks at the request.
+from .proxy import ForwardedMiddleware, parse_nets as proxy_nets  # noqa: E402
+api.add_middleware(ForwardedMiddleware, trusted=lambda: (app_state.cfg.server.get("trusted_proxies") if app_state else None)
+                   or cfg.server.get("trusted_proxies") or [])
+
+
 def run():
     import uvicorn
     logging.basicConfig(level=os.environ.get("SENTINEL_LOG", "INFO"),
@@ -2811,7 +2906,8 @@ def run():
     logbuf.install(cfg.storage["path"], logging.getLogger().level)
     host, port = cfg.server["host"], int(cfg.server["port"])
     https_port = int(cfg.server.get("https_port") or 0)
-    servers = [uvicorn.Server(uvicorn.Config(api, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5))]
+    servers = [uvicorn.Server(uvicorn.Config(api, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5,
+                                             proxy_headers=False))]
     if https_port:
         # A second, HTTPS listener: browsers only allow the microphone (two-way talk) on secure pages.
         try:
@@ -2820,10 +2916,15 @@ def run():
                 from .tls import ensure_cert
                 cert, key = ensure_cert(os.path.join(cfg.storage["path"], ".tls"))
             servers.append(uvicorn.Server(uvicorn.Config(api, host=host, port=https_port, log_level="warning", lifespan="off",
-                                                         ssl_certfile=cert, ssl_keyfile=key, timeout_graceful_shutdown=5)))
-            logging.getLogger("sentinel").info("HTTPS on port %d (for two-way talk in the browser)", https_port)
+                                                         ssl_certfile=cert, ssl_keyfile=key, timeout_graceful_shutdown=5,
+                                                         proxy_headers=False)))
+            logging.getLogger("sentinel").info("HTTPS on port %d (two-way talk in the browser; point a reverse proxy here)", https_port)
         except Exception as e:  # noqa: BLE001
             logging.getLogger("sentinel").warning("HTTPS listener not started: %s", e)
+
+    nets, bad = proxy_nets(cfg.server.get("trusted_proxies"))
+    if bad:
+        logging.getLogger("sentinel").warning("Ignoring trusted_proxies entries that aren't addresses: %s", ", ".join(bad))
 
     async def serve_all():
         await asyncio.gather(*(s.serve() for s in servers))

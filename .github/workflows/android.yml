@@ -2,7 +2,8 @@
 # Runs when the app changes on main, or by hand: Actions → "Android app" → Run workflow.
 #
 # Optional repository secrets (Settings → Secrets and variables → Actions):
-#   EXPO_PROJECT_ID          EAS project ID (npx eas-cli init) - needed for push notifications
+#   EXPO_PROJECT_ID          optional - only for iOS / Expo push tokens. Android push uses Firebase directly:
+#                            Sentinel sends with the service-account key uploaded in Settings -> Notifications
 #   GOOGLE_SERVICES_JSON     contents of Firebase's google-services.json - needed for push on Android
 name: Android app
 

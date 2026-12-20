@@ -1,5 +1,5 @@
 // Extends app.json with values that come from the build environment (GitHub Actions secrets or your shell):
-//   EXPO_PROJECT_ID       - your EAS project ID (needed for push notifications)
+//   EXPO_PROJECT_ID       - optional EAS project ID (only iOS uses Expo push; Android talks to Firebase directly)
 //   google-services.json  - Firebase config in this folder (needed for push on Android)
 //   ANDROID_VERSION_CODE  - set by CI so each build installs over the last
 const fs = require("fs");

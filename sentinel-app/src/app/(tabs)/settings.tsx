@@ -70,6 +70,8 @@ export default function Settings() {
         summary: "Face recognition and licence plates", open: page("Faces & plates", "#/settings/faces") },
       { key: "mqtt", perm: "settings", icon: "home", color: "#41bdf5", title: "MQTT & Home Assistant", words: "broker discovery hass ha",
         summary: st?.mqtt?.enabled ? (st.mqtt.connected ? "Connected" : "Not connected") : "Broker connection and discovery", open: page("MQTT & Home Assistant", "#/settings/mqtt") },
+      { key: "network", perm: "settings", icon: "globe", color: "#41bdf5", title: "Network & remote access", words: "ports https ssl reverse proxy nginx caddy traefik cloudflare remote outside certificate",
+        summary: "Ports, HTTPS and reverse proxy", open: page("Network & remote access", "#/settings/network") },
       { key: "reolink", perm: "settings", icon: "extension-puzzle", color: "#f5b13d", title: "Reolink", words: "lights siren presets chime nvr plugin",
         summary: "Lights, sirens, presets and chimes", open: page("Reolink", "#/settings/plugin-reolink") },
     ]],
