@@ -154,32 +154,56 @@ function DetectionsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
 const KINDS = [["person", "People"], ["vehicle", "Vehicles"], ["animal", "Animals"], ["package", "Packages"]] as const;
 const SAMPLE: Record<string, string> = { person: "person", vehicle: "car", animal: "dog", package: "package" };
 
+// Option A (2.23): a tile per kind over a stacked bar chart of the period, coloured by kind.
+const KIND_C: Record<string, string> = { person: C.person, vehicle: C.vehicle, animal: C.animal, package: C.package };
 function CountsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
-  const [counts, setCounts] = useState<Record<string, number> | null>(null);
+  const [evs, setEvs] = useState<Event[] | null>(null);
   const period = w.o.period ?? "today";
   const slot = Math.floor(ctx.tick / 30);
+  const now = Date.now() / 1000;
+  const mid = new Date(); mid.setHours(0, 0, 0, 0);
+  const start = period === "24h" ? now - 86400 : period === "7d" ? mid.getTime() / 1000 - 6 * 86400 : mid.getTime() / 1000;
   useEffect(() => {
-    const now = Date.now() / 1000;
-    const mid = new Date(); mid.setHours(0, 0, 0, 0);
-    const after = period === "24h" ? now - 86400 : period === "7d" ? now - 7 * 86400 : mid.getTime() / 1000;
-    api<Event[]>(`api/events?after=${after}&limit=500`).then((evs) => {
-      const c: Record<string, number> = {};
-      evs.forEach((e) => { const k = kindOf(e.label); c[k] = (c[k] ?? 0) + 1; });
-      setCounts(c);
-    }).catch(() => {});
+    api<Event[]>(`api/events?after=${start}&limit=1000`).then(setEvs).catch(() => {});
   }, [period, slot]);
+  const counts: Record<string, number> = {};
+  const daily = period === "7d";
+  const n = daily ? 7 : 24, span = daily ? 86400 : 3600;
+  const buckets: Record<string, number>[] = Array.from({ length: n }, () => ({}));
+  (evs ?? []).forEach((e) => {
+    const k = kindOf(e.label); counts[k] = (counts[k] ?? 0) + 1;
+    const b = Math.min(n - 1, Math.max(0, Math.floor((e.start - start) / span)));
+    buckets[b][k] = (buckets[b][k] ?? 0) + 1;
+  });
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const peak = Math.max(1, ...buckets.map((b) => Object.values(b).reduce((a, x) => a + x, 0)));
   const label = { today: "Today", "24h": "Last 24 hours", "7d": "Last 7 days" }[period as string] ?? "Today";
   const half = w.size === "half";
+  const axis = daily ? Array.from({ length: 7 }, (_, i) => new Date((start + i * 86400) * 1000).toLocaleDateString([], { weekday: "narrow" }))
+    : period === "24h" ? ["24h ago", "", "12h ago", "", "now"] : ["12a", "6a", "12p", "6p", "now"];
   return (
-    <Card title={w.title || label}>
-      <View style={[s.counts, half && { flexWrap: "wrap" }]}>
-        {KINDS.map(([k, l]) => (
-          <Pressable key={k} style={half ? [s.count, { flex: 0, width: "50%" }] : s.count} onPress={() => router.push({ pathname: "/events", params: { label: k === "person" || k === "package" ? k : "" } })}>
-            <Ionicons name={iconOf(SAMPLE[k]) as any} size={20} color={colorOf(SAMPLE[k])} />
-            <Text style={[s.countN, { color: colorOf(SAMPLE[k]) }]}>{counts ? counts[k] ?? 0 : "–"}</Text>
-            <Text style={s.countL}>{l}</Text>
-          </Pressable>
-        ))}
+    <Card title={w.title || label} right={<Text style={s.muted}>{evs ? `${total} detection${total === 1 ? "" : "s"}` : ""}</Text>}>
+      <View style={s.box}>
+        <View style={[s.kTiles, half && { flexWrap: "wrap" }]}>
+          {KINDS.map(([k, l]) => (
+            <Pressable key={k} style={[s.kTile, half && { flexBasis: "47%" }]} onPress={() => router.push({ pathname: "/events", params: { label: k === "person" || k === "package" ? k : "" } })}>
+              <Ionicons name={iconOf(SAMPLE[k]) as any} size={17} color={KIND_C[k]} />
+              <Text style={[s.kN, { color: KIND_C[k] }]}>{evs ? counts[k] ?? 0 : "–"}</Text>
+              <Text style={s.kL} numberOfLines={1}>{l}</Text>
+            </Pressable>))}
+        </View>
+        {!half && <>
+          <View style={s.bars}>
+            {buckets.map((b, i) => {
+              const t = Object.values(b).reduce((a, x) => a + x, 0);
+              return (
+                <View key={i} style={[s.bar, { height: t ? `${Math.max(8, (t / peak) * 100)}%` : 3, backgroundColor: t ? "transparent" : C.panel3 }]}>
+                  {KINDS.map(([k]) => b[k] ? <View key={k} style={{ flex: b[k], backgroundColor: KIND_C[k] }} /> : null)}
+                </View>);
+            })}
+          </View>
+          <View style={s.axis}>{axis.map((a, i) => <Text key={i} style={s.axisT}>{a}</Text>)}</View>
+        </>}
       </View>
     </Card>
   );
@@ -187,35 +211,64 @@ function CountsW({ w, ctx }: { w: Widget; ctx: Ctx }) {
 
 // ------------------------------------------------------------------ status
 const gb = (b: number) => b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`;
+const gib = (b: number) => `${(b / 2 ** 30).toFixed(b >= 10 * 2 ** 30 ? 0 : 1)}`;
+const upFor = (sec: number) => sec >= 86400 ? `${Math.floor(sec / 86400)}d` : sec >= 3600 ? `${Math.floor(sec / 3600)}h` : `${Math.max(1, Math.floor(sec / 60))}m`;
 
+/** A progress ring drawn with two clipped half-circles (no SVG needed). */
+function Ring({ p, color, size = 68, width = 7, children }: { p: number; color: string; size?: number; width?: number; children?: React.ReactNode }) {
+  const v = Math.max(0, Math.min(1, p || 0));
+  const half = (side: "r" | "l", deg: number) => (
+    <View style={{ position: "absolute", top: 0, left: side === "r" ? size / 2 : 0, width: size / 2, height: size, overflow: "hidden" }}>
+      <View style={{ position: "absolute", top: 0, left: side === "r" ? -size / 2 : 0, width: size, height: size, borderRadius: size / 2, borderWidth: width,
+        borderColor: "transparent", ...(side === "r" ? { borderTopColor: color, borderRightColor: color } : { borderBottomColor: color, borderLeftColor: color }),
+        transform: [{ rotate: `${-135 + deg}deg` }] }} />
+    </View>);
+  return (
+    <View style={{ width: size, height: size }}>
+      <View style={{ position: "absolute", width: size, height: size, borderRadius: size / 2, borderWidth: width, borderColor: C.panel3 }} />
+      {v > 0 && half("r", Math.min(v, 0.5) * 360)}
+      {v > 0.5 && half("l", (v - 0.5) * 360)}
+      <View style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }]}>{children}</View>
+    </View>
+  );
+}
+
+// Option A (2.23): four gauges, a health badge, and chips for cameras, live events and uptime.
 function StatusW({ w, ctx }: { w: Widget; ctx: Ctx }) {
   const st = ctx.status;
+  const sys = st?.system ?? {};
   const cams: any[] = st?.cameras ?? [];
-  const online = cams.filter((c) => c.status !== "offline").length;
+  const offline = cams.filter((c) => c.status === "offline");
   const used = st?.storage?.total ? st.storage.used / st.storage.total : 0;
+  const mem = sys.mem_total ? sys.mem_used / sys.mem_total : 0;
   const inf = st?.detector?.inference_ms;
-  const items = [
-    { ic: "videocam", v: st ? `${online}/${cams.length}` : "–", l: "Cameras online", bad: st && online < cams.length },
-    { ic: "radio-button-on", v: st ? String(st.active_events ?? 0) : "–", l: "Live events", hot: (st?.active_events ?? 0) > 0 },
-    { ic: "server", v: st?.storage?.total ? `${Math.round(used * 100)}%` : "–", l: st?.storage?.free ? `${gb(st.storage.free)} free` : "Storage", bad: used > 0.95 },
-    { ic: "hardware-chip", v: inf ? `${Math.round(inf)} ms` : st?.detector?.error ? "Off" : "–", l: "Detector" },
-  ];
+  const detOff = !inf && !!st?.detector?.error;
+  const issue = !st ? null : offline.length ? `${offline.length} camera${offline.length > 1 ? "s" : ""} offline` : used > 0.95 ? "Storage almost full" : detOff ? "Detector off" : null;
   const half = w.size === "half";
+  const gauges = [
+    { l: "CPU", v: sys.cpu_pct != null ? `${Math.round(sys.cpu_pct)}%` : "–", p: (sys.cpu_pct ?? 0) / 100, c: C.person, sub: sys.cpus ? `${sys.cpus} cores` : "" },
+    { l: "Memory", v: sys.mem_total ? `${Math.round(mem * 100)}%` : "–", p: mem, c: C.animal, sub: sys.mem_total ? `${gib(sys.mem_used)} / ${gib(sys.mem_total)} GB` : "" },
+    { l: "Storage", v: st?.storage?.total ? `${Math.round(used * 100)}%` : "–", p: used, c: used > 0.95 ? C.bad : C.vehicle, sub: st?.storage?.free ? `${gb(st.storage.free)} free` : "" },
+    { l: "Detector", v: inf ? `${Math.round(inf)} ms` : detOff ? "Off" : "–", p: inf ? Math.min(1, inf / 100) : 0, c: detOff ? C.bad : C.good, sub: sys.temp_c != null ? `${Math.round(sys.temp_c)} °C` : "" },
+  ];
   return (
-    <Card title={w.title || "System"}>
-      <View style={[s.counts, { flexWrap: "wrap" }]}>
-        {items.map((i) => (
-          <View key={i.l} style={[s.stat, { width: half ? "50%" : "25%" }]}>
-            <Ionicons name={i.ic as any} size={17} color={i.bad ? C.bad : i.hot ? C.accent : C.text2} />
-            <Text style={[s.countN, i.bad && { color: C.bad }]}>{i.v}</Text>
-            <Text style={s.countL} numberOfLines={1}>{i.l}</Text>
-          </View>
-        ))}
+    <Card title={w.title || "System"} right={st && <View style={[s.badge, issue ? s.badgeBad : s.badgeOk]}><Text style={[s.badgeT, { color: issue ? C.bad : C.good }]}>● {issue ?? "All good"}</Text></View>}>
+      <View style={s.box}>
+        <View style={[s.gauges, half && { flexWrap: "wrap", rowGap: 12 }]}>
+          {gauges.map((g) => (
+            <View key={g.l} style={[s.gauge, half && { flexBasis: "50%" }]}>
+              <Ring p={g.p} color={g.c}><Text style={s.gaugeV} numberOfLines={1} adjustsFontSizeToFit>{g.v}</Text></Ring>
+              <Text style={s.gaugeL}>{g.l}</Text>
+              {!!g.sub && <Text style={s.gaugeS} numberOfLines={1}>{g.sub}</Text>}
+            </View>))}
+        </View>
+        <View style={[s.chipRow, half && { flexWrap: "wrap", rowGap: 8 }]}>
+          <View style={[s.sChip, half && s.sChipHalf]}><View style={[s.dot, { backgroundColor: offline.length ? C.bad : C.good }]} /><Text style={s.sChipN}>{st ? `${cams.length - offline.length}/${cams.length}` : "–"}</Text><Text style={s.sChipT}>cameras</Text></View>
+          <View style={[s.sChip, half && s.sChipHalf]}><View style={[s.dot, { backgroundColor: (st?.active_events ?? 0) > 0 ? C.accent : C.muted }]} /><Text style={s.sChipN}>{st ? String(st.active_events ?? 0) : "–"}</Text><Text style={s.sChipT}>{half ? "live events" : "live"}</Text></View>
+          {!half && <View style={[s.sChip, { flex: 0.8 }]}><Ionicons name="time-outline" size={15} color={C.text2} /><Text style={s.sChipN}>{st?.uptime ? upFor(st.uptime) : "–"}</Text><Text style={s.sChipT}>up</Text></View>}
+        </View>
+        {offline.length > 0 && <Text style={[s.muted, { marginTop: 10, color: C.bad }]} numberOfLines={2}>Offline: {offline.map((c) => c.name).join(", ")}</Text>}
       </View>
-      {st && online < cams.length && (
-        <Text style={[s.muted, { marginTop: 8, color: C.bad }]} numberOfLines={2}>
-          Offline: {cams.filter((c) => c.status === "offline").map((c) => c.name).join(", ")}
-        </Text>)}
     </Card>
   );
 }
@@ -368,6 +421,29 @@ export function WidgetView({ w, ctx }: { w: Widget; ctx: Ctx }) {
 }
 
 export const s = StyleSheet.create({
+  // System and Today (Option A) sit in a box of their own
+  box: { backgroundColor: C.panel, borderRadius: 18, padding: 14 },
+  kTiles: { flexDirection: "row", gap: 6 },
+  kTile: { flex: 1, alignItems: "center", gap: 2, paddingVertical: 10, borderRadius: 12, backgroundColor: C.panel2 },
+  kN: { fontSize: 19, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  kL: { color: C.text2, fontSize: 11.5 },
+  bars: { flexDirection: "row", alignItems: "flex-end", gap: 3, height: 70, marginTop: 14 },
+  bar: { flex: 1, borderRadius: 3, overflow: "hidden", flexDirection: "column-reverse" },
+  axis: { flexDirection: "row", justifyContent: "space-between", marginTop: 6 },
+  axisT: { color: C.muted, fontSize: 10.5 },
+  gauges: { flexDirection: "row" },
+  gauge: { flex: 1, alignItems: "center" },
+  gaugeV: { color: C.text, fontSize: 14.5, fontWeight: "700", fontVariant: ["tabular-nums"], maxWidth: 52 },
+  gaugeL: { color: C.text2, fontSize: 12, marginTop: 6 },
+  gaugeS: { color: C.muted, fontSize: 11 },
+  chipRow: { flexDirection: "row", gap: 8, marginTop: 14 },
+  sChip: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: C.panel2, borderRadius: 12, paddingHorizontal: 10, height: 38 },
+  sChipHalf: { flexBasis: "100%" },
+  sChipN: { color: C.text, fontSize: 14.5, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  sChipT: { color: C.text2, fontSize: 13 },
+  badge: { paddingHorizontal: 10, height: 24, borderRadius: 12, justifyContent: "center" },
+  badgeOk: { backgroundColor: "#34d39922" }, badgeBad: { backgroundColor: "#ff4d5e22" },
+  badgeT: { fontSize: 12, fontWeight: "600" },
   // Widgets have no box of their own: the title and contents sit on the page and line up with the other widgets.
   card: { backgroundColor: "transparent", paddingVertical: 4, overflow: "hidden" },
   cardHead: { flexDirection: "row", alignItems: "center", height: 26, marginBottom: 10 },

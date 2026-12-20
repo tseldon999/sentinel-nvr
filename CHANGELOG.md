@@ -2,6 +2,13 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.23.0 / app 1.12.0 — 2026-12-20
+- **Android-style Settings in the phone app.** The Settings tab is a native Android settings list: large title, search (matches words inside each section too), rose section headers, and rows with a live summary (cameras online, storage free, detector speed, MQTT connected, version). Admin pages show only for users allowed to use them; Sign out and "Open full interface" are at the bottom.
+- **Every option from the web interface is in the app.** Each section opens Sentinel's own settings page shown as Android preferences: the setting's name with its current value underneath, switches on the right, a radio-list dialog for choices and a text dialog for text and numbers (with a slider for 0–1 scores). Changes still go through Discard / Save changes, shown as a floating bar. Cameras and Logs are laid out as phone lists, and the camera editor gets Android tabs. New options added to Sentinel appear in the app without an app update.
+- **App lock** and **Notifications on this phone** are now their own native screens with Android switches, choice dialogs and chips.
+- **Dashboard: new System and Today cards** (app). System shows gauges for CPU, memory, storage and detector speed, a health badge ("All good", or what's wrong), and chips for cameras online, live events and uptime, naming any offline camera. Today shows a tile per kind (people, vehicles, animals, packages) over a bar chart of the period, coloured by kind. Both work at half width.
+- Fixed: in app Settings, a change made in a dialog now always brings up the save bar, and an open dialog closes when you leave the page.
+
 ## 2.22.1 — 2026-12-20
 - **Phone app, camera page**: the Timeline / Detections / Controls tabs now sit right under the video controls, with the timeline's zoom slider below them, directly above the timeline it zooms. The slider only shows on the Timeline tab (it was already hidden on Controls), so the tab bar no longer moves when you switch tabs. The browser layout is unchanged.
 

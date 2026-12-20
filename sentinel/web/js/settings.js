@@ -57,6 +57,75 @@ async function SettingsView(root, parts) {
   // Page header: the title each page adds, with its one-line description underneath.
   const h1 = $(":scope > h1, :scope > .s-head", body), meta = SETTINGS_NAV.find((n) => n[0] === sec);
   if (h1 && meta && !parts[2] && !h1.nextElementSibling?.classList.contains("s-desc")) h1.after(h("p", { class: "s-desc" }, meta[3]));
+  if (EMBED) androidPrefs(body);
+}
+
+// ============================================================================ Android-style preferences (inside the phone app)
+/* The app shows each settings page under its own native header. Here every form row becomes an Android preference:
+   the setting's name with its current value underneath; tapping it opens a dialog (radio list for choices, a text box
+   for text and numbers, plus a slider for 0-1 values). The real controls are moved into the dialog and back, so every
+   option saves exactly as it does on the web. Rows added later (tabs, re-renders) are converted as they appear. */
+function androidPrefs(body) {
+  document.documentElement.classList.add("prefs");
+  const summaryOf = (ctl) => {
+    if (ctl.tagName === "SELECT") return ctl.selectedOptions[0]?.textContent || "Not set";
+    if (ctl.type === "password") return ctl.value ? "••••••••" : "Not set";
+    const v = (ctl.value ?? "").trim();
+    return v ? (ctl.tagName === "TEXTAREA" ? v.split("\n").filter(Boolean).join(", ") : v) : (ctl.placeholder ? `${ctl.placeholder}` : "Not set");
+  };
+  const fire = (el) => { el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
+  function openDialog(row, label, help, ctl, sum) {
+    const old = ctl.value;
+    const home = ctl.parentNode, next = ctl.nextSibling;
+    const close = (ok) => {
+      // Put the control back first, so the page (draft, "unsaved changes" bar) hears the change.
+      home.insertBefore(ctl, next); bg.remove();
+      if (!ok && ctl.value !== old) { ctl.value = old; fire(ctl); }
+      else if (ok && ctl.value !== old) fire(ctl);
+      sum.textContent = summaryOf(ctl);
+    };
+    let content;
+    if (ctl.tagName === "SELECT") {
+      // Android list preference: tap a choice and it's set at once.
+      content = h("div", { class: "ap-radios", role: "radiogroup" }, ...[...ctl.options].map((o) => h("button", { class: "ap-radio" + (o.selected ? " on" : ""), role: "radio", "aria-checked": String(o.selected),
+        onclick: () => { ctl.value = o.value; close(true); } }, h("i"), h("span", {}, o.textContent))));
+    } else {
+      const parts = [ctl];
+      const step = parseFloat(ctl.step), v = parseFloat(ctl.value);
+      if (ctl.type === "number" && step > 0 && step < 1 && v >= 0 && v <= 1) {
+        const r = h("input", { type: "range", class: "ap-range", min: 0, max: 1, step: step, value: v, oninput: (e) => { ctl.value = e.target.value; } });
+        ctl.addEventListener("input", () => (r.value = ctl.value));
+        parts.unshift(r);
+      }
+      content = h("div", { class: "ap-edit" }, ...parts);
+    }
+    const isList = ctl.tagName === "SELECT";
+    const bg = h("div", { class: "ap-scrim", onclick: (e) => e.target === bg && close(false) },
+      h("div", { class: "ap-dialog", role: "dialog", "aria-label": label }, h("h3", {}, label), help && h("p", {}, help), content,
+        h("div", { class: "ap-btns" }, h("button", { onclick: () => close(false) }, "Cancel"), !isList && h("button", { onclick: () => close(true) }, "OK"))));
+    document.body.append(bg);
+    if (!isList) setTimeout(() => { ctl.focus(); ctl.select?.(); }, 50);
+  }
+  function convert(field) {
+    if (field.dataset.ap || field.classList.contains("inline")) return;
+    const lab = $(":scope > label", field);
+    const ctl = $(":scope > input.in, :scope > select.in, :scope > textarea.in", field);
+    if (!lab || !ctl || ctl.type === "file") return;
+    field.dataset.ap = "1";
+    const help = $(":scope > .help", field)?.textContent || "";
+    const sum = h("span", { class: "ap-sum" }, summaryOf(ctl));
+    const btn = h("button", { class: "ap-row", type: "button", onclick: () => openDialog(field, lab.textContent, help, ctl, sum) },
+      h("b", {}, lab.textContent), sum);
+    ctl.addEventListener("input", () => (sum.textContent = summaryOf(ctl)));
+    ctl.addEventListener("change", () => (sum.textContent = summaryOf(ctl)));
+    field.classList.add("ap-field");
+    field.prepend(btn);
+  }
+  const scan = (root) => $$(".field", root).forEach(convert);
+  scan(body);
+  const mo = new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches?.(".field")) convert(n); scan(n); } });
+  mo.observe(body, { childList: true, subtree: true });
+  onCleanup(() => { mo.disconnect(); $$(".ap-scrim").forEach((d) => d.remove()); });
 }
 
 /** A sub-section: a titled card of setting rows. A leading <p> becomes its description. */

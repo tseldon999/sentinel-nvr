@@ -1559,3 +1559,119 @@ input.in, select.in, textarea.in, button.in { border: 1px solid var(--outline); 
 .fs-zoom input::-webkit-slider-thumb { background: color-mix(in srgb, var(--accent) 70%, transparent); }
 .fs-zoom input::-moz-range-thumb { background: color-mix(in srgb, var(--accent) 70%, transparent); }
 .fs-zoom span { opacity: .85; }
+
+/* ================================================================== Android preferences (2.23, Settings inside the phone app)
+   Flat list: rose category headers, rows with the name and current value, switches on the right, dialogs to edit. */
+html.prefs body { background: var(--bg); }
+html.prefs .app.embed .main, html.prefs .app.embed main { padding: 0; }
+html.prefs .settings { display: block; background: none; overflow: visible; height: auto; }
+html.prefs .s-nav, html.prefs .s-body > .pill.sm:first-child, html.prefs .s-body > h1, html.prefs .s-body > .s-head h1, html.prefs .s-desc { display: none !important; }
+html.prefs .s-body { padding: 0 0 96px; background: none; border-radius: 0; overflow: visible; }
+html.prefs .page { padding: 0; }
+/* headings */
+html.prefs .s-group { padding-top: 6px; margin: 0; border: 0; }
+html.prefs .s-ghead { padding: 18px 24px 2px; }
+html.prefs .s-ghead h2 { font-size: 14px; font-weight: 500; color: color-mix(in srgb, var(--accent) 45%, #fff); letter-spacing: .1px; }
+html.prefs .s-ghead p { font-size: 13.5px; color: var(--muted); margin-top: 4px; }
+html.prefs .s-sec { background: none; border: 0; border-radius: 0; margin: 0; }
+html.prefs .s-sec-head { padding: 18px 24px 4px; border: 0; background: none; }
+html.prefs .s-sec-head h6 { font-size: 14px; font-weight: 500; color: color-mix(in srgb, var(--accent) 45%, #fff); text-transform: none; letter-spacing: .1px; margin: 0; }
+html.prefs .s-group .s-sec-head h6 { color: var(--text-2); font-size: 13px; }
+html.prefs .s-sec-head p { font-size: 13.5px; color: var(--muted); margin: 4px 0 0; }
+html.prefs .s-card { padding: 0; background: none; border: 0; }
+/* rows */
+html.prefs .field { padding: 0; margin: 0; border: 0 !important; display: block; }
+html.prefs .field.ap-field > :not(.ap-row) { display: none !important; }
+html.prefs .ap-row { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; min-height: 72px; padding: 14px 24px; border: 0; background: none;
+  color: var(--text); text-align: left; font: inherit; cursor: pointer; justify-content: center; }
+html.prefs .ap-row:active { background: rgb(255 255 255 / .06); }
+html.prefs .ap-row b { font-size: 16.5px; font-weight: 400; line-height: 1.3; }
+html.prefs .ap-sum { font-size: 14px; color: var(--muted); line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* switch rows */
+html.prefs .field.inline { display: flex; align-items: center; gap: 16px; min-height: 72px; padding: 14px 24px; }
+html.prefs .field.inline > div:first-child { flex: 1; min-width: 0; }
+html.prefs .field.inline label:not(.switch) { font-size: 16.5px; font-weight: 400; color: var(--text); }
+html.prefs .field .help { font-size: 14px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+/* chips (pick several) and other free-form rows keep their controls, laid out like a preference */
+html.prefs .field:not(.ap-field):not(.inline) { padding: 14px 24px; }
+html.prefs .field:not(.ap-field):not(.inline) > label { display: block; font-size: 16.5px; color: var(--text); margin-bottom: 10px; font-weight: 400; }
+html.prefs .actions { padding: 6px 16px 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+html.prefs .actions .pill:not(.primary) { background: none; color: color-mix(in srgb, var(--accent) 45%, #fff); padding: 0 12px; }
+html.prefs .list-row, html.prefs .tbl td { border-color: var(--line) !important; }
+/* tabs (camera editor) */
+html.prefs .s-tabs { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+html.prefs .s-tabs button { height: 48px; border-radius: 0; padding: 0 14px; border-bottom: 3px solid transparent; }
+html.prefs .s-tabs button.on { color: color-mix(in srgb, var(--accent) 45%, #fff); border-bottom-color: var(--accent); }
+/* save bar: a bottom sheet strip */
+html.prefs .s-save { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); border: 0; border-radius: 16px; background: #2f2a2c;
+  padding: 10px 10px 10px 18px; box-shadow: 0 6px 20px rgb(0 0 0 / .5); z-index: 30; gap: 6px; }
+html.prefs .s-save .muted { display: none; }
+html.prefs .s-save .pill { height: 40px; background: none; color: color-mix(in srgb, var(--accent) 45%, #fff); padding: 0 12px; }
+html.prefs .s-save .pill.primary { background: var(--accent); color: #fff; padding: 0 18px; }
+/* dialogs */
+.ap-scrim { position: fixed; inset: 0; z-index: 3000; background: rgb(0 0 0 / .55); display: grid; place-items: center; padding: 24px; animation: fade .12s; }
+.ap-dialog { width: min(100%, 380px); max-height: 82vh; overflow-y: auto; background: #2a2628; border-radius: 28px; padding: 24px 0 12px; color: var(--text); }
+.ap-dialog h3 { margin: 0 24px 8px; font-size: 24px; font-weight: 400; line-height: 1.25; }
+.ap-dialog p { margin: 0 24px 14px; color: var(--text-2); font-size: 14px; line-height: 1.45; }
+.ap-radios { display: flex; flex-direction: column; padding: 4px 0; }
+.ap-radio { display: flex; align-items: center; gap: 18px; min-height: 52px; padding: 8px 24px; border: 0; background: none; color: var(--text); font: inherit; font-size: 16px; text-align: left; cursor: pointer; }
+.ap-radio:active { background: rgb(255 255 255 / .06); }
+.ap-radio i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #a59ca0; flex: none; }
+.ap-radio.on i { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 4px #2a2628; }
+.ap-edit { padding: 4px 24px 6px; display: flex; flex-direction: column; gap: 16px; }
+.ap-edit .in { width: 100%; height: 56px; border-radius: 4px 4px 0 0; border: 0; border-bottom: 2px solid var(--accent); background: rgb(255 255 255 / .06); padding: 0 16px; font-size: 16px; color: var(--text); box-shadow: none; }
+.ap-edit textarea.in { height: auto; min-height: 120px; padding: 14px 16px; }
+.ap-range { width: 100%; accent-color: var(--accent); }
+.ap-btns { display: flex; justify-content: flex-end; gap: 4px; padding: 14px 16px 2px; }
+.ap-btns button { border: 0; background: none; color: color-mix(in srgb, var(--accent) 45%, #fff); font: inherit; font-weight: 500; font-size: 15px; padding: 10px 14px; border-radius: 20px; cursor: pointer; }
+.ap-btns button:active { background: rgb(255 255 255 / .06); }
+/* Cameras page as an Android list */
+html.prefs .s-body > .s-head { display: flex !important; gap: 8px; padding: 14px 16px 6px; overflow-x: auto; scrollbar-width: none; flex-wrap: nowrap; }
+html.prefs .s-body > .s-head .spacer { display: none; }
+html.prefs .s-body > .s-head .pill { flex: none; height: 40px; border-radius: 20px; }
+html.prefs .s-tools { padding: 8px 16px 4px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+html.prefs .s-tools .s-filter { width: 100%; height: 48px; border-radius: 24px; background: var(--panel-2); border: 0; }
+html.prefs .s-tablewrap { overflow: visible; border: 0; margin: 4px 0 0; }
+html.prefs .s-tbl, html.prefs .s-tbl tbody, html.prefs .s-tbl td { display: block; width: auto; border: 0 !important; padding: 0; }
+html.prefs .s-tbl thead { display: none; }
+html.prefs .s-tbl tr { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; row-gap: 2px; padding: 12px 20px 12px 24px; align-items: center; }
+html.prefs .s-tbl tr:active { background: rgb(255 255 255 / .06); }
+html.prefs .s-tbl td:nth-child(1) { grid-column: 1; grid-row: 1; }
+html.prefs .s-tbl td:nth-child(2) { grid-column: 1; grid-row: 2; padding-left: 84px; font-size: 13.5px; }
+html.prefs .s-tbl td:nth-child(3), html.prefs .s-tbl td:nth-child(4) { display: none; }
+html.prefs .s-tbl td:nth-child(5) { grid-column: 1; grid-row: 3; padding-left: 84px; }
+html.prefs .s-tbl td:nth-child(5):empty, html.prefs .s-tbl td:nth-child(5) .row:empty { display: none; }
+html.prefs .s-tbl td:nth-child(6) { grid-column: 2; grid-row: 1 / span 3; }
+html.prefs .s-tbl td:nth-child(1) .row { gap: 16px !important; }
+html.prefs .s-tbl td:nth-child(1) b { font-size: 16.5px; font-weight: 400; }
+html.prefs .s-thumb { width: 68px; height: 42px; border-radius: 10px; object-fit: cover; background: var(--panel-2); }
+html.prefs .s-tbl .s-badge { font-size: 11.5px; padding: 2px 8px; border-radius: 8px; margin-top: 4px; }
+html.prefs .s-tbl td[colspan] { padding: 24px; }
+html.prefs .s-card > :not(.field):not(.actions), html.prefs .s-body > .empty, html.prefs .s-group > :not(.s-ghead):not(.s-sec) { margin-left: 24px; margin-right: 24px; }
+html.prefs .actions { border: 0 !important; padding: 6px 24px 12px; margin: 0; }
+html.prefs .actions .pill.primary { background: var(--accent); color: #fff; }
+html.prefs .list-row { padding-left: 0; padding-right: 0; }
+html.prefs .s-sec > :not(.s-sec-head):not(.s-card) { margin-left: 24px; margin-right: 24px; }
+html.prefs .s-card > .pill, html.prefs .s-card > button.pill { margin: 8px 24px 12px; }
+/* Logs: filters compact, each entry a block with the message under its time, level and source */
+html.prefs .s-tools.wrap { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+html.prefs .s-tools.wrap .s-filter { flex: 1 1 100%; }
+html.prefs .s-tools.wrap .s-seg { flex: 1 1 100%; justify-content: space-between; border: 0; background: var(--panel-2); height: 44px; }
+html.prefs .s-tools.wrap select.in { flex: 1 1 auto; width: auto; height: 40px; border-radius: 20px; }
+html.prefs .s-tools.wrap .spacer { display: none; }
+html.prefs .s-tools.wrap .pill { height: 40px; border-radius: 20px; flex: none; }
+html.prefs .log-box { border: 0; border-radius: 0; margin: 8px 0 0; background: none; }
+html.prefs .log-head { display: none; }
+html.prefs .log-row { display: grid; grid-template-columns: auto auto 1fr; gap: 2px 10px; padding: 12px 24px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+html.prefs .log-row .t { color: var(--muted); }
+html.prefs .log-row .src { color: var(--muted); }
+html.prefs .log-row .m { grid-column: 1 / -1; font-family: var(--font); font-size: 14.5px; color: var(--text); line-height: 1.4; word-break: break-word; }
+/* read-only rows (Installed v2.22.1, Status…): name with the value underneath, like a preference */
+html.prefs .field:not(.ap-field):not(.inline) > label { margin-bottom: 4px; }
+html.prefs .field:not(.ap-field):not(.inline) > label + :not(.row):not(.in):not(.chips):not(.ms):not(textarea):not(button) { font-size: 14px; color: var(--muted); }
+html.prefs .field:not(.ap-field):not(.inline) > label + .row { margin-top: 8px; }
+html.prefs .s-save > span:not(.muted) { font-size: 0; }
+html.prefs .s-save > span:not(.muted)::before { content: "Unsaved changes"; font-size: 14px; color: var(--text-2); }
+html.prefs .s-save .pill { padding: 0 10px; font-size: 14px; }
+html.prefs .s-save .pill.primary { padding: 0 16px; }
+html.prefs .s-save { position: fixed !important; left: 12px !important; right: 12px !important; width: auto !important; margin: 0 !important; bottom: calc(12px + env(safe-area-inset-bottom)) !important; }

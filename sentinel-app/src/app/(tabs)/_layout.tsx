@@ -25,7 +25,7 @@ export default function TabsLayout() {
         ) }} />
       <Tabs.Screen name="events" options={{ title: "Events", tabBarIcon: icon("notifications") }} />
       <Tabs.Screen name="search" options={{ title: "Search", tabBarIcon: icon("sparkles") }} />
-      <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings") }} />
+      <Tabs.Screen name="settings" options={{ title: "Settings", headerShown: false, tabBarIcon: icon("settings") }} />
     </Tabs>
   );
 }

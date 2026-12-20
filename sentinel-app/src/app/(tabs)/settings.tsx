@@ -1,161 +1,128 @@
-import { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { useCallback, useMemo, useState } from "react";
+import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
-import { api, Config, getSession, saveSession, webUrl } from "../../lib/api";
-import { registerForPush } from "../../lib/push";
-import * as Linking from "expo-linking";
-import { authenticate, getLockPrefs, LockPrefs, lockSupport, saveLockPrefs } from "../../lib/lock";
-import { C, title } from "../../lib/theme";
+import { router, useFocusEffect } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { api, Config, getSession, saveSession } from "../../lib/api";
+import { getLockPrefs } from "../../lib/lock";
+import { Category, Group, Row } from "../../lib/prefs";
+import { C } from "../../lib/theme";
 
-type Filters = { cameras?: string[]; labels?: string[]; zones_only?: boolean; system?: boolean; quiet?: { from?: string; to?: string; allow?: string[] } };
+/** Android-style Settings: phone-only settings are native screens; everything else opens Sentinel's own settings page,
+ *  shown as Android preferences, so every option the web interface has is here too. */
+type Me = { admin?: boolean; owner?: boolean; perms?: string[] };
+type Item = { key: string; icon: string; color: string; title: string; summary: string; words?: string; open: () => void; perm?: "settings" | "users" };
+
+const page = (title: string, hash: string) => () => router.push({ pathname: "/camera/[id]", params: { id: "_settings", name: title, hash } });
+const gb = (b: number) => b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`;
 
 export default function Settings() {
   const s = getSession();
-  const [cfg, setCfg] = useState<Config | null>(null);
-  const [token, setToken] = useState<string | null>(s?.pushToken ?? null);
-  const [enabled, setEnabled] = useState(true);
-  const [f, setF] = useState<Filters>({});
-  const [msg, setMsg] = useState("");
-  const [setup, setSetup] = useState<string | null>(null);
-  const tryRegister = async () => {
-    setSetup(null);
-    return registerForPush().catch((e) => { if (e?.setup) setSetup(e.message); else setMsg(e.message); return null; });
-  };
-  useEffect(() => {
-    api<Config>("api/config").then(setCfg).catch(() => {});
-    (async () => {
-      const t = token ?? (await tryRegister());
-      setToken(t);
-      if (!t) return;
-      const r = await api("api/push/devices").catch(() => null);
-      const d = r?.devices.find((x: any) => x.token === t);
-      if (d) { setEnabled(d.enabled); setF(d.filters ?? {}); }
-    })();
-  }, []);
-  const save = async (patch: Partial<{ enabled: boolean; filters: Filters }>) => {
-    if (!token) return;
-    await api("api/push/devices", { method: "PUT", json: { token, ...patch } }).then(() => setMsg("Saved")).catch((e) => setMsg(e.message));
-  };
-  const toggle = (key: "cameras" | "labels", v: string) => {
-    const cur = new Set(f[key] ?? []); cur.has(v) ? cur.delete(v) : cur.add(v);
-    const nf = { ...f, [key]: [...cur] }; setF(nf); save({ filters: nf });
-  };
+  const insets = useSafeAreaInsets();
+  const [cfg, setCfg] = useState<(Config & { me?: Me }) | null>(null);
+  const [st, setSt] = useState<any>(null);
+  const [push, setPush] = useState<any>(null);
+  const [q, setQ] = useState("");
+  const [lock, setLock] = useState(getLockPrefs());
+  useFocusEffect(useCallback(() => {
+    setLock(getLockPrefs());
+    api("api/config").then(setCfg).catch(() => {});
+    api("api/status").then(setSt).catch(() => {});
+    const tok = getSession()?.pushToken;
+    if (tok) api("api/push/devices").then((r) => setPush(r?.devices?.find((d: any) => d.token === tok) ?? null)).catch(() => {});
+  }, []));
+
+  const me: Me = cfg?.me ?? { admin: true, owner: true, perms: [] };
+  const can = (perm?: string) => !perm || me.admin || (me.perms ?? []).includes(perm);
+  const cams = cfg?.cameras ?? [];
+  const online = (st?.cameras ?? []).filter((c: any) => c.status !== "offline").length;
+  const det = st?.detector;
+  const f = push?.filters ?? {};
+
+  const groups: [string, Item[]][] = useMemo(() => [
+    ["This phone", [
+      { key: "lock", icon: "finger-print", color: "#9aa0ff", title: "App lock", words: "biometrics fingerprint face pin security",
+        summary: lock.enabled ? `On · locks ${lock.after ? `after ${lock.after >= 60 ? `${lock.after / 60} min` : `${lock.after} s`}` : "right away"}` : "Off", open: () => router.push("/settings-lock") },
+      { key: "phone", icon: "phone-portrait", color: "#ff8fa3", title: "Notifications on this phone", words: "push alerts quiet hours zones objects test",
+        summary: !s?.pushToken ? "Not set up" : push && !push.enabled ? "Off" : [f.cameras?.length ? `${f.cameras.length} camera${f.cameras.length > 1 ? "s" : ""}` : "All cameras",
+          f.quiet?.from && f.quiet?.to ? `quiet ${f.quiet.from}–${f.quiet.to}` : null].filter(Boolean).join(" · "), open: () => router.push("/settings-phone") },
+    ]],
+    ["You", [
+      { key: "account", icon: "person-circle", color: "#5b9bff", title: "Account", words: "password username api tokens sessions devices sign out",
+        summary: `${s?.username ?? "Signed in"} · password, API tokens, sessions`, open: page("Account", "#/settings/account") },
+      { key: "appearance", icon: "color-palette", color: "#e47be0", title: "Appearance", words: "theme dark light accent colour font density",
+        summary: "Theme, accent colour, density", open: page("Appearance", "#/settings/appearance") },
+      { key: "notifications", icon: "notifications", color: "#f5b13d", title: "Notifications", words: "devices rules quiet hours phones",
+        summary: "Phones, rules and quiet hours", open: page("Notifications", "#/settings/notifications") },
+    ]],
+    ["Sentinel", [
+      { key: "cameras", perm: "settings", icon: "videocam", color: "#34d399", title: "Cameras", words: "add scan nvr streams ptz talk zones doorbell chime",
+        summary: cams.length ? `${cams.length} camera${cams.length > 1 ? "s" : ""}${st ? ` · ${online} online` : ""}` : "Add cameras, streams, PTZ and talk", open: page("Cameras", "#/settings/cameras") },
+      { key: "detection", perm: "settings", icon: "eye", color: "#5b9bff", title: "Detection", words: "model yolo thresholds score tracking objects",
+        summary: det?.inference_ms ? `Detector ${Math.round(det.inference_ms)} ms · model, scores, tracking` : "Object model, thresholds and tracking", open: page("Detection", "#/settings/detection") },
+      { key: "recording", perm: "settings", icon: "server", color: "#f5b13d", title: "Recording & storage", words: "retention days disk space hardware decoding",
+        summary: st?.storage?.free ? `${gb(st.storage.free)} free · retention, disk, decoding` : "Retention, disk space and decoding", open: page("Recording & storage", "#/settings/recording") },
+      { key: "live", perm: "settings", icon: "mic", color: "#9aa0ff", title: "Live view & talk", words: "go2rtc webrtc restream two-way audio",
+        summary: "go2rtc, WebRTC and restreaming", open: page("Live view & talk", "#/settings/live") },
+      { key: "ai", perm: "settings", icon: "sparkles", color: "#e47be0", title: "AI", words: "ollama openai claude anthropic gemini describe search",
+        summary: cfg?.ai?.enabled ? "On · describe events and search" : "Describe events and search", open: page("AI", "#/settings/ai") },
+      { key: "faces", perm: "settings", icon: "happy", color: "#34d399", title: "Faces & plates", words: "face recognition licence license plates",
+        summary: "Face recognition and licence plates", open: page("Faces & plates", "#/settings/faces") },
+      { key: "mqtt", perm: "settings", icon: "home", color: "#41bdf5", title: "MQTT & Home Assistant", words: "broker discovery hass ha",
+        summary: st?.mqtt?.enabled ? (st.mqtt.connected ? "Connected" : "Not connected") : "Broker connection and discovery", open: page("MQTT & Home Assistant", "#/settings/mqtt") },
+      { key: "reolink", perm: "settings", icon: "extension-puzzle", color: "#f5b13d", title: "Reolink", words: "lights siren presets chime nvr plugin",
+        summary: "Lights, sirens, presets and chimes", open: page("Reolink", "#/settings/plugin-reolink") },
+    ]],
+    ["Admin", [
+      { key: "users", perm: "users", icon: "people", color: "#5b9bff", title: "Users", words: "accounts permissions who can sign in",
+        summary: "Who can sign in, and what they may do", open: page("Users", "#/settings/users") },
+      { key: "logs", perm: "settings", icon: "document-text", color: "#b4b4ba", title: "Logs", words: "errors warnings debug",
+        summary: "What Sentinel and its parts are doing", open: page("Logs", "#/settings/logs") },
+      { key: "updates", perm: "settings", icon: "cloud-download", color: "#34d399", title: "Updates", words: "version upgrade install",
+        summary: st?.version ? `Sentinel ${st.version}` : "Check for a new version", open: page("Updates", "#/settings/updates") },
+      { key: "backup", perm: "settings", icon: "refresh-circle", color: "#ff8fa3", title: "Backup & restore", words: "download restore restart",
+        summary: "Download, restore and restart", open: page("Backup & restore", "#/settings/backup") },
+    ]],
+  ], [cfg, st, push, lock, s?.username, s?.pushToken]);
+
+  const needle = q.trim().toLowerCase();
+  const shown = groups.map(([g, items]) => [g, items.filter((i) => can(i.perm) && (!needle || `${i.title} ${i.summary} ${i.words ?? ""}`.toLowerCase().includes(needle)))] as [string, Item[]])
+    .filter(([, items]) => items.length);
+
   const signOut = () => Alert.alert("Sign out?", "This phone stops getting notifications.", [{ text: "Cancel", style: "cancel" }, { text: "Sign out", style: "destructive", onPress: async () => {
-    if (token) await api("api/push/devices", { method: "DELETE", json: { token } }).catch(() => {});
+    const tok = getSession()?.pushToken;
+    if (tok) await api("api/push/devices", { method: "DELETE", json: { token: tok } }).catch(() => {});
     await saveSession(null);
   } }]);
-  // ---- app lock
-  const [lock, setLock] = useState<LockPrefs>(getLockPrefs());
-  const [sup, setSup] = useState<{ biometrics: boolean; hasPin: boolean; label: string } | null>(null);
-  useEffect(() => { lockSupport().then(setSup).catch(() => setSup({ biometrics: false, hasPin: false, label: "biometrics" })); }, []);
-  const changeLock = async (patch: Partial<LockPrefs>, confirm = true) => {
-    const next = { ...lock, ...patch };
-    if (patch.enabled && sup && !sup.biometrics && !(next.allowPin && sup.hasPin)) {
-      Alert.alert("Set up a screen lock first", "Add a fingerprint or face (or a PIN) in your phone's security settings, then try again."); return;
-    }
-    if (confirm) {
-      const r = await authenticate(patch.enabled === false ? "Turn off app lock" : "Confirm it's you");
-      if (!r.ok) return;
-    }
-    setLock(next); await saveLockPrefs(next);
-  };
-  const Chip = ({ on, label, onPress }: { on: boolean; label: string; onPress: () => void }) => (
-    <Pressable onPress={onPress} style={[st.chip, on && st.chipOn]}><Text style={[st.chipT, on && { color: C.text }]}>{label}</Text></Pressable>
-  );
+
   return (
-    <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} style={{ backgroundColor: C.bg }} contentContainerStyle={{ padding: 14, paddingBottom: 50 }}>
-      <Text style={st.sec}>Server</Text>
-      <View style={st.card}>
-        <Text style={st.v}>{s?.server}</Text>
-        <Text style={st.m}>Signed in as {s?.username ?? "—"}</Text>
-        <Pressable style={st.btn} onPress={() => router.push({ pathname: "/camera/[id]", params: { id: "_home", name: "Sentinel", hash: "#/home" } })}><Text style={st.btnT}>Open full interface</Text></Pressable>
+    <ScrollView style={{ backgroundColor: C.bg }} contentContainerStyle={{ paddingTop: insets.top + 24, paddingBottom: 40 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <Text style={x.big}>Settings</Text>
+      <View style={x.search}>
+        <Ionicons name="search" size={22} color={C.muted} />
+        <TextInput style={x.searchIn} placeholder="Search settings" placeholderTextColor={C.muted} value={q} onChangeText={setQ} returnKeyType="search" />
+        {!!q && <Ionicons name="close" size={22} color={C.muted} onPress={() => setQ("")} />}
       </View>
-      <Text style={st.sec}>App lock</Text>
-      <View style={st.card}>
-        <View style={st.row}>
-          <Text style={st.l}>Unlock with {sup?.label ?? "biometrics"}</Text>
-          <Switch value={lock.enabled} onValueChange={(v) => changeLock({ enabled: v })} trackColor={{ true: C.accent }} />
-        </View>
-        <Text style={st.m}>{sup && !sup.biometrics
-          ? (sup.hasPin ? "No fingerprint or face is set up on this phone, so it will ask for your phone's PIN or pattern." : "Set up a fingerprint, face or screen lock on this phone to use this.")
-          : "Sentinel asks for your fingerprint or face when it opens, and after it's been in the background."}</Text>
-        {lock.enabled && <>
-          <Text style={st.l2}>Lock again after</Text>
-          <View style={st.chips}>
-            {([[0, "Right away"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"]] as [number, string][]).map(([v, l]) => (
-              <Chip key={v} on={lock.after === v} label={l} onPress={() => changeLock({ after: v }, false)} />))}
-          </View>
-          <View style={[st.row, { marginTop: 6 }]}>
-            <Text style={[st.l, { fontSize: 14.5 }]}>Allow phone PIN instead</Text>
-            <Switch value={lock.allowPin} onValueChange={(v) => changeLock({ allowPin: v }, !v)} trackColor={{ true: C.accent }} />
-          </View>
-          <Text style={st.m}>{lock.allowPin ? "If your fingerprint or face doesn't work, you can use your phone's PIN, pattern or password." : "Only fingerprint or face unlock Sentinel. If they're locked out after too many tries, wait and try again."}</Text>
-        </>}
-      </View>
-      <Text style={st.sec}>Notifications on this phone</Text>
-      <View style={st.card}>
-        <View style={st.row}><Text style={st.l}>Push notifications</Text><Switch value={enabled} disabled={!token} onValueChange={(v) => { setEnabled(v); save({ enabled: v }); }} trackColor={{ true: C.accent }} /></View>
-        {!token && setup && (
-          <View style={st.warn}>
-            <Text style={st.warnT}>Notifications aren't set up in this app build</Text>
-            <Text style={st.m}>{setup} Add the EXPO_PROJECT_ID and GOOGLE_SERVICES_JSON secrets to the sentinel-nvr repo on GitHub, rebuild the app, and install the new version. The Sentinel documentation has the steps.</Text>
-            <Pressable style={[st.btn, { marginTop: 4 }]} onPress={() => Linking.openURL("https://github.com/tseldon999/sentinel-nvr/settings/secrets/actions")}><Text style={st.btnT}>Open GitHub secrets</Text></Pressable>
-          </View>)}
-        {!token && !setup && <Text style={st.m}>{msg || "Allow notifications for Sentinel in your phone's settings."}</Text>}
-        {!token && !setup && <Pressable style={st.btn} onPress={async () => { const t = await tryRegister(); if (t) { setToken(t); setMsg("Notifications on"); } }}><Text style={st.btnT}>Try again</Text></Pressable>}
-        <View style={st.row}><Text style={st.l}>Camera and system alerts</Text><Switch value={f.system !== false} disabled={!token} onValueChange={(v) => { const nf = { ...f, system: v }; setF(nf); save({ filters: nf }); }} trackColor={{ true: C.accent }} /></View>
-        <Text style={st.m}>Camera offline or back online, storage almost full, Sentinel updated.</Text>
-        <Text style={st.l2}>Cameras <Text style={st.m}>(none = all)</Text></Text>
-        <View style={st.chips}>{cfg?.cameras.map((c) => <Chip key={c.id} on={!!f.cameras?.includes(c.id)} label={c.name} onPress={() => toggle("cameras", c.id)} />)}</View>
-        <Text style={st.l2}>Objects <Text style={st.m}>(none = all)</Text></Text>
-        <View style={st.chips}>{cfg?.labels.map((l) => <Chip key={l} on={!!f.labels?.includes(l)} label={title(l)} onPress={() => toggle("labels", l)} />)}</View>
-        <View style={st.row}><Text style={st.l}>Only when entering a zone</Text><Switch value={!!f.zones_only} onValueChange={(v) => { const nf = { ...f, zones_only: v }; setF(nf); save({ filters: nf }); }} trackColor={{ true: C.accent }} /></View>
-        <Text style={st.l2}>Quiet hours</Text>
-        <View style={st.row}>
-          <TextInput style={st.in} placeholder="22:00" placeholderTextColor={C.muted} value={f.quiet?.from ?? ""} onChangeText={(v) => setF({ ...f, quiet: { ...f.quiet, from: v } })} onEndEditing={() => save({ filters: f })} />
-          <Text style={st.m}>to</Text>
-          <TextInput style={st.in} placeholder="07:00" placeholderTextColor={C.muted} value={f.quiet?.to ?? ""} onChangeText={(v) => setF({ ...f, quiet: { ...f.quiet, to: v } })} onEndEditing={() => save({ filters: f })} />
-        </View>
-        <Text style={st.m}>During quiet hours only these still notify:</Text>
-        <View style={st.chips}>{cfg?.labels.map((l) => <Chip key={l} on={!!f.quiet?.allow?.includes(l)} label={title(l)} onPress={() => {
-          const cur = new Set(f.quiet?.allow ?? []); cur.has(l) ? cur.delete(l) : cur.add(l);
-          const nf = { ...f, quiet: { ...f.quiet, allow: [...cur] } }; setF(nf); save({ filters: nf }); }} />)}</View>
-        <Pressable style={st.btn} disabled={!token} onPress={() => api("api/push/test", { json: { token } }).then(() => setMsg("Test sent")).catch((e) => setMsg(e.message))}><Text style={st.btnT}>Send test notification</Text></Pressable>
-        {!!msg && !!token && <Text style={st.m}>{msg}</Text>}
-      </View>
-      <Text style={st.sec}>Sentinel settings</Text>
-      <View style={[st.card, { paddingVertical: 4, gap: 0 }]}>
-        {([
-          ["notifications-outline", "Notifications per camera", "What each camera sends: objects, zones, people, picture, priority", "#/settings/cameras"],
-          ["musical-notes-outline", "Doorbell chime", "Open the doorbell under Cameras: volume, ringtone per event, silent mode", "#/settings/cameras"],
-          ["document-text-outline", "Logs", "What Sentinel and its parts are doing", "#/settings/logs"],
-          ["settings-outline", "All settings", "Everything else, as on the web", "#/settings"],
-        ] as [string, string, string, string][]).map(([ic, l, d, hash], i) => (
-          <Pressable key={l} onPress={() => router.push({ pathname: "/camera/[id]", params: { id: "_", name: l, hash } })}
-            style={({ pressed }) => [st.link, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }, pressed && { opacity: 0.6 }]}>
-            <Ionicons name={ic as any} size={19} color={C.text2} />
-            <View style={{ flex: 1 }}><Text style={st.l}>{l}</Text><Text style={st.m}>{d}</Text></View>
-            <Ionicons name="chevron-forward" size={17} color={C.muted} />
-          </Pressable>))}
-      </View>
-      <Pressable style={[st.btn, { backgroundColor: C.panel, marginTop: 24 }]} onPress={signOut}><Text style={[st.btnT, { color: C.bad }]}>Sign out</Text></Pressable>
+      {shown.map(([g, items]) => (
+        <View key={g}>
+          <Category>{g}</Category>
+          <Group>{items.map((i) => <Row key={i.key} icon={i.icon} color={i.color} title={i.title} summary={i.summary} onPress={i.open} />)}</Group>
+        </View>))}
+      {!shown.length && <Text style={x.none}>No settings match “{q}”.</Text>}
+      {!needle && <>
+        <Category>Sentinel server</Category>
+        <Group>
+          <Row icon="globe-outline" color="#b4b4ba" title="Open full interface" summary={s?.server ?? ""} onPress={page("Sentinel", "#/home")} />
+          <Row icon="log-out-outline" color={C.bad} title="Sign out" summary={`Signed in as ${s?.username ?? "—"}`} danger onPress={signOut} />
+        </Group>
+      </>}
     </ScrollView>
   );
 }
-const st = StyleSheet.create({
-  sec: { color: C.text, fontSize: 17, fontWeight: "700", marginTop: 22, marginBottom: 10, marginLeft: 2 },
-  link: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12 },
-  card: { backgroundColor: C.panel, borderRadius: 16, padding: 16, gap: 10 },
-  v: { color: C.text, fontWeight: "600", fontSize: 15 }, m: { color: C.muted, fontSize: 13 },
-  l: { color: C.text, fontSize: 15.5, fontWeight: "600", flex: 1 }, l2: { color: C.text, fontSize: 14.5, fontWeight: "600", marginTop: 6 },
-  row: { flexDirection: "row", alignItems: "center", gap: 10 },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: { paddingHorizontal: 13, height: 34, borderRadius: 99, backgroundColor: C.panel2, justifyContent: "center", borderWidth: 1.5, borderColor: "transparent" },
-  chipOn: { borderColor: C.accent, backgroundColor: "#2a1318" }, chipT: { color: C.text2, fontWeight: "600", fontSize: 13 },
-  in: { flex: 1, backgroundColor: "#121213", borderRadius: 12, color: C.text, height: 44, paddingHorizontal: 12, borderWidth: 1, borderColor: C.line },
-  warn: { backgroundColor: "#2a2113", borderRadius: 12, padding: 12, gap: 6, borderWidth: 1, borderColor: "#5a4520" },
-  warnT: { color: "#f5c46a", fontWeight: "700", fontSize: 14.5 },
-  btn: { backgroundColor: C.panel2, height: 48, borderRadius: 99, alignItems: "center", justifyContent: "center", marginTop: 6 },
-  btnT: { color: C.text, fontWeight: "700" },
+
+const x = StyleSheet.create({
+  big: { color: C.text, fontSize: 36, marginHorizontal: 24, marginBottom: 18 },
+  search: { flexDirection: "row", alignItems: "center", gap: 14, height: 56, borderRadius: 28, backgroundColor: C.panel2, marginHorizontal: 16, paddingHorizontal: 20 },
+  searchIn: { flex: 1, color: C.text, fontSize: 16, height: 56 },
+  none: { color: C.muted, fontSize: 15, textAlign: "center", marginTop: 40 },
 });
