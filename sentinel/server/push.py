@@ -291,6 +291,8 @@ class Push:
         f = dev["filters"]
         if (f.get("snooze") or {}).get(ev["camera"], 0) > time.time():
             return False
+        if ev["camera"] in (f.get("muted") or []):  # "Mute <camera> on this phone"
+            return False
         if f.get("cameras") and ev["camera"] not in f["cameras"]:
             return False
         if f.get("labels") and ev["label"] not in f["labels"]:

@@ -621,30 +621,59 @@ class VTimeline {
     this.canvas = h("canvas"); this.layer = h("div", { style: { position: "absolute", inset: 0 } });
     this.pill = h("div", { class: "ph-pill" }); this.liveBtn = h("button", { class: "live-btn", title: "Back to live", html: icon("up"), onclick: (e) => { e.stopPropagation(); this.onLive(); } });
     this.dayChip = h("button", { class: "day-chip", title: "Pick a day", onclick: (e) => { e.stopPropagation(); onDate?.(this.dayChip); } }); this.gapLabels = h("div");
-    this.el = h("div", { class: "vt" }, this.canvas, this.layer, this.gapLabels, this.pill, this.liveBtn, this.dayChip);
+    this.zoomChip = h("div", { class: "vt-zoom-chip", "aria-live": "polite" });
+    this.el = h("div", { class: "vt" }, this.canvas, this.layer, this.gapLabels, this.pill, this.liveBtn, this.dayChip, this.zoomChip);
     host.append(this.el);
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(this.el);
     let sy = null, st = 0, moved = false;
+    // Two fingers = pinch to zoom (spread to zoom in), around the playhead so playback doesn't jump.
+    const fingers = new Map(); let pinch = null;
+    const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
     this.el.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") {
+        fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (fingers.size === 2) {
+          if (moved) this.onScrub(this.t, true);
+          sy = null; moved = false; this.dragging = false;
+          pinch = { d: gap(), spp: this.spp };
+          this.el.setPointerCapture(e.pointerId);
+          return;
+        }
+        if (fingers.size > 2) return;
+      }
       if (e.target.closest(".th,.live-btn,.day-chip")) return;
       sy = e.clientY; st = this.t; moved = false; this.el.setPointerCapture(e.pointerId); this.dragging = true;
     });
     this.el.addEventListener("pointermove", (e) => {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && fingers.size >= 2) { this.setZoom(pinch.spp * pinch.d / gap()); this.showZoom(); this.onZoom?.(); return; }
       if (sy == null) return;
       const dy = e.clientY - sy; if (Math.abs(dy) > 3) moved = true;
       if (!moved) return;
       this.live = false; this.t = Math.min(now(), st + dy * this.spp); this.draw(); this.onScrub(this.t, false);
     });
-    const up = () => { if (sy == null) return; sy = null; this.dragging = false; if (moved) this.onScrub(this.t, true); };
+    const up = (e) => {
+      if (fingers.delete(e.pointerId) && pinch) { if (fingers.size < 2) { pinch = null; this.onZoomEnd?.(); } return; }
+      if (sy == null) return; sy = null; this.dragging = false; if (moved) this.onScrub(this.t, true);
+    };
     this.el.addEventListener("pointerup", up); this.el.addEventListener("pointercancel", up);
     const settle = debounce(() => this.onScrub(this.t, true), 450);
     this.el.addEventListener("wheel", (e) => {
       e.preventDefault();
-      if (e.ctrlKey) { this.setZoom(this.spp * (e.deltaY > 0 ? 1.15 : 1 / 1.15)); this.onZoom?.(); return; }
+      if (e.ctrlKey) { this.setZoom(this.spp * (e.deltaY > 0 ? 1.15 : 1 / 1.15)); this.showZoom(); this.onZoom?.(); this.onZoomEnd?.(); return; }
       this.live = false; this.t = Math.min(now(), this.t - e.deltaY * this.spp); this.draw(); this.onScrub(this.t, false); settle();
     }, { passive: false });
   }
   setZoom(spp) { this.spp = Math.max(0.1, Math.min(120, spp)); this.draw(); }
+  static STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200];
+  step() { return VTimeline.STEPS.find((s) => s / this.spp >= 90) || 86400; }
+  /** "30 seconds per line" while zooming; fades out shortly after the last change. */
+  showZoom() {
+    const s = this.step();
+    const txt = s < 60 ? `${s} seconds per line` : s < 3600 ? `${s / 60} minute${s === 60 ? "" : "s"} per line` : `${s / 3600} hour${s === 3600 ? "" : "s"} per line`;
+    this.zoomChip.textContent = txt; this.zoomChip.classList.add("on");
+    clearTimeout(this._zt); this._zt = setTimeout(() => this.zoomChip.classList.remove("on"), 900);
+  }
   setData(ranges, events) { this.ranges = ranges; this.events = events; this.draw(); }
   setTime(t, live = false) { if (this.dragging) return; this.t = t; this.live = live; this.draw(); }
   draw() { if (!this._raf) this._raf = requestAnimationFrame(() => { this._raf = null; this._draw(); }); }
@@ -660,8 +689,7 @@ class VTimeline {
     const nowY = y(now());
     if (nowY > 0) { c.fillStyle = "rgba(127,127,127,.06)"; c.fillRect(0, 0, W, Math.min(H, nowY)); }
     // ticks
-    const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200];
-    const step = steps.find((s) => s / spp >= 90) || 86400, minor = step / 5;
+    const step = this.step(), minor = step / 5;
     c.font = "500 13px " + cssVar("--font"); c.textBaseline = "middle";
     for (let t = Math.ceil(bottom / minor) * minor; t <= top; t += minor) {
       const yy = Math.round(y(t)) + .5, major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
@@ -1002,8 +1030,48 @@ function CameraView(root, parts, q) {
   const moreBtn = h("button", { class: "icon-btn", html: icon("more"), onclick: () => menu(moreBtn, [
     can("export", camId) && ["download", "Export clip…", openExport], ["camera", "Save snapshot", saveSnapshot],
     ["sliders", "View settings…", openViewSettings], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
-  const bar = h("div", { class: "cv-bar" }, backBtn, playBtn, fwdBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn,
-    can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) }));
+  const gearBtn = can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) });
+  const bellBtn = can("settings") && h("button", { class: "icon-btn", title: "Notifications for this camera", html: icon("bell"), onclick: () => go(`#/settings/notifications/${camId}`) });
+  const bar = EMBED ? null : h("div", { class: "cv-bar" }, backBtn, playBtn, fwdBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn, bellBtn, gearBtn);
+
+  // ---- phone app: the controls sit on the video and fade away
+  // Rewind / play-pause / forward in the middle (playback only), bell and more top right, sound and full screen bottom
+  // right. They fade 1.5 s after play or pause and after a few idle seconds; a tap on the picture brings them back.
+  // Double-tapping the left or right side skips 10 s back or forward, adding up with each tap.
+  let ov = null;
+  if (EMBED) {
+    for (const b of [backBtn, playBtn, fwdBtn]) b.classList.add("ov-big");
+    rateBtn.classList.add("ov-rate");
+    const skipHint = h("div", { class: "ov-skip" });
+    ov = h("div", { class: "cv-ov" },
+      h("div", { class: "ov-mid" }, backBtn, playBtn, fwdBtn),
+      h("div", { class: "ov-tr" }, bellBtn, moreBtn),
+      h("div", { class: "ov-br" }, muteBtn, fsBtn),
+      h("div", { class: "ov-bl" }, rateBtn), skipHint);
+    stage.append(ov);
+    let hideT = null, tapT = null, last = { t: 0, side: "" }, sum = 0, sumT = null;
+    const show = (ms = 3500) => { stage.classList.add("ov-on"); clearTimeout(hideT); hideT = setTimeout(() => stage.classList.remove("ov-on"), ms); };
+    const hide = () => { clearTimeout(hideT); stage.classList.remove("ov-on"); };
+    ov.show = show;
+    // Any button on the overlay keeps it up a little longer; play / pause makes it go soon after.
+    ov.addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; e.stopPropagation(); show(b === playBtn ? 1500 : 3500); });
+    stage.addEventListener("click", (e) => {
+      if (e.target.closest("button, .fs-ptz, .cc, input, a")) return;
+      const r = stage.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+      const side = x < 0.35 ? "back" : x > 0.65 ? "fwd" : "";
+      const nowMs = Date.now();
+      if (side && last.side === side && nowMs - last.t < 300) {  // double tap
+        clearTimeout(tapT); last = { t: nowMs, side };
+        sum += side === "back" ? -10 : 10; skip(side === "back" ? -10 : 10);
+        skipHint.className = `ov-skip on ${side}`; skipHint.innerHTML = `${icon(side === "back" ? "back10" : "fwd10")}<b>${sum > 0 ? "+" : "−"}${Math.abs(sum)} s</b>`;
+        clearTimeout(sumT); sumT = setTimeout(() => { sum = 0; skipHint.classList.remove("on"); }, 700);
+        return;
+      }
+      last = { t: nowMs, side };
+      clearTimeout(tapT); tapT = setTimeout(() => (stage.classList.contains("ov-on") ? hide() : show()), side ? 260 : 0);
+    });
+    show(4000);
+  }
 
   // ---- PTZ overlay
   let ptzEl = null;
@@ -1174,6 +1242,7 @@ function CameraView(root, parts, q) {
   function togglePlay() {
     if (mode === "live") return enterPlayback(now() - 30);
     player.playing ? player.pause() : player.play(); playBtn.innerHTML = icon(player.playing ? "pause" : "play");
+    ov?.show(1500);
   }
 
   // ---- scrub preview
@@ -1202,6 +1271,7 @@ function CameraView(root, parts, q) {
   vt.setZoom(sppOf(zoomV));
   const zoom = h("input", { type: "range", min: 0, max: 100, value: zoomV, title: "Zoom", oninput: (e) => { vt.setZoom(sppOf(+e.target.value)); }, onchange: (e) => setLayout("vtZoom3", +e.target.value) });
   vt.onZoom = () => (zoom.value = 100 - Math.round(Math.log(vt.spp / 0.2) / Math.log(300) * 100));
+  vt.onZoomEnd = () => setLayout("vtZoom3", +zoom.value);
   // Pick a day from a month calendar that shows which days have recordings and detections.
   const openCalendar = (anchor) => calendarPicker(anchor, {
     value: vt.t,
@@ -1233,7 +1303,7 @@ function CameraView(root, parts, q) {
     tabs.forEach((b, j) => b.classList.toggle("on", j === i));
     vtHost.hidden = i !== 0; detList.hidden = i !== 1; if (ctlBox) ctlBox.hidden = i !== 2;
     cvEl.classList.toggle("ctl-tab", !!ctlBox && i === 2);
-    if (EMBED) rhead.hidden = i !== 0;  // the zoom slider only zooms the timeline
+    if (EMBED) rhead.hidden = true;  // the app zooms the timeline with a pinch; no slider
     if (i === 1) loadDetections(); if (i === 0) vt.draw();
     if (i === 2 && ctlBox) ctlBox.onShow?.();
     if (user) setLayout(EMBED ? "cvTabApp" : "cvTab", i);
@@ -1314,6 +1384,7 @@ function CameraView(root, parts, q) {
   const rhead = h("div", { class: "rhead" },
     h("span", { class: "zoom-ic", title: "Zoomed out (hours)", html: icon("zout") }), zoom, h("span", { class: "zoom-ic", title: "Zoomed in (seconds)", html: icon("zin") }), collapseBtn);
   const rtabs = h("div", { class: "rtabs" }, h("div", { class: "seg" }, tabs));
+  if (EMBED) rhead.hidden = true;
   // In the phone app the tabs come first and the zoom slider sits under them, right above the timeline it zooms
   // (and only on the Timeline tab). The browser keeps the slider on top.
   const right = h("div", { class: "cv-right" + (EMBED ? " tabs-first" : "") },
@@ -1360,7 +1431,7 @@ function CameraView(root, parts, q) {
     vgrip.addEventListener("pointermove", mv); vgrip.addEventListener("pointerup", up);
   });
   vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); setLayout("tlW", 380); vt.draw(); });
-  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar), handle,
+  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar || ""), handle,
       ptzPanel), vgrip, right);
   if (layout("tlHidden", "")) cvEl.classList.add("tl-hidden");
   setPtzPanel(false);

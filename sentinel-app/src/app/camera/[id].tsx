@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
 import * as Haptics from "expo-haptics";
-import { api, Config, webUrl } from "../../lib/api";
+import { api, Config, getSession, webUrl } from "../../lib/api";
 import { TalkButton, useTalk } from "../../lib/TalkButton";
 import { C } from "../../lib/theme";
 
@@ -36,7 +36,7 @@ export default function CameraScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <Stack.Screen options={{ title: name ?? "" }} />
-      <WebView ref={web} onMessage={onMessage} injectedJavaScriptBeforeContentLoaded={"window.SENTINEL_APP = { talk: 1, haptics: 1 }; true;"}
+      <WebView ref={web} onMessage={onMessage} injectedJavaScriptBeforeContentLoaded={`window.SENTINEL_APP = ${JSON.stringify({ talk: 1, haptics: 1, pushToken: getSession()?.pushToken || null })}; true;`}
         showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} source={{ uri: src }} style={{ flex: 1, backgroundColor: C.bg }}
         allowsInlineMediaPlayback mediaPlaybackRequiresUserAction={false} mediaCapturePermissionGrantType="grant"
         sharedCookiesEnabled thirdPartyCookiesEnabled javaScriptEnabled domStorageEnabled allowsFullscreenVideo

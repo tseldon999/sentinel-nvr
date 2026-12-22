@@ -2510,6 +2510,46 @@ async def put_camera(cam_id: str, request: Request):
     return {"ok": True, "id": new_id}
 
 
+NOTIFY_KEYS = {"enabled", "labels", "zones", "people", "priority", "snapshot", "describe", "describe_wait", "quiet", "cooldown",
+               "loitering", "package_removed"}
+
+
+@api.put("/api/settings/cameras/{cam_id}/notify")
+async def put_camera_notify(cam_id: str, request: Request):
+    """Just this camera's phone-notification rules. Unlike saving the whole camera, the video keeps running."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected an object")
+    bad = set(body) - NOTIFY_KEYS
+    if bad:
+        raise HTTPException(400, "unknown notification options: " + ", ".join(sorted(bad)))
+    q = body.get("quiet")
+    if q:
+        import re as _re
+        if not all(_re.fullmatch(r"\d{2}:\d{2}", str(q.get(k) or "")) for k in ("from", "to")):
+            raise HTTPException(400, "quiet hours need a from and to time, like 23:00")
+    if "cooldown" in body and body["cooldown"] not in (None, ""):
+        try:
+            body["cooldown"] = max(0, min(3600, int(body["cooldown"])))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "the wait between notifications must be a number of seconds")
+    c = A().cfg
+    raw = dict(c.raw_unexpanded or {})
+    cams = dict(raw.get("cameras") or {})
+    if cam_id not in cams:
+        raise HTTPException(404, "camera not found")
+    cam = dict(cams[cam_id])
+    rule = {k: v for k, v in body.items() if v not in (None, "", [], {})}
+    if rule:
+        cam["notify"] = rule
+    else:
+        cam.pop("notify", None)
+    cams[cam_id] = cam
+    raw["cameras"] = cams
+    await asyncio.to_thread(c.save_raw, raw)
+    return {"ok": True, "notify": rule}
+
+
 @api.delete("/api/settings/cameras/{cam_id}")
 async def delete_camera(cam_id: str):
     c = A().cfg

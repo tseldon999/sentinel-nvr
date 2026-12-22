@@ -358,6 +358,9 @@ input[type=range] { accent-color: var(--accent); }
 .cv-right .rbody { flex: 1; min-height: 0; position: relative; }
 .vt { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: ns-resize; user-select: none; }
 .vt canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vt-zoom-chip { position: absolute; left: 50%; top: 60px; transform: translateX(-50%); padding: 7px 14px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 92%, transparent);
+  border: 1px solid var(--line); color: var(--text); font-size: 13.5px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .25s; z-index: 3; box-shadow: 0 6px 18px rgb(0 0 0 / .4); }
+.vt-zoom-chip.on { opacity: 1; }
 .vt .th { position: absolute; width: 160px; aspect-ratio: 16/9; border-radius: 10px; overflow: hidden; background: #000; cursor: pointer; box-shadow: 0 6px 18px rgb(0 0 0 / .4); transform: translateY(-50%); }
 .vt .th img { width: 100%; height: 100%; object-fit: cover; }
 .vt .th:hover { outline: 2px solid var(--accent); }
@@ -1186,7 +1189,7 @@ a.sys-issue:hover { background: var(--panel-2); }
   .app.embed .cv-right { flex: 1; height: auto; min-height: 340px; }
 }
 .cv.ctl-tab .cv-right .rhead { display: none; }
-.cv-right.tabs-first .rtabs { padding: 14px 14px 6px; }
+.cv-right.tabs-first .rtabs { padding: 14px 14px 10px; }
 .cv-right.tabs-first .rhead { padding-top: 10px; padding-bottom: 10px; }
 .cv-right .rhead[hidden] { display: none; }
 .cc { position: absolute; inset: 0; overflow-y: auto; padding: 14px 18px 28px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
@@ -1675,3 +1678,36 @@ html.prefs .s-save > span:not(.muted)::before { content: "Unsaved changes"; font
 html.prefs .s-save .pill { padding: 0 10px; font-size: 14px; }
 html.prefs .s-save .pill.primary { padding: 0 16px; }
 html.prefs .s-save { position: fixed !important; left: 12px !important; right: 12px !important; width: auto !important; margin: 0 !important; bottom: calc(12px + env(safe-area-inset-bottom)) !important; }
+/* ---- phone app: playback controls on the video, fading away (2.25.0) */
+.cv-ov { position: absolute; inset: 0; z-index: 4; pointer-events: none; opacity: 0; transition: opacity .25s; }
+.cv-ov::before { content: ""; position: absolute; inset: 0; background: rgb(0 0 0 / .32); }
+.stage.ov-on .cv-ov { opacity: 1; }
+.stage.ov-on .cv-ov button:not([hidden]) { pointer-events: auto; }
+.cv-ov .ov-mid { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 34px; }
+.cv-ov .ov-tr, .cv-ov .ov-br, .cv-ov .ov-bl { position: absolute; display: flex; gap: 2px; }
+.cv-ov .ov-tr { top: 4px; right: 4px; } .cv-ov .ov-br { bottom: 4px; right: 4px; } .cv-ov .ov-bl { bottom: 4px; left: 6px; }
+.cv-ov .icon-btn { background: none; color: #fff; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .7)); width: 44px; height: 44px; }
+.cv-ov .icon-btn.ov-big { width: 60px; height: 60px; border-radius: 50%; background: rgb(0 0 0 / .45); filter: none; }
+.cv-ov .icon-btn.ov-big svg, .cv-ov .icon-btn.ov-big .ic { width: 36px; height: 36px; }
+.cv-ov .ov-mid .icon-btn.ov-big[title^="Play"] { width: 72px; height: 72px; background: rgb(0 0 0 / .55); }
+.cv-ov .icon-btn.ov-rate { width: auto; padding: 0 10px; border-radius: 99px; background: rgb(0 0 0 / .45); height: 36px; margin-bottom: 4px; }
+.cv-ov .ov-skip { position: absolute; top: 0; bottom: 0; width: 42%; display: grid; place-items: center; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.cv-ov .ov-skip.back { left: 0; background: radial-gradient(circle at 0% 50%, rgb(255 255 255 / .2), transparent 70%); }
+.cv-ov .ov-skip.fwd { right: 0; background: radial-gradient(circle at 100% 50%, rgb(255 255 255 / .2), transparent 70%); }
+.cv-ov .ov-skip.on { opacity: 1; }
+.stage:not(.ov-on) .cv-ov .ov-skip.on { opacity: 1; }
+.cv-ov .ov-skip svg { width: 30px; height: 30px; color: #fff; display: block; margin: 0 auto 2px; }
+.cv-ov .ov-skip b { color: #fff; font-size: 15px; display: block; text-align: center; }
+.stage:not(.ov-on) .cv-ov:has(.ov-skip.on) { opacity: 1; }
+.stage:not(.ov-on) .cv-ov:has(.ov-skip.on)::before, .stage:not(.ov-on) .cv-ov:has(.ov-skip.on) > :not(.ov-skip) { visibility: hidden; }
+/* the name / LIVE badge stays readable above the scrim */
+.app.embed .stage .badge { z-index: 5; }
+
+/* ---- notifications per camera (2.25.0) */
+.nt-cam { display: flex !important; align-items: center; gap: 14px; text-decoration: none; color: inherit; cursor: pointer; }
+.nt-cam .s-thumb { width: 64px; height: 36px; object-fit: cover; border-radius: 8px; flex: none; background: #000; }
+.nt-cam label { cursor: pointer; }
+.nt-master { display: flex; align-items: center; gap: 16px; margin: 8px 0 16px; padding: 18px 20px; border-radius: 28px; background: color-mix(in srgb, var(--accent) 22%, var(--panel)); font-size: 18px; cursor: pointer; }
+.nt-master > span:first-child { flex: 1; }
+html.prefs .nt-master { margin: 8px 16px 8px; }
+.nt-times input[type=time] { max-width: 150px; }

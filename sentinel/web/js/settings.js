@@ -387,7 +387,21 @@ function AppearancePage(body) {
 }
 
 // ============================================================================ notifications
-async function NotificationsPage(body) {
+/** One line about what a camera's notification rule sends, for the Notifications camera list. */
+function notifySummary(n) {
+  if (!n || n.enabled === false) return n?.enabled === false ? "Off" : "Everything · Sound · Picture";
+  const what = n.labels?.length ? n.labels.map((l) => title(l)).join(", ") : "Everything";
+  const bits = [what];
+  if (n.zones?.length) bits.push(`in ${n.zones.map(title).join(", ")}`);
+  bits.push({ urgent: "Urgent", normal: "Silent" }[n.priority] || "Sound");
+  if (n.snapshot !== false) bits.push("Picture");
+  if (n.quiet?.from && n.quiet?.to) bits.push(`Quiet ${hhmm12(n.quiet.from)}–${hhmm12(n.quiet.to)}`);
+  return bits.join(" · ");
+}
+const hhmm12 = (hm) => { const [hh, mm] = String(hm).split(":").map(Number); return new Date(2000, 0, 1, hh, mm).toLocaleTimeString([], { hour: "numeric", minute: mm ? "2-digit" : undefined }); };
+
+async function NotificationsPage(body, rest = []) {
+  if (rest[0]) return CameraNotifyPage(body, rest[0]);
   body.append(h("h1", {}, "Notifications"));
   {
     const help = h("div", { class: "help" }), btn = h("button", { class: "pill", icon: "bell-off" }, "Mute…");
@@ -395,6 +409,22 @@ async function NotificationsPage(body) {
     btn.onclick = () => muteMenu(btn, draw);
     api("api/notifications?limit=1").then((r) => { S.mutedUntil = r.muted_until; draw(); }).catch(draw);
     body.append(sGroup("Mute", null, secBlock(null, h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Mute phone alerts"), help), btn))));
+  }
+  if (can("settings") && SETTINGS.cameras && Object.keys(SETTINGS.cameras).length) {
+    const rows = Object.entries(SETTINGS.cameras).map(([id, c]) => {
+      const sum = h("div", { class: "help" }, notifySummary(c.notify));
+      const en = h("input", { type: "checkbox", "aria-label": `Notifications from ${c.name || id}`, onclick: (e) => e.stopPropagation(), onchange: async (e) => {
+        const rule = { ...(c.notify || {}), enabled: e.target.checked };
+        try { await api(`api/settings/cameras/${encodeURIComponent(id)}/notify`, { method: "PUT", json: rule }); c.notify = rule; sum.textContent = notifySummary(rule); }
+        catch (ex) { e.target.checked = !e.target.checked; errToast(ex); }
+      } });
+      en.checked = c.notify?.enabled !== false;
+      return h("a", { class: "nt-cam field inline", href: `#/settings/notifications/${encodeURIComponent(id)}` },
+        h("img", { class: "s-thumb", src: `api/cameras/${id}/latest.jpg?h=120`, loading: "lazy", alt: "", onerror: (e) => (e.target.style.visibility = "hidden") }),
+        h("div", { style: { flex: 1, minWidth: 0 } }, h("label", {}, c.name || id), sum),
+        h("label", { class: "switch", onclick: (e) => e.stopPropagation() }, en, h("span")));
+    });
+    body.append(sGroup("Cameras", "Tap a camera to choose what it tells you about. The switch turns it on or off for every phone.", secBlock(null, ...rows)));
   }
   const devBox = h("div", {});
   const load = async () => {
@@ -470,6 +500,75 @@ async function NotificationsPage(body) {
   en.checked = bn.enabled;
   body.append(sGroup("This browser", null, secBlock("Desktop notifications", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Desktop notifications"), h("div", { class: "help" }, "While Sentinel is open in a background tab")), h("label", { class: "switch" }, en, h("span"))),
     formField({ k: "cameras", l: "Cameras", t: "multi", o: optCams }, bn, saveUI), formField({ k: "labels", l: "Objects", t: "multi", o: optLabels }, bn, saveUI))));
+}
+
+/** One camera's phone notifications. Saves as you go, without restarting the camera's video. */
+async function CameraNotifyPage(body, id) {
+  const raw = SETTINGS.cameras?.[id];
+  if (!raw) { body.append(h("div", { class: "empty" }, "Camera not found")); return; }
+  const name = raw.name || id;
+  body.append(h("h1", {}, name), h("p", { class: "s-desc" }, "What this camera sends to your phones."));
+  const n = deep(raw.notify || {});
+  n.quiet ||= {};
+  let quietOn = !!(n.quiet.from && n.quiet.to);
+  const save = debounce(async () => {
+    const rule = deep(n);
+    if (!quietOn || !rule.quiet?.from || !rule.quiet?.to) delete rule.quiet;
+    try { await api(`api/settings/cameras/${encodeURIComponent(id)}/notify`, { method: "PUT", json: rule }); raw.notify = rule; }
+    catch (e) { errToast(e); }
+  }, 400);
+  const master = h("input", { type: "checkbox", onchange: (e) => { n.enabled = e.target.checked; rest.hidden = !e.target.checked; save(); } });
+  master.checked = n.enabled !== false;
+  body.append(h("label", { class: "nt-master" }, h("span", {}, "Send notifications"), h("span", { class: "switch" }, master, h("span"))));
+  const objs = () => (raw.objects?.track || SETTINGS.objects_available || ["person", "car", "dog", "cat", "package"]).map((l) => [l, title(l)]);
+  const zones = () => (cam(id)?.zones || raw.zones && Object.keys(raw.zones).map((z) => ({ name: z })) || []).map((z) => [z.name, title(z.name)]);
+  const ai = !!SETTINGS.sections?.ai?.enabled;
+  const quietFrom = h("input", { class: "in", type: "time", value: n.quiet.from || "23:00", "aria-label": "Quiet from", oninput: (e) => { n.quiet.from = e.target.value; save(); } });
+  const quietTo = h("input", { class: "in", type: "time", value: n.quiet.to || "06:00", "aria-label": "Quiet until", oninput: (e) => { n.quiet.to = e.target.value; save(); } });
+  const quietTimes = h("div", { class: "field nt-times", hidden: !quietOn }, h("label", {}, "From and until"), h("div", { class: "row", style: { gap: "10px" } }, quietFrom, h("span", { class: "muted" }, "–"), quietTo));
+  const quietSw = h("input", { type: "checkbox", onchange: (e) => { quietOn = e.target.checked; if (quietOn) { n.quiet.from ||= quietFrom.value; n.quiet.to ||= quietTo.value; } quietTimes.hidden = !quietOn; save(); } });
+  quietSw.checked = quietOn;
+  const rest = h("div", { hidden: n.enabled === false },
+    sGroup("Notify me about", null, secBlock(null,
+      formField({ k: "labels", l: "Objects", t: "multi", o: objs, h: "Nothing picked means everything this camera detects" }, n, save),
+      formField({ k: "zones", l: "Only in these zones", t: "multi", o: zones, h: "Nothing picked means anywhere in the picture", empty: "No zones drawn yet. Draw them from the camera page (⋯ → Edit zones)." }, n, save),
+      formField({ k: "people", l: "People", t: "select", o: [["any", "Anyone"], ["unknown", "Only strangers"], ["known", "Only people it recognises"]], h: "Strangers and known people use face recognition" }, Object.assign(n, { people: n.people || "any" }), save))),
+    sGroup("How it arrives", null, secBlock(null,
+      formField({ k: "priority", l: "Sound", t: "select", o: [["urgent", "Urgent (loudest, gets through Do Not Disturb)"], ["high", "Sound"], ["normal", "Silent"]] }, Object.assign(n, { priority: n.priority || "high" }), save),
+      formField({ k: "snapshot", l: "Include a picture", t: "bool", h: "The snapshot of the moment" }, Object.assign(n, { snapshot: n.snapshot !== false }), save),
+      ai && formField({ k: "describe", l: "Say what happened", t: "bool", h: "Waits a few seconds for the AI description" }, n, save))),
+    sGroup("Quiet hours", null, secBlock(null,
+      h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Quiet hours"), h("div", { class: "help" }, "No notifications from this camera during these hours")), h("label", { class: "switch" }, quietSw, h("span"))),
+      quietTimes,
+      formField({ k: "cooldown", l: "Wait between notifications (seconds)", t: "number", step: 1, p: String(SETTINGS.sections?.push?.cooldown ?? 30), h: "For the same camera and object" }, n, save))),
+    sGroup("Also tell me when", null, secBlock(null,
+      formField({ k: "loitering", l: "Someone hangs around", t: "bool", h: "Loitering" }, Object.assign(n, { loitering: n.loitering !== false }), save),
+      formField({ k: "package_removed", l: "A package is picked up", t: "bool" }, Object.assign(n, { package_removed: n.package_removed !== false }), save))));
+  body.append(rest);
+
+  // On this phone only: needs the app to say which phone this is.
+  const token = window.SENTINEL_APP?.pushToken;
+  if (token) {
+    let dev = null;
+    try { dev = (await api("api/push/devices")).devices.find((d) => d.token === token); } catch { /* not signed up for push */ }
+    if (dev) {
+      const f = dev.filters || {};
+      const mute = h("input", { type: "checkbox", onchange: async (e) => {
+        const muted = new Set(f.muted || []); e.target.checked ? muted.add(id) : muted.delete(id); f.muted = [...muted];
+        try { await api("api/push/devices", { method: "PUT", json: { token, filters: f } }); } catch (ex) { e.target.checked = !e.target.checked; errToast(ex); }
+      } });
+      mute.checked = (f.muted || []).includes(id);
+      const until = (f.snooze || {})[id];
+      const snoozeNote = h("div", { class: "help" }, until && until > Date.now() / 1000 ? `Snoozed until ${new Date(until * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Stop notifications from this camera for a while");
+      const snooze = (min, label) => h("button", { class: "pill", onclick: async () => {
+        try { await api("api/push/snooze", { json: { token, camera: id, minutes: min } }); snoozeNote.textContent = `Snoozed for ${label}`; note(`${name} snoozed for ${label}`); } catch (ex) { errToast(ex); } } }, label);
+      const tomorrow = Math.max(60, Math.round((new Date(new Date().setHours(24, 0, 0, 0)).getTime() + 7 * 3600e3 - Date.now()) / 60000));
+      body.append(sGroup("On this phone only", null, secBlock(null,
+        h("div", { class: "field inline" }, h("div", {}, h("label", {}, `Mute ${name} on this phone`), h("div", { class: "help" }, "Other phones still get it")), h("label", { class: "switch" }, mute, h("span"))),
+        h("div", { class: "field" }, h("label", {}, "Snooze"), snoozeNote),
+        h("div", { class: "actions" }, snooze(60, "1 hour"), snooze(480, "8 hours"), snooze(Math.min(tomorrow, 24 * 60), "Until tomorrow")))));
+    }
+  }
 }
 
 // ============================================================================ cameras
