@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## app 1.15.0 — 2026-12-22
+- **Phone app: the bottom toolbar is a floating dock.** A rounded bar inset from the screen edges, with a shadow, and the tab you're on in a rose pill with its label in bold (matching the web interface's rail). It takes its own space at the bottom, so lists end above it rather than behind it, and it gets out of the way while the keyboard is open. No server change.
+
 ## 2.25.0 / app 1.14.0 — 2026-12-22
 - **Phone app: playback controls sit on the video and fade away.** Rewind 10, play/pause and forward 10 (with the seconds shown in the buttons) are in the middle of the picture; the bell and ⋯ are top right, sound and full screen bottom right, playback speed bottom left. The row of buttons under the video is gone, so the timeline gets that space. The controls fade 1.5 s after play or pause and after a few idle seconds; tap the picture to bring them back. Double-tap the left or right side of the video to jump 10 s back or forward; keep tapping to add up (−20 s, −30 s…). The browser layout is unchanged.
 - **Phone app: pinch to zoom the timeline.** The zoom slider is gone; spread two fingers to zoom in, pinch to zoom out. A label ("30 seconds per line") shows the scale while you zoom, and the zoom is remembered. In the browser, Ctrl + scroll / trackpad pinch shows the same label, and the slider stays.

@@ -3,6 +3,7 @@ import { router } from "expo-router";
 import { Tabs } from "expo-router/js-tabs";
 import { Ionicons } from "@expo/vector-icons";
 import { C } from "../../lib/theme";
+import { FloatingDock } from "../../lib/dock";
 
 // Icon style C: outline normally, solid for the tab you're on.
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -10,7 +11,7 @@ const icon = (name: IconName) => ({ color, size, focused }: { color: any; size: 
   <Ionicons name={(focused ? name : `${name}-outline`) as IconName} color={color as string} size={size} />;
 export default function TabsLayout() {
   return (
-    <Tabs screenOptions={{
+    <Tabs tabBar={(props) => <FloatingDock {...props} />} screenOptions={{
       headerStyle: { backgroundColor: C.bar }, headerTintColor: C.text, headerShadowVisible: false, headerTitleStyle: { fontWeight: "700" },
       tabBarStyle: { backgroundColor: C.bar, borderTopColor: C.line }, tabBarActiveTintColor: C.accent, tabBarInactiveTintColor: C.muted,
       sceneStyle: { backgroundColor: C.bg },
