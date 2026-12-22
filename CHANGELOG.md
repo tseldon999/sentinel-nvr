@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## app 1.16.0 — 2026-12-22
+- **Phone app: pick your own dock shortcuts.** Settings › This phone › Dock (or long-press the dock) shows a live preview and lets you choose what's in the dock: the app's tabs, Sentinel pages (Recordings, Episodes, Detections, Faces, System), any camera (opens its live view) and app screens (Add cameras, Alerts). Up to 6 shortcuts; arrows reorder them and − removes one. Settings always stays, so you can always change the dock. Labels can be shown always, only for the tab you're on, or never. Reset dock brings back Home, Cameras, Events, Search and Settings. Kept on this phone; no server change.
+
 ## 2.25.1 — 2026-12-22
 - **Fixed: storage and recordings-by-camera figures stayed empty** (System page: dashes or 0 B for every camera in the Storage card and the Cameras table; System widget: 0 B free). The once-a-minute housekeeping filled them in only at its very end, so a single stray file in the recordings folder, or a missing previews folder, made the whole pass fail every minute before it got there. The figures are now worked out first and again at the end, each housekeeping step (old recordings, disk space, old events, tidying folders) runs on its own so one failure doesn't stop the rest, the folder tidy skips anything that isn't a folder, and a failure is logged once with what went wrong.
 

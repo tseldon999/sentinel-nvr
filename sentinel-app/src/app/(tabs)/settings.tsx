@@ -5,6 +5,7 @@ import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api, Config, getSession, saveSession } from "../../lib/api";
 import { getLockPrefs } from "../../lib/lock";
+import { useDockPrefs } from "../../lib/dockPrefs";
 import { Category, Group, Row } from "../../lib/prefs";
 import { C } from "../../lib/theme";
 
@@ -24,6 +25,7 @@ export default function Settings() {
   const [push, setPush] = useState<any>(null);
   const [q, setQ] = useState("");
   const [lock, setLock] = useState(getLockPrefs());
+  const dock = useDockPrefs();
   useFocusEffect(useCallback(() => {
     setLock(getLockPrefs());
     api("api/config").then(setCfg).catch(() => {});
@@ -46,6 +48,8 @@ export default function Settings() {
       { key: "phone", icon: "phone-portrait", color: "#ff8fa3", title: "Notifications on this phone", words: "push alerts quiet hours zones objects test",
         summary: !s?.pushToken ? "Not set up" : push && !push.enabled ? "Off" : [f.cameras?.length ? `${f.cameras.length} camera${f.cameras.length > 1 ? "s" : ""}` : "All cameras",
           f.quiet?.from && f.quiet?.to ? `quiet ${f.quiet.from}–${f.quiet.to}` : null].filter(Boolean).join(" · "), open: () => router.push("/settings-phone") },
+      { key: "dock", icon: "apps", color: "#5b9bff", title: "Dock", words: "toolbar shortcuts tabs bottom bar navigation customize",
+        summary: `${dock.items.map((i) => i.title).join(", ")}`, open: () => router.push("/settings-dock") },
     ]],
     ["You", [
       { key: "account", icon: "person-circle", color: "#5b9bff", title: "Account", words: "password username api tokens sessions devices sign out",
@@ -85,7 +89,7 @@ export default function Settings() {
       { key: "backup", perm: "settings", icon: "refresh-circle", color: "#ff8fa3", title: "Backup & restore", words: "download restore restart",
         summary: "Download, restore and restart", open: page("Backup & restore", "#/settings/backup") },
     ]],
-  ], [cfg, st, push, lock, s?.username, s?.pushToken]);
+  ], [cfg, st, push, lock, dock, s?.username, s?.pushToken]);
 
   const needle = q.trim().toLowerCase();
   const shown = groups.map(([g, items]) => [g, items.filter((i) => can(i.perm) && (!needle || `${i.title} ${i.summary} ${i.words ?? ""}`.toLowerCase().includes(needle)))] as [string, Item[]])

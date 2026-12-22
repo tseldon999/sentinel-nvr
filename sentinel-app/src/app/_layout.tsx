@@ -42,6 +42,7 @@ export default function RootLayout() {
           <Stack.Screen name="add-camera-ip" options={{ headerShown: false }} />
           <Stack.Screen name="settings-lock" options={{ title: "App lock" }} />
           <Stack.Screen name="settings-phone" options={{ title: "Notifications on this phone" }} />
+          <Stack.Screen name="settings-dock" options={{ title: "Dock" }} />
         </Stack.Protected>
         <Stack.Protected guard={!session}>
           <Stack.Screen name="login" options={{ headerShown: false }} />
