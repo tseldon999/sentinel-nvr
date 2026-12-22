@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.25.1 — 2026-12-22
+- **Fixed: storage and recordings-by-camera figures stayed empty** (System page: dashes or 0 B for every camera in the Storage card and the Cameras table; System widget: 0 B free). The once-a-minute housekeeping filled them in only at its very end, so a single stray file in the recordings folder, or a missing previews folder, made the whole pass fail every minute before it got there. The figures are now worked out first and again at the end, each housekeeping step (old recordings, disk space, old events, tidying folders) runs on its own so one failure doesn't stop the rest, the folder tidy skips anything that isn't a folder, and a failure is logged once with what went wrong.
+
 ## app 1.15.0 — 2026-12-22
 - **Phone app: the bottom toolbar is a floating dock.** A rounded bar inset from the screen edges, with a shadow, and the tab you're on in a rose pill with its label in bold (matching the web interface's rail). It takes its own space at the bottom, so lists end above it rather than behind it, and it gets out of the way while the keyboard is open. No server change.
 

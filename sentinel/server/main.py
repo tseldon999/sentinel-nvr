@@ -476,55 +476,90 @@ class App:
             chunk = ids[i:i + 500]
             self.db.execute(f"DELETE FROM recordings WHERE id IN ({','.join('?' * len(chunk))})", chunk)
 
+    def _storage_figures(self):
+        """Disk use and recordings per camera, for the System page, the dashboards and Recordings."""
+        usage = shutil.disk_usage(self.storage)
+        per_cam = {r["camera"]: {"bytes": r["b"] or 0, "oldest": r["o"]} for r in self.db.query(
+            "SELECT camera, SUM(size) b, MIN(start) o FROM recordings GROUP BY camera")}
+        self.storage_stats = {"total": usage.total, "used": usage.used, "free": usage.free, "cameras": per_cam}
+
+    def _step(self, name: str, fn):
+        """Run one part of the minute's housekeeping; a failure is logged (once per distinct error) and the rest still runs.
+        Before 2.26 one bad entry (a stray file in the recordings folder, a missing folder) stopped the whole pass,
+        so the storage figures were never filled in and every camera showed dashes."""
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            key = f"{name}: {e}"
+            seen = self.__dict__.setdefault("_step_errors", set())
+            if key not in seen:
+                seen.add(key)
+                log.warning("housekeeping (%s) failed: %s", name, e, exc_info=True)
+
     def _retention(self):
         st = self.cfg.storage
         now = time.time()
-        for cid, cam in self.cfg.cameras.items():
-            days = cam.retain_days if cam.retain_days is not None else st["retain_days"]
-            rows = self.db.query("SELECT id,path FROM recordings WHERE camera=? AND end<?", (cid, now - days * 86400))
-            if rows:
+        self._step("storage figures", self._storage_figures)  # first, so a failure below can't leave them empty
+
+        def by_age():
+            for cid, cam in self.cfg.cameras.items():
+                days = cam.retain_days if cam.retain_days is not None else st.get("retain_days", 14)
+                rows = self.db.query("SELECT id,path FROM recordings WHERE camera=? AND end<?", (cid, now - days * 86400))
+                if rows:
+                    self._delete_recordings(rows)
+                    log.info("[%s] retention removed %d segments", cid, len(rows))
+
+        def disk_pressure():  # drop the oldest hour across all cameras until there is room again
+            for _ in range(48):
+                free_gb = shutil.disk_usage(self.storage).free / 1e9
+                if free_gb >= st.get("min_free_gb", 20):
+                    break
+                oldest = self.db.query("SELECT MIN(start) AS s FROM recordings")[0]["s"]
+                if oldest is None:
+                    break
+                rows = self.db.query("SELECT id,path FROM recordings WHERE start<?", (oldest + 3600,))
+                log.warning("Low disk (%.1f GB free): removing %d oldest segments", free_gb, len(rows))
                 self._delete_recordings(rows)
-                log.info("[%s] retention removed %d segments", cid, len(rows))
-        # disk pressure: drop oldest hour across all cameras until there is room again
-        for _ in range(48):
-            free_gb = shutil.disk_usage(self.storage).free / 1e9
-            if free_gb >= st["min_free_gb"]:
-                break
-            oldest = self.db.query("SELECT MIN(start) AS s FROM recordings")[0]["s"]
-            if oldest is None:
-                break
-            rows = self.db.query("SELECT id,path FROM recordings WHERE start<?", (oldest + 3600,))
-            log.warning("Low disk (%.1f GB free): removing %d oldest segments", free_gb, len(rows))
-            self._delete_recordings(rows)
-        # events
-        cutoff = now - st["event_retain_days"] * 86400
-        old = self.db.query("SELECT id,camera FROM events WHERE start<? AND favorite=0", (cutoff,))
-        for ev in old:
-            self.delete_event_files(ev["camera"], ev["id"])
-        self.db.execute("DELETE FROM events WHERE start<? AND favorite=0", (cutoff,))
-        # empty dirs + old previews
-        keep_from = datetime.fromtimestamp(now - st["retain_days"] * 86400, timezone.utc).strftime("%Y-%m-%d")
-        for kind in ("recordings", "previews"):
-            base = os.path.join(self.storage, kind)
-            for cam in os.listdir(base):
-                cdir = os.path.join(base, cam)
-                for day in os.listdir(cdir):
-                    ddir = os.path.join(cdir, day)
-                    if day.startswith("_") or not os.path.isdir(ddir):
+
+        def old_events():
+            cutoff = now - st.get("event_retain_days", 30) * 86400
+            old = self.db.query("SELECT id,camera FROM events WHERE start<? AND favorite=0", (cutoff,))
+            for ev in old:
+                self.delete_event_files(ev["camera"], ev["id"])
+            self.db.execute("DELETE FROM events WHERE start<? AND favorite=0", (cutoff,))
+
+        def tidy_folders():  # empty folders, and previews older than recordings are kept; skips anything that isn't a folder
+            keep_from = datetime.fromtimestamp(now - st.get("retain_days", 14) * 86400, timezone.utc).strftime("%Y-%m-%d")
+            for kind in ("recordings", "previews"):
+                base = os.path.join(self.storage, kind)
+                if not os.path.isdir(base):
+                    continue
+                for cam in os.listdir(base):
+                    cdir = os.path.join(base, cam)
+                    if not os.path.isdir(cdir):
                         continue
-                    if kind == "previews" and day < keep_from:
-                        shutil.rmtree(ddir, ignore_errors=True)
-                        continue
-                    for hour in os.listdir(ddir):
-                        hdir = os.path.join(ddir, hour)
-                        if os.path.isdir(hdir) and not os.listdir(hdir):
-                            os.rmdir(hdir)
-                    if not os.listdir(ddir):
-                        os.rmdir(ddir)
-        usage = shutil.disk_usage(self.storage)
-        per_cam = {r["camera"]: {"bytes": r["b"], "oldest": r["o"]} for r in self.db.query(
-            "SELECT camera, SUM(size) b, MIN(start) o FROM recordings GROUP BY camera")}
-        self.storage_stats = {"total": usage.total, "used": usage.used, "free": usage.free, "cameras": per_cam}
+                    for day in os.listdir(cdir):
+                        ddir = os.path.join(cdir, day)
+                        if not os.path.isdir(ddir):
+                            continue
+                        try:
+                            if kind == "previews" and day < keep_from:
+                                shutil.rmtree(ddir, ignore_errors=True)
+                                continue
+                            for hour in os.listdir(ddir):
+                                hdir = os.path.join(ddir, hour)
+                                if os.path.isdir(hdir) and not os.listdir(hdir):
+                                    os.rmdir(hdir)
+                            if not os.listdir(ddir):
+                                os.rmdir(ddir)
+                        except OSError as e:
+                            log.debug("tidy %s: %s", ddir, e)
+
+        self._step("removing old recordings", by_age)
+        self._step("freeing disk space", disk_pressure)
+        self._step("removing old events", old_events)
+        self._step("tidying folders", tidy_folders)
+        self._step("storage figures", self._storage_figures)  # again, after anything was removed
 
     def delete_event_files(self, cam_id: str, event_id: str):
         for suffix in ("thumb", "snap"):
