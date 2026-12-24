@@ -2,13 +2,15 @@ import { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { BottomTabBarProps } from "expo-router/js-tabs";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { DockItem, DockLabels, openShortcut, useDockPrefs } from "./dockPrefs";
 import { C } from "./theme";
 
 /** The app's bottom navigation as a floating dock: a rounded bar inset from the screen edges, the current tab in a
- *  rose pill. It holds the shortcuts you picked (Settings › This phone › Dock, or long-press the dock). It sits in the
- *  layout (not over the screens), so nothing scrolls out of reach behind it. */
+ *  rose pill. It holds the shortcuts you picked (Settings › This phone › Dock, or long-press the dock). It floats over
+ *  the screens: the space around it is see-through, and each tab's list pads its end with useDockSpace() so the last
+ *  item can still scroll clear of it. */
 export function FloatingDock({ state, emitter, navigateToTab, insets }: BottomTabBarProps) {
   const prefs = useDockPrefs();
   const [kb, setKb] = useState(false);
@@ -27,10 +29,16 @@ export function FloatingDock({ state, emitter, navigateToTab, insets }: BottomTa
     if (route.name !== current && !ev.defaultPrevented) navigateToTab(route.key);
   };
   return (
-    <View style={[d.wrap, { paddingBottom: Math.max(insets.bottom, 10) + 6 }]}>
+    <View pointerEvents="box-none" style={[d.wrap, { paddingBottom: Math.max(insets.bottom, 10) + 6 }]}>
       <DockBar items={prefs.items} labels={prefs.labels} current={`tab:${current}`} onPress={press} onLongPress={() => router.push("/settings-dock")} />
     </View>
   );
+}
+
+/** How much room the floating dock takes at the bottom of the screen, plus a little air: pad scroll lists by this. */
+export function useDockSpace() {
+  const insets = useSafeAreaInsets();
+  return Math.max(insets.bottom, 10) + 6 + 72 + 6 + 14;
 }
 
 /** The bar itself; also used for the live preview on the Dock settings screen. */
@@ -57,7 +65,7 @@ export function DockBar({ items, labels, current, onPress, onLongPress }:
 }
 
 const d = StyleSheet.create({
-  wrap: { backgroundColor: C.bg, paddingHorizontal: 16, paddingTop: 6 },
+  wrap: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "transparent", paddingHorizontal: 16, paddingTop: 6 },
   dock: { flexDirection: "row", alignItems: "center", height: 72, borderRadius: 36, backgroundColor: C.panel, paddingHorizontal: 6,
     borderWidth: StyleSheet.hairlineWidth, borderColor: "#ffffff14",
     shadowColor: "#000", shadowOpacity: 0.5, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 10 },

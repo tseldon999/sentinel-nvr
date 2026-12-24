@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDockSpace } from "../../lib/dock";
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { Image } from "expo-image";
@@ -10,6 +11,7 @@ import { C, fmtDay, fmtDur, fmtTime, title } from "../../lib/theme";
 type Row = { type: "day"; key: string; label: string } | { type: "ev"; key: string; ev: Event };
 
 export default function Events() {
+  const dockPad = useDockSpace();
   const [tab, setTab] = useState<"events" | "episodes">("events");
   const [cfg, setCfg] = useState<Config | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
@@ -72,13 +74,14 @@ export default function Events() {
       <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} data={rows} keyExtractor={(r) => r.key} onEndReached={more} onEndReachedThreshold={0.5}
         refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
         renderItem={({ item }) => item.type === "day" ? <Text style={s.day}>{item.label}</Text> : <EventRow ev={item.ev} camName={camName(item.ev.camera)} />}
-        ListEmptyComponent={<Text style={s.empty}>No events yet</Text>} contentContainerStyle={{ paddingBottom: 30 }} />
+        ListEmptyComponent={<Text style={s.empty}>No events yet</Text>} contentContainerStyle={{ paddingBottom: dockPad }} />
     </View>
   );
 }
 /** Episodes: events close together, on any camera, as one story. Tapping one plays it in Sentinel's episode player. */
 type Episode = { id: string; title: string; summary: string; summary_ai: boolean; start: number; end: number; duration: number; ongoing: boolean; camera_names: string[]; events: { id: string }[] };
 function Episodes() {
+  const dockPad = useDockSpace();
   const [eps, setEps] = useState<Episode[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
@@ -114,7 +117,7 @@ function Episodes() {
             {!!item.ep.summary && <Text style={s.epS} numberOfLines={2}>{item.ep.summary}</Text>}
           </View>
         </Pressable>)}
-      ListEmptyComponent={<Text style={s.empty}>{eps === null ? "Loading…" : "No episodes in the last 3 days"}</Text>} contentContainerStyle={{ paddingBottom: 30 }} />
+      ListEmptyComponent={<Text style={s.empty}>{eps === null ? "Loading…" : "No episodes in the last 3 days"}</Text>} contentContainerStyle={{ paddingBottom: dockPad }} />
   );
 }
 

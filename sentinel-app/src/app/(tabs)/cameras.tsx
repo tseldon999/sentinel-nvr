@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { useDockSpace } from "../../lib/dock";
 import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -8,6 +9,7 @@ import { C } from "../../lib/theme";
 
 /** Snapshot grid (light on data); tapping opens full live view with timeline, PTZ and talk. */
 export default function Cameras() {
+  const dockPad = useDockSpace();
   const [cams, setCams] = useState<Camera[]>([]);
   const [tick, setTick] = useState(0);
   const [status, setStatus] = useState<Record<string, any>>({});
@@ -21,7 +23,7 @@ export default function Cameras() {
     return () => { clearInterval(iv); clearInterval(st); };
   }, []));
   return (
-    <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} key={cols} numColumns={cols} data={cams} keyExtractor={(c) => c.id} contentContainerStyle={{ padding: 10, gap: 10 }} columnWrapperStyle={cols > 1 ? { gap: 10 } : undefined}
+    <FlatList showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} key={cols} numColumns={cols} data={cams} keyExtractor={(c) => c.id} contentContainerStyle={{ padding: 10, gap: 10, paddingBottom: dockPad }} columnWrapperStyle={cols > 1 ? { gap: 10 } : undefined}
       ListEmptyComponent={
         <View style={{ alignItems: "center", marginTop: 80, gap: 14 }}>
           <Ionicons name="videocam-outline" size={40} color={C.muted} />

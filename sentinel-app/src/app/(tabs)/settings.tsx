@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { useDockSpace } from "../../lib/dock";
 import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
@@ -18,6 +19,7 @@ const page = (title: string, hash: string) => () => router.push({ pathname: "/ca
 const gb = (b: number) => b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`;
 
 export default function Settings() {
+  const dockPad = useDockSpace();
   const s = getSession();
   const insets = useSafeAreaInsets();
   const [cfg, setCfg] = useState<(Config & { me?: Me }) | null>(null);
@@ -102,7 +104,7 @@ export default function Settings() {
   } }]);
 
   return (
-    <ScrollView style={{ backgroundColor: C.bg }} contentContainerStyle={{ paddingTop: insets.top + 24, paddingBottom: 40 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+    <ScrollView style={{ backgroundColor: C.bg }} contentContainerStyle={{ paddingTop: insets.top + 24, paddingBottom: dockPad }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <Text style={x.big}>Settings</Text>
       <View style={x.search}>
         <Ionicons name="search" size={22} color={C.muted} />

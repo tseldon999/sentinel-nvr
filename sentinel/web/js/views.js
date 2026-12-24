@@ -976,6 +976,34 @@ function CameraView(root, parts, q) {
   const boxes = new BoxOverlay(stage, camId);
   boxes.zones = view.zones;
   onCleanup(() => { player.destroy(); live?.destroy(); boxes.destroy(); vt.destroy(); });
+  // Stream resolution, top right of the picture: read from the video (or snapshot) itself, so it follows main/sub switches.
+  // Shown as a simple label (4K, 2K, 1080p, 720p, 480p…); tap it to pick the stream (Auto / High / Low).
+  const resName = (w, ht) => { const p = Math.min(w, ht); return p >= 2000 ? "4K" : p >= 1400 ? "2K" : p >= 1000 ? "1080p" : p >= 700 ? "720p" : `${Math.round(p / 10) * 10}p`; };
+  const resLabel = h("span", { class: "rb-l" });
+  const resBadge = h("button", { class: "res-badge", hidden: true, title: "Stream quality (tap to change)",
+    onclick: (e) => { e.stopPropagation(); resBadge.blur(); openStreamPick(); } }, resLabel, iconEl("down", "ic rb-c"));
+  stage.append(resBadge);
+  let resFull = "";
+  const showRes = () => {
+    const src = mode === "live" ? live?.frame?.() : player.frame?.();
+    const w = src?.videoWidth || src?.naturalWidth, ht = src?.videoHeight || src?.naturalHeight;
+    resBadge.hidden = !(w && ht);
+    if (w && ht) { const txt = resName(w, ht); resFull = `${w}×${ht}`; if (resLabel.textContent !== txt) resLabel.textContent = txt; }
+  };
+  function openStreamPick() {
+    const cur = view.stream || "auto";
+    const opt = (k, label, sub) => h("button", { class: cur === k ? "on" : "", onclick: () => {
+      pop.remove(); if (k === cur) return; view.stream = k; saveView(); if (mode === "live") startLive(); } },
+      h("span", { class: "sp-t" }, h("b", {}, label), h("small", {}, sub)), cur === k ? iconEl("check", "ic sm") : h("span", { class: "ic sm" }));
+    const pop = popover(resBadge, h("div", {},
+      h("div", { class: "sp-h" }, "Stream", resFull && h("small", {}, ` · ${resFull} now`)),
+      opt("auto", "Auto", "Picks for your screen and connection"),
+      opt("main", "High", "Full-quality main stream"),
+      opt("sub", "Low", "Smaller sub stream, saves data"),
+      mode === "playback" && h("div", { class: "sp-n" }, "Recordings always play in full quality. This applies when you go back to live.")), "menu stream-pop");
+  }
+  const resIv = setInterval(showRes, 1000);
+  onCleanup(() => clearInterval(resIv));
   const setBadge = () => fill(badgeLive, mode === "live" ? h("span", {}, h("i", { class: "dot rec", style: { width: "8px", height: "8px" } }), "LIVE") : h("span", {}, "PLAYBACK", rate !== 1 ? ` ${rate}×` : ""));
 
   // ---- bar
@@ -1017,7 +1045,7 @@ function CameraView(root, parts, q) {
       h("div", { class: "vs-l" }, "Show on the picture"),
       sw("boxes", "Detection boxes", () => { overlays = view.boxes; boxes.set(overlays && mode === "live"); }),
       sw("zones", "Zones", () => { boxes.zones = view.zones; boxes.set(overlays && mode === "live"); boxes.draw(); }),
-      sw("badge", "Name and live label", () => { stage.dataset.badge = view.badge ? "1" : "0"; }),
+      sw("badge", "Name, live label and resolution", () => { stage.dataset.badge = view.badge ? "1" : "0"; }),
       talkBtn && sw("talk", "Talk button", () => { talkBtn.hidden = !view.talk; }),
       h("button", { class: "pill sm", style: { marginTop: "6px", alignSelf: "flex-start" }, onclick: () => {
         Object.assign(view, VIEW_DEFAULT); saveView(); pop.remove(); viewBtn.classList.remove("on");
@@ -1032,13 +1060,26 @@ function CameraView(root, parts, q) {
     ["sliders", "View settings…", openViewSettings], can("settings") && ["zone", "Edit zones…", () => openZoneEditor(camId)]].filter(Boolean)) });
   const gearBtn = can("settings") && h("button", { class: "icon-btn", title: "Camera settings", html: icon("gear"), onclick: () => go(`#/settings/cameras/${camId}`) });
   const bellBtn = can("settings") && h("button", { class: "icon-btn", title: "Notifications for this camera", html: icon("bell"), onclick: () => go(`#/settings/notifications/${camId}`) });
-  const bar = EMBED ? null : h("div", { class: "cv-bar" }, backBtn, playBtn, fwdBtn, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn, bellBtn, gearBtn);
+  const bar = EMBED ? null : h("div", { class: "cv-bar" }, rateBtn, h("div", { class: "spacer" }), muteBtn, talkBtn, ctlBtn, ptzBtn, fsBtn, moreBtn, bellBtn, gearBtn);
 
   // ---- phone app: the controls sit on the video and fade away
   // Rewind / play-pause / forward in the middle (playback only), bell and more top right, sound and full screen bottom
   // right. They fade 1.5 s after play or pause and after a few idle seconds; a tap on the picture brings them back.
   // Double-tapping the left or right side skips 10 s back or forward, adding up with each tap.
   let ov = null;
+  if (!EMBED) {
+    // Browser: rewind / play-pause / forward sit in the middle of the picture during playback, like the app.
+    // They show while the mouse moves over the picture and fade after a couple of idle seconds.
+    for (const b of [backBtn, playBtn, fwdBtn]) b.classList.add("ov-big");
+    ov = h("div", { class: "cv-ov desk" }, h("div", { class: "ov-mid" }, backBtn, playBtn, fwdBtn));
+    stage.append(ov);
+    let hideT = null;
+    const show = (ms = 2500) => { stage.classList.add("ov-on"); clearTimeout(hideT); hideT = setTimeout(() => { if (!ov.querySelector(".ov-mid button:hover")) stage.classList.remove("ov-on"); }, ms); };
+    ov.show = show;
+    stage.addEventListener("mousemove", () => show());
+    stage.addEventListener("mouseleave", () => { clearTimeout(hideT); stage.classList.remove("ov-on"); });
+    ov.addEventListener("click", (e) => { if (e.target.closest("button")) { e.stopPropagation(); show(e.target.closest("button") === playBtn ? 1500 : 2500); } });
+  }
   if (EMBED) {
     for (const b of [backBtn, playBtn, fwdBtn]) b.classList.add("ov-big");
     rateBtn.classList.add("ov-rate");

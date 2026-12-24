@@ -1711,3 +1711,28 @@ html.prefs .s-save { position: fixed !important; left: 12px !important; right: 1
 .nt-master > span:first-child { flex: 1; }
 html.prefs .nt-master { margin: 8px 16px 8px; }
 .nt-times input[type=time] { max-width: 150px; }
+
+/* ---- 2.26: stream resolution top right of the picture; timeline date on the left, clear of the back-to-live button */
+.stage .res-badge { position: absolute; top: 14px; right: 14px; z-index: 8; background: rgb(0 0 0 / .55); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  color: #fff; padding: 5px 8px 5px 12px; border-radius: 99px; font-size: 12.5px; font-weight: 700; letter-spacing: .4px; border: 0; cursor: pointer;
+  display: flex; align-items: center; gap: 3px; transition: top .25s, background .15s; font-family: inherit; }
+.stage .res-badge[hidden] { display: none; }
+.stage .res-badge:hover { background: rgb(0 0 0 / .75); }
+.stage .res-badge .rb-c { width: 15px; height: 15px; opacity: .8; }
+.stage[data-badge="0"] .res-badge { display: none; }
+.app.embed .stage .res-badge { z-index: 5; }
+.app.embed .stage.ov-on .res-badge { top: 56px; }
+.stage .res-badge:focus:not(:focus-visible) { outline: none; }  /* app: below the bell and menu while they're showing */
+.vt .day-chip { right: auto; left: 16px; }
+
+.stream-pop { min-width: 260px; }
+.stream-pop .sp-h { padding: 8px 14px 6px; font-size: 12px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
+.stream-pop .sp-h small { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.stream-pop button { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; }
+.stream-pop .sp-t { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.stream-pop .sp-t small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.stream-pop button.on b { color: var(--accent); } .stream-pop button.on .ic { color: var(--accent); }
+.stream-pop .sp-n { padding: 8px 14px 6px; font-size: 12px; color: var(--muted); max-width: 250px; border-top: 1px solid var(--line, rgb(255 255 255 / .08)); margin-top: 4px; }
+/* browser: the playback buttons on the picture, no dimming */
+.cv-ov.desk::before { display: none; }
+.cv-ov.desk .ov-mid { pointer-events: none; }

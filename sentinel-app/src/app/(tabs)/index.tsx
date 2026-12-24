@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useDockSpace } from "../../lib/dock";
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useNavigation } from "expo-router";
@@ -9,6 +10,7 @@ import { C, title } from "../../lib/theme";
 
 /** Home: one or more dashboards of widgets. Tap Edit to add, remove, resize, reorder and configure them. */
 export default function Home() {
+  const dockPad = useDockSpace();
   const nav = useNavigation();
   const ctx = useDashData();
   const [layout, setLayout] = useState<AppLayout | null>(null);
@@ -54,10 +56,13 @@ export default function Home() {
   const remove = (id: string) => editDash((x) => { x.widgets = x.widgets.filter((w) => w.id !== id); });
   const resize = (id: string) => editDash((x) => { const w = x.widgets.find((v) => v.id === id); if (w) w.size = w.size === "full" ? "half" : "full"; });
 
+  const showTabs = layout.dashboards.length > 1 || editing;
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
+      {/* The search bar (and dashboard tabs) float over the page like the dock: see-through around them. */}
+      <View pointerEvents="box-none" style={st.float}>
       {!editing && <HomeSearch />}
-      {(layout.dashboards.length > 1 || editing) && (
+      {showTabs && (
         <View style={{ height: 50 }}><ScrollView showsVerticalScrollIndicator={false} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.tabs}>
           {layout.dashboards.map((d, i) => (
             <Pressable key={d.id} onPress={() => setPage(i)} onLongPress={() => setRename(d)} style={[st.tab, i === page && st.tabOn]}>
@@ -70,8 +75,9 @@ export default function Home() {
               <Ionicons name="add" size={18} color={C.text2} />
             </Pressable>)}
         </ScrollView></View>)}
+      </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={st.wrap}
+      <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={[st.wrap, { paddingTop: (editing ? 0 : 60) + (showTabs ? 50 : 0) + 6, paddingBottom: dockPad }]}
         refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); ctx.reload(); await loadLayout().then((l) => l && setLayout(l)).catch(() => {}); setRefreshing(false); }} />}>
         {dash.widgets.map((w, i) => (
           <View key={w.id} style={[w.size === "half" ? st.half : st.full]}>
@@ -271,7 +277,9 @@ function HomeSearch() {
 }
 
 const st = StyleSheet.create({
-  search: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 12, marginTop: 10, marginBottom: 4, paddingHorizontal: 16, height: 46, borderRadius: 99, backgroundColor: C.panel, borderWidth: 1, borderColor: C.line },
+  float: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 5 },
+  search: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 12, marginTop: 10, marginBottom: 4, paddingHorizontal: 16, height: 46, borderRadius: 99, backgroundColor: C.panel, borderWidth: 1, borderColor: C.line,
+    shadowColor: "#000", shadowOpacity: 0.5, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 8 },
   searchIn: { flex: 1, color: C.text, fontSize: 16, paddingVertical: 0 },
   tabs: { gap: 8, paddingHorizontal: 12, alignItems: "center", height: 50 },
   tab: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, height: 34, borderRadius: 99, backgroundColor: C.panel2, borderWidth: 1.5, borderColor: "transparent" },

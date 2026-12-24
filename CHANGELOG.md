@@ -2,6 +2,12 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.25.2 — 2026-12-24
+- **Camera page: the stream's quality shows top right of the picture**, as a simple label (4K, 2K, 1080p, 720p, 480p…) read from the video itself. Tap it to pick the stream: Auto (picks for your screen and connection), High (full-quality main stream) or Low (smaller sub stream, saves data); the choice is remembered per camera. Recordings always play in full quality, so a change made during playback applies when you go back to live. In the app it sits below the bell and ⋯ while they're showing. The "Name and live label" view setting now hides it too.
+- **Timeline: the date moved to the left**, so it no longer sits against the round back-to-live button.
+- **Browser: rewind 10, play/pause and forward 10 sit on the picture during playback**, like the app. They show while the mouse is over the picture and fade after a couple of idle seconds; playback speed stays in the bar under the video.
+- **Phone app (next app build): see-through around the dock and the search bars.** The floating dock, the Home search bar (with the dashboard tabs) and the Search tab's bar now float over the page, so it shows around them as you scroll; each tab's list ends with room to scroll its last item clear of the dock. The app version is bumped with the next build.
+
 ## app 1.16.0 — 2026-12-22
 - **Phone app: pick your own dock shortcuts.** Settings › This phone › Dock (or long-press the dock) shows a live preview and lets you choose what's in the dock: the app's tabs, Sentinel pages (Recordings, Episodes, Detections, Faces, System), any camera (opens its live view) and app screens (Add cameras, Alerts). Up to 6 shortcuts; arrows reorder them and − removes one. Settings always stays, so you can always change the dock. Labels can be shown always, only for the tab you're on, or never. Reset dock brings back Home, Cameras, Events, Search and Settings. Kept on this phone; no server change.
 
