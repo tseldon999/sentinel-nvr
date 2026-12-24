@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Linking from "expo-linking";
+import { router } from "expo-router";
 import { api, Config, getSession } from "../lib/api";
 import { registerForPush } from "../lib/push";
 import { Category, Chips, Group, Note, Row, SwitchRow, TextDialog } from "../lib/prefs";
@@ -47,10 +48,10 @@ export default function PhoneNotifications() {
       {!token && (
         <View style={x.warn}>
           <Text style={x.warnT}>{setup ? "Notifications aren't set up in this app build" : "Notifications are off for Sentinel"}</Text>
-          <Text style={x.warnM}>{setup ? `${setup} Add the EXPO_PROJECT_ID and GOOGLE_SERVICES_JSON secrets to the sentinel-nvr repo on GitHub, rebuild the app, and install the new version.`
+          <Text style={x.warnM}>{setup ? `${setup} Install the latest app update (Settings → App updates), then turn notifications on again.`
             : msg || "Allow notifications for Sentinel in your phone's settings, then try again."}</Text>
           <View style={{ flexDirection: "row", gap: 8, marginTop: 6 }}>
-            {setup ? <Pressable style={x.wbtn} onPress={() => Linking.openURL("https://github.com/tseldon999/sentinel-nvr/settings/secrets/actions")}><Text style={x.wbtnT}>Open GitHub secrets</Text></Pressable>
+            {setup ? <Pressable style={x.wbtn} onPress={() => router.push("/app-update")}><Text style={x.wbtnT}>Check for app updates</Text></Pressable>
               : <Pressable style={x.wbtn} onPress={async () => { const t = await tryRegister(); if (t) setToken(t); }}><Text style={x.wbtnT}>Try again</Text></Pressable>}
           </View>
         </View>)}

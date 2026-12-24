@@ -7,6 +7,8 @@ import { loadSession, onSession, Session } from "../lib/api";
 import { registerForPush, snoozeCamera } from "../lib/push";
 import { C } from "../lib/theme";
 import { LockGate } from "../lib/lock";
+import { AppState } from "react-native";
+import { loadUpdatePrefs, maybeCheck } from "../lib/appUpdate";
 
 export default function RootLayout() {
   const [ready, setReady] = useState(false);
@@ -17,6 +19,14 @@ export default function RootLayout() {
     loadSession().then((s) => { setSession(s); setReady(true); if (s) registerForPush().catch(() => {}); });
     return onSession(setSession);
   }, []);
+
+  // App updates: look now and then (Settings → App updates can turn this off).
+  useEffect(() => {
+    if (!session) return;
+    loadUpdatePrefs().then(() => maybeCheck());
+    const sub = AppState.addEventListener("change", (st) => { if (st === "active") maybeCheck(); });
+    return () => sub.remove();
+  }, [session]);
 
   // Tapping a notification opens that event; its buttons open live view or snooze the camera.
   useEffect(() => {
@@ -43,6 +53,7 @@ export default function RootLayout() {
           <Stack.Screen name="settings-lock" options={{ title: "App lock" }} />
           <Stack.Screen name="settings-phone" options={{ title: "Notifications on this phone" }} />
           <Stack.Screen name="settings-dock" options={{ title: "Dock" }} />
+          <Stack.Screen name="app-update" options={{ title: "App updates" }} />
         </Stack.Protected>
         <Stack.Protected guard={!session}>
           <Stack.Screen name="login" options={{ headerShown: false }} />

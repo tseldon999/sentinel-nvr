@@ -1289,13 +1289,15 @@ function UpdatesPage(body) {
     const cmd = `bash -c "$(curl -fsSL https://raw.githubusercontent.com/${u.repo}/${u.branch}/ct/sentinel.sh)" -- --update <ctid>`;
     const last = u.status && u.status.state && u.status.state !== "idle" ? u.status : null;
     fill(box,
-      sGroup("Sentinel", `Sentinel checks GitHub (${u.repo}, ${u.branch} branch) every 6 hours and tells you in the top bar when a new version is out.`,
+      // In the phone app, don't name where Sentinel is published.
+      sGroup("Sentinel", EMBED ? "Sentinel checks for a new version every 6 hours." : `Sentinel checks GitHub (${u.repo}, ${u.branch} branch) every 6 hours and tells you in the top bar when a new version is out.`,
         secBlock("Version",
           kv("Installed", `v${u.current}`),
           kv("Latest", u.latest ? `v${u.latest}` : "—"),
           kv("Status", status),
           kv("Last checked", ago(u.checked)),
-          !u.can_install && avail ? h("p", {}, `This install can't update itself: ${u.cannot_install_reason} Run this on the Proxmox host instead: `, h("code", {}, cmd)) : null,
+          !u.can_install && avail ? (EMBED ? h("p", {}, `This install can't update itself: ${u.cannot_install_reason} Update it from Sentinel in a browser.`)
+            : h("p", {}, `This install can't update itself: ${u.cannot_install_reason} Run this on the Proxmox host instead: `, h("code", {}, cmd))) : null,
           h("div", { class: "actions" }, checkBtn, installBtn)),
         avail && u.notes ? secBlock("What's new", h("pre", { class: "upd-notes" }, u.notes)) : null,
         last ? secBlock("Last update", kv("Result", last.state === "done" ? `Updated to v${last.target}` : last.state === "failed" ? h("span", { style: { color: "var(--bad)" } }, last.step) : last.step || last.state),

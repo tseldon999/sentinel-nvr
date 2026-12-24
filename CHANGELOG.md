@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.26.0 / app 1.17.0 — 2026-12-24
+- **Update the phone app from inside the app.** Settings › This phone › **App updates** shows the installed version, checks for a newer build, and downloads and installs it: the app hands the download to Android's installer, which asks you to confirm (the first time, Android may ask you to allow installs from Sentinel). You stay signed in. The app also checks on its own when it opens, every few hours (can be turned off), and shows an "App update ready" banner at the top of Settings when there is one.
+- **The app never shows or contacts where it's published.** It asks your Sentinel server (`GET /api/app/update`), and Sentinel fetches the newest build and hands it to the phone (`GET /api/app/apk`), keeping just the newest one under storage/app-updates so the next phone gets it straight away. Any signed-in user can update their own app. The app's notification setup warning now points to App updates, and Sentinel's Updates page inside the app no longer names the repository or shows the install command (the browser still does).
+- App 1.17.0 also brings the see-through dock and search bars from 2.25.2. Phones on 1.16.0 or older need this one update the usual way; after that, updates come through the app.
+
 ## 2.25.2 — 2026-12-24
 - **Camera page: the stream's quality shows top right of the picture**, as a simple label (4K, 2K, 1080p, 720p, 480p…) read from the video itself. Tap it to pick the stream: Auto (picks for your screen and connection), High (full-quality main stream) or Low (smaller sub stream, saves data); the choice is remembered per camera. Recordings always play in full quality, so a change made during playback applies when you go back to live. In the app it sits below the bell and ⋯ while they're showing. The "Name and live label" view setting now hides it too.
 - **Timeline: the date moved to the left**, so it no longer sits against the round back-to-live button.

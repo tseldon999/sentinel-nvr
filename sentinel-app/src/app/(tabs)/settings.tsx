@@ -9,6 +9,8 @@ import { getLockPrefs } from "../../lib/lock";
 import { useDockPrefs } from "../../lib/dockPrefs";
 import { Category, Group, Row } from "../../lib/prefs";
 import { C } from "../../lib/theme";
+import { installedBuild, installedVersion, mb, useAppUpdate } from "../../lib/appUpdate";
+import { Pressable } from "react-native";
 
 /** Android-style Settings: phone-only settings are native screens; everything else opens Sentinel's own settings page,
  *  shown as Android preferences, so every option the web interface has is here too. */
@@ -28,6 +30,7 @@ export default function Settings() {
   const [q, setQ] = useState("");
   const [lock, setLock] = useState(getLockPrefs());
   const dock = useDockPrefs();
+  const upd = useAppUpdate();
   useFocusEffect(useCallback(() => {
     setLock(getLockPrefs());
     api("api/config").then(setCfg).catch(() => {});
@@ -45,6 +48,9 @@ export default function Settings() {
 
   const groups: [string, Item[]][] = useMemo(() => [
     ["This phone", [
+      { key: "appupdate", icon: "download-outline", color: "#34d399", title: "App updates", words: "update upgrade install apk version new",
+        summary: upd?.available ? `${upd.version} is ready to install` : `Version ${installedVersion}${installedBuild ? ` · build ${installedBuild}` : ""}`,
+        open: () => router.push("/app-update") },
       { key: "lock", icon: "finger-print", color: "#9aa0ff", title: "App lock", words: "biometrics fingerprint face pin security",
         summary: lock.enabled ? `On · locks ${lock.after ? `after ${lock.after >= 60 ? `${lock.after / 60} min` : `${lock.after} s`}` : "right away"}` : "Off", open: () => router.push("/settings-lock") },
       { key: "phone", icon: "phone-portrait", color: "#ff8fa3", title: "Notifications on this phone", words: "push alerts quiet hours zones objects test",
@@ -111,6 +117,12 @@ export default function Settings() {
         <TextInput style={x.searchIn} placeholder="Search settings" placeholderTextColor={C.muted} value={q} onChangeText={setQ} returnKeyType="search" />
         {!!q && <Ionicons name="close" size={22} color={C.muted} onPress={() => setQ("")} />}
       </View>
+      {upd?.available && !needle && (
+        <View style={x.upd}>
+          <View style={x.updIco}><Ionicons name="download-outline" size={20} color="#0e2a1f" /></View>
+          <View style={{ flex: 1 }}><Text style={x.updT}>App update ready</Text><Text style={x.updS}>Version {upd.version}{upd.size ? ` · ${mb(upd.size)}` : ""}</Text></View>
+          <Pressable style={x.updBtn} onPress={() => router.push("/app-update")} accessibilityRole="button"><Text style={x.updBtnT}>Install</Text></Pressable>
+        </View>)}
       {shown.map(([g, items]) => (
         <View key={g}>
           <Category>{g}</Category>
@@ -133,4 +145,9 @@ const x = StyleSheet.create({
   search: { flexDirection: "row", alignItems: "center", gap: 14, height: 56, borderRadius: 28, backgroundColor: C.panel2, marginHorizontal: 16, paddingHorizontal: 20 },
   searchIn: { flex: 1, color: C.text, fontSize: 16, height: 56 },
   none: { color: C.muted, fontSize: 15, textAlign: "center", marginTop: 40 },
+  upd: { flexDirection: "row", alignItems: "center", gap: 14, marginHorizontal: 16, marginTop: 14, borderRadius: 24, backgroundColor: "#12382b", paddingVertical: 14, paddingHorizontal: 16 },
+  updIco: { width: 40, height: 40, borderRadius: 20, backgroundColor: "#34d399", alignItems: "center", justifyContent: "center" },
+  updT: { color: "#d7fbe9", fontSize: 16 }, updS: { color: "#9fe3c4", fontSize: 13.5, marginTop: 2 },
+  updBtn: { height: 40, paddingHorizontal: 18, borderRadius: 20, backgroundColor: "#34d399", justifyContent: "center" },
+  updBtnT: { color: "#0e2a1f", fontSize: 14.5, fontWeight: "600" },
 });

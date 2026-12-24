@@ -2803,6 +2803,34 @@ def system_connection(request: Request):
             "custom_cert": bool(s.get("tls_cert") and s.get("tls_key")), "trusted_proxies": s.get("trusted_proxies") or []}
 
 
+@api.get("/api/app/update")
+async def app_update(build: int = 0, force: bool = False):
+    """For the Android app's "Check for updates": the newest build, without saying where it's published."""
+    from . import updater
+    r = await asyncio.to_thread(updater.app_release, force)
+    out = {k: v for k, v in r.items() if not k.startswith("_")}
+    out["available"] = bool(r.get("build") and build and r["build"] > build)
+    return out
+
+
+_apk_lock = asyncio.Lock()
+
+
+@api.get("/api/app/apk")
+async def app_apk(build: int):
+    """The .apk for that build, fetched and kept by Sentinel, so the phone downloads it from here."""
+    from fastapi.responses import FileResponse
+    from . import updater
+    async with _apk_lock:  # two phones updating at once share one download
+        try:
+            path = await asyncio.to_thread(updater.app_apk, A().cfg.storage["path"], build)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Couldn't fetch the app update: {e}")
+    return FileResponse(path, media_type="application/vnd.android.package-archive", filename=os.path.basename(path))
+
+
 @api.post("/api/system/restart")
 def system_restart():
     A().restart()

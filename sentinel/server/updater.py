@@ -84,6 +84,85 @@ def check(force: bool = False) -> dict:
     return dict(out)
 
 
+# ---------------------------------------------------------------------------- the Android app
+# Every app build is published as a GitHub release tagged app-v<version>-build<n> with the .apk attached. The phone
+# asks Sentinel, and Sentinel fetches the .apk and hands it on, so the app never needs to know where it's published.
+_app_cache: dict = {}
+APP_TAG = re.compile(r"^app-v(?P<ver>[\d.]+)-build(?P<build>\d+)$")
+
+
+def app_release(force: bool = False) -> dict:
+    """The newest Android app build: {version, build, size, notes, published} (or error). Cached for 10 minutes."""
+    with _lock:
+        if _app_cache and not force and time.time() - _app_cache.get("checked", 0) < 600:
+            return dict(_app_cache)
+    out = {"checked": time.time(), "error": None}
+    h = {"Accept": "application/vnd.github+json", "User-Agent": f"sentinel-nvr/{local_version()}"}
+    if os.environ.get("GITHUB_TOKEN"):
+        h["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    try:
+        with httpx.Client(timeout=15, headers=h, follow_redirects=True) as c:
+            r = c.get(f"https://api.github.com/repos/{REPO}/releases", params={"per_page": 50})
+            r.raise_for_status()
+            best = None
+            for rel in r.json():
+                m = APP_TAG.match(rel.get("tag_name") or "")
+                apk = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).endswith(".apk")), None)
+                if not m or not apk or rel.get("draft"):
+                    continue
+                cand = (int(m["build"]), m["ver"], rel, apk)
+                if not best or cand[0] > best[0]:
+                    best = cand
+            if not best:
+                raise RuntimeError("no app builds published yet")
+            build, ver, rel, apk = best
+            body = "\n".join(l for l in (rel.get("body") or "").splitlines()
+                             if l.strip() and "github" not in l.lower() and not l.startswith(("Install:", "Later builds", "Android app for Sentinel")))
+            out.update(version=ver, build=build, size=apk.get("size"), notes=body[:2000], published=rel.get("published_at"),
+                       _url=apk.get("browser_download_url"), _name=apk.get("name"))
+    except Exception as e:  # noqa: BLE001
+        log.info("App update check failed: %s", e)
+        out.update({k: v for k, v in _app_cache.items() if k not in ("checked", "error")})
+        out["error"] = "Couldn't check for app updates right now" + (f" ({e})" if "no app builds" in str(e) else "")
+    with _lock:
+        _app_cache.clear()
+        _app_cache.update(out)
+    return dict(out)
+
+
+def app_apk(storage: str, build: int) -> str:
+    """Path to the .apk for this build, downloading it the first time. Keeps only the newest one on disk."""
+    rel = app_release()
+    if rel.get("build") != build or not rel.get("_url"):
+        rel = app_release(force=True)
+    if rel.get("build") != build or not rel.get("_url"):
+        raise LookupError("That app build isn't available any more. Check for updates again.")
+    d = os.path.join(storage, "app-updates")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"sentinel-{rel['version']}-build{build}.apk")
+    if os.path.isfile(path) and (not rel.get("size") or os.path.getsize(path) == rel["size"]):
+        return path
+    tmp = path + ".part"
+    with httpx.Client(timeout=httpx.Timeout(30, read=120), follow_redirects=True,
+                      headers={"User-Agent": f"sentinel-nvr/{local_version()}", "Accept": "application/octet-stream"}) as c:
+        with c.stream("GET", rel["_url"]) as r:
+            r.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_bytes(1 << 16):
+                    f.write(chunk)
+    if rel.get("size") and os.path.getsize(tmp) != rel["size"]:
+        os.remove(tmp)
+        raise RuntimeError("The app download was incomplete. Try again.")
+    os.replace(tmp, path)
+    for f in os.listdir(d):  # only keep the newest build
+        if f.endswith(".apk") and os.path.join(d, f) != path:
+            try:
+                os.remove(os.path.join(d, f))
+            except OSError:
+                pass
+    return path
+
+
 def status_path(storage: str) -> str:
     return os.path.join(storage, "update.json")
 
