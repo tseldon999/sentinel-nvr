@@ -512,7 +512,10 @@ function EpisodesView(root, parts, q) {
   }
   const card = (ep) => {
     const c = h("div", { class: "ep-card" + (cur?.id === ep.id ? " on" : ""), onclick: () => open(ep) },
-      h("div", { class: "ep-thumbs" }, ...ep.events.slice(0, 4).map((ev) => h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }))),
+      // one picture with a stack edge behind it and a clip count, so every row lines up
+      h("div", { class: "ep-th" + (ep.events.length > 2 ? " s2" : ep.events.length > 1 ? " s1" : "") },
+        h("img", { src: `api/events/${ep.events[0]?.id}/thumb.jpg`, loading: "lazy" }),
+        ep.events.length > 1 && h("span", { class: "ep-n", html: icon("layers", "ic") + ep.events.length })),
       h("div", { class: "ep-ct" }, h("div", { class: "row", style: { gap: "6px" } }, ep.summary_ai && h("span", { class: "ep-ai sm", html: icon("sparkle", "ic sm") }), h("b", {}, ep.title)),
         h("div", { class: "muted sm" }, `${fmtTime(ep.start)} · ${fmtDur(ep.duration)} · ${ep.camera_names.slice(0, 3).join(", ")}${ep.camera_names.length > 3 ? "…" : ""}`)),
       ep.ongoing && h("span", { class: "dot rec" }));

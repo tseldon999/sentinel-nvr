@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.26.2 — 2026-12-25 (app 1.17.1)
+- **Episode rows line up.** Each episode shows one picture of a fixed size, with a faint stack edge behind it and a clip count when it holds several clips, in the app's Episodes tab and in the Episodes page list. The overlapping thumbnails no longer run into the text.
+- **Shorter automatic summaries.** Instead of a run of "dog on Backyard at 10:00:57 AM; …", an episode without an AI summary reads e.g. "5 sightings: dog (4), person (1)", plus "Front Door → Garage" when it crosses cameras; a single sighting reads "Dog seen on Backyard at 8:46:06 AM."
+- **Episodes page on a phone:** proper side margins, rounded player, the timeline no longer cut off, and the page scrolls as one (player, story, then the list).
+
 ## 2.26.1 — 2026-12-25
 - **Episodes follow the story properly.**
   - **Only related things are joined.** People, vehicles and packages can be one story (someone parks, walks up, leaves a parcel); animals only join animals. Several episodes can run at once, so a dog in the garden while a car passes the street are two episodes instead of one muddle. Before, anything on any camera within 45 seconds was glued onto the latest episode.

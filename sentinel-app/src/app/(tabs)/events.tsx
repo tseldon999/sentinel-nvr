@@ -105,8 +105,13 @@ function Episodes() {
       refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
       renderItem={({ item }) => item.type === "day" ? <Text style={s.day}>{item.label}</Text> : (
         <Pressable onPress={() => open(item.ep)} style={({ pressed }) => [s.ep, pressed && { opacity: 0.7 }]}>
-          <View style={s.epThumbs}>
-            {item.ep.events.slice(0, 3).map((e, i) => <Image key={e.id} source={media(`api/events/${e.id}/thumb.jpg`)} style={[s.epImg, i > 0 && { marginLeft: -22 }]} contentFit="cover" />)}
+          {/* One picture, with a stack edge behind it and a count when the episode has several clips */}
+          <View style={s.epThumb}>
+            {item.ep.events.length > 2 && <View style={[s.epBack, { top: 0, left: 12, right: 12, opacity: 0.4 }]} />}
+            {item.ep.events.length > 1 && <View style={[s.epBack, { top: 4, left: 6, right: 6, opacity: 0.7 }]} />}
+            <Image source={media(`api/events/${item.ep.events[0]?.id}/thumb.jpg`)} style={s.epImg} contentFit="cover" />
+            {item.ep.events.length > 1 && (
+              <View style={s.epN}><Ionicons name="layers" size={11} color="#fff" /><Text style={s.epNT}>{item.ep.events.length}</Text></View>)}
           </View>
           <View style={{ flex: 1, gap: 3 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -125,9 +130,12 @@ const s = StyleSheet.create({
   seg: { flexDirection: "row", margin: 12, marginBottom: 0, backgroundColor: C.panel2, borderRadius: 12, padding: 3 },
   segB: { flex: 1, height: 34, borderRadius: 9, alignItems: "center", justifyContent: "center" },
   segOn: { backgroundColor: C.panel3 }, segT: { color: C.muted, fontWeight: "600", fontSize: 14 },
-  ep: { flexDirection: "row", gap: 12, alignItems: "center", paddingHorizontal: 14, paddingVertical: 8 },
-  epThumbs: { flexDirection: "row", width: 108 },
-  epImg: { width: 60, height: 60, borderRadius: 10, borderWidth: 2, borderColor: C.bg, backgroundColor: C.panel2 },
+  ep: { flexDirection: "row", gap: 14, alignItems: "center", paddingHorizontal: 14, paddingVertical: 10 },
+  epThumb: { width: 116, height: 74 },
+  epBack: { position: "absolute", height: 24, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.22)" },
+  epImg: { position: "absolute", left: 0, right: 0, bottom: 0, height: 66, borderRadius: 10, backgroundColor: C.panel2 },
+  epN: { position: "absolute", right: 5, bottom: 5, flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, height: 20, borderRadius: 99, backgroundColor: "rgba(0,0,0,0.6)" },
+  epNT: { color: "#fff", fontSize: 11.5, fontWeight: "700" },
   epT: { color: C.text, fontWeight: "700", fontSize: 15.5, flexShrink: 1 }, epM: { color: C.muted, fontSize: 12.5 }, epS: { color: C.text2, fontSize: 12.5 },
   chips: { gap: 8, padding: 12 },
   chip: { paddingHorizontal: 14, height: 34, borderRadius: 99, backgroundColor: C.panel2, justifyContent: "center", borderWidth: 1.5, borderColor: "transparent" },

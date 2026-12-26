@@ -232,11 +232,19 @@ class Episodes:
     def _auto_summary(self, g: list[dict]) -> str:
         if len(g) == 1 and g[0].get("description"):
             return g[0]["description"]
-        steps = []
+        # A short count instead of a list of timestamps: "4 sightings: dog (3), person (1) · Backyard → Front Door"
+        counts: dict[str, int] = {}
+        cams: list[str] = []
         for e in g:
             what = e.get("sub_label") if e["label"] == "person" and e.get("sub_label") else _nice(e["label"])
-            steps.append(f"{what} on {self._cam(e['camera'])} at {time.strftime('%-I:%M:%S %p', time.localtime(e['start']))}")
-        return "; ".join(steps[:6]) + (f"; and {len(steps) - 6} more" if len(steps) > 6 else "") + "."
+            counts[what] = counts.get(what, 0) + 1
+            if (c := self._cam(e["camera"])) not in cams:
+                cams.append(c)
+        if len(g) == 1:
+            what = next(iter(counts))
+            return f"{what[:1].upper()}{what[1:]} seen on {cams[0]} at {time.strftime('%-I:%M:%S %p', time.localtime(g[0]['start']))}."
+        txt = f"{len(g)} sightings: " + ", ".join(f"{w} ({n})" for w, n in counts.items())
+        return txt + (f" · {' → '.join(cams)}" if len(cams) > 1 else "")
 
     def summarize(self, ep_id: str) -> dict | None:
         """Write the AI title and summary for an episode (needs AI with a describe or query model)."""
