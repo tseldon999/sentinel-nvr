@@ -3,6 +3,15 @@
 Events that follow each other closely, on any camera, are one episode: someone walks up the driveway (Driveway),
 rings (Front Door) and leaves (Driveway again). Episodes are worked out from the events table when asked for,
 so nothing extra is stored apart from the written summary (cached per set of events).
+
+How events are joined:
+- An event joins an episode when it starts within `episode_gap` seconds of the last moment anything in that episode
+  was still being seen, and what it saw can belong to the same story (people, vehicles and packages go together;
+  animals only with animals). Several episodes can be open at once, so a cat in the garden and a car in the street
+  at the same time stay two stories.
+- An episode stops taking new events after `episode_max` seconds (default 30 minutes).
+- Grouping always starts from a quiet moment before the time asked about, so an event ends up in the same episode
+  whether you open the day list or the episode itself.
 """
 from __future__ import annotations
 
@@ -27,6 +36,102 @@ def _nice(s: str) -> str:
     return (s or "").replace("_", " ")
 
 
+# What can be one story: a person getting out of a car and leaving a package is one; a dog in the garden isn't.
+_FAMILY = {"person": "visit", "face": "visit", "car": "visit", "truck": "visit", "bus": "visit", "motorcycle": "visit",
+           "bicycle": "visit", "package": "visit", "license_plate": "visit",
+           "dog": "animal", "cat": "animal", "bird": "animal", "horse": "animal", "sheep": "animal", "cow": "animal",
+           "bear": "animal", "deer": "animal", "fox": "animal", "raccoon": "animal", "squirrel": "animal", "rabbit": "animal"}
+
+
+def family(label: str) -> str:
+    return _FAMILY.get(label or "", "other")
+
+
+STILL_FOR = 15  # seconds of a package or parked car worth keeping
+
+
+def seen_until(e: dict, now: float) -> float:
+    """When the event stopped being news. A package left on the step or a parked car is still "seen" for as long as it
+    sits there; for episodes only its arrival counts, or it would hold the story open and fill the edit with a still."""
+    end = e.get("end") or now
+    if e.get("stationary") or e.get("label") == "package":
+        end = min(end, e["start"] + STILL_FOR)
+    return end
+
+
+def group_events(evs: list[dict], gap: float, max_len: float, now: float) -> list[list[dict]]:
+    """Events (any order) -> episodes, each a time-ordered list. Pure, so it can be tested on made-up timelines."""
+    open_: list[dict] = []          # {"events", "start", "last", "fams"}
+    done: list[list[dict]] = []
+    for e in sorted(evs, key=lambda e: (e["start"], e["id"])):
+        e_end = seen_until(e, now)
+        fam = family(e["label"])
+        still = []
+        for ep in open_:  # episodes that have gone quiet for longer than the gap can't take anything more
+            (still if e["start"] <= ep["last"] + gap else done).append(ep if e["start"] <= ep["last"] + gap else ep["events"])
+        open_ = still
+        best = None
+        for ep in open_:
+            if e["start"] - ep["start"] >= max_len:
+                continue
+            if fam not in ep["fams"] and not (fam == "other" or "other" in ep["fams"]):
+                continue
+            if e["camera"] in ep["cams"]:  # same camera: certainly the same story
+                best = ep
+                break
+            if best is None or ep["last"] > best["last"]:
+                best = ep  # otherwise the one with the most recent activity
+        if best is None:
+            best = {"events": [], "start": e["start"], "last": e_end, "fams": set(), "cams": set()}
+            open_.append(best)
+        best["events"].append(e)
+        best["last"] = max(best["last"], e_end)
+        best["fams"].add(fam)
+        best["cams"].add(e["camera"])
+    done.extend(ep["events"] for ep in open_)
+    return sorted(done, key=lambda g: (g[0]["start"], g[0]["id"]))
+
+
+def make_cuts(g: list[dict], pre: float, post: float, now: float) -> list[dict]:
+    """The edit: at every moment show the camera that most recently started seeing something, and go back to a camera
+    that is still seeing something when the newer one stops. So "walks up (Driveway) → rings (Front Door) → leaves
+    (Driveway)" plays in that order even when the Driveway camera saw them the whole time."""
+    per: dict[str, list[list]] = {}
+    for e in sorted(g, key=lambda e: e["start"]):
+        a, b = e["start"] - pre, seen_until(e, now) + post
+        iv = per.setdefault(e["camera"], [])
+        if iv and a <= iv[-1][1]:
+            iv[-1][1] = max(iv[-1][1], b)
+            iv[-1][3].add(e["label"])
+        else:
+            iv.append([a, b, e["id"], {e["label"]}])
+    ivs = [(c, *x) for c, xs in per.items() for x in xs]  # (camera, start, end, event_id, labels)
+    pts = sorted({t for iv in ivs for t in (iv[1], iv[2])})
+    cuts: list[dict] = []
+    for a, b in zip(pts, pts[1:]):
+        live = [iv for iv in ivs if iv[1] <= a and iv[2] >= b]
+        if not live:
+            continue  # nothing seen here: skip ahead to the next thing
+        cam, s0, _e0, eid, labels = max(live, key=lambda iv: (iv[1], iv[0]))
+        if cuts and cuts[-1]["camera"] == cam and abs(cuts[-1]["end"] - a) < 0.01:
+            cuts[-1]["end"] = b
+            cuts[-1]["labels"] = sorted(set(cuts[-1]["labels"]) | labels)
+        else:
+            cuts.append({"camera": cam, "start": a, "end": b, "event_id": eid, "labels": sorted(labels)})
+    # Fold away flashes shorter than 2 s into the shot before them, then join what that makes adjacent.
+    out: list[dict] = []
+    for c in cuts:
+        if out and c["end"] - c["start"] < 2 and abs(out[-1]["end"] - c["start"]) < 0.01:
+            out[-1]["end"] = c["end"]
+            continue
+        if out and out[-1]["camera"] == c["camera"] and abs(out[-1]["end"] - c["start"]) < 0.01:
+            out[-1]["end"] = c["end"]
+            out[-1]["labels"] = sorted(set(out[-1]["labels"]) | set(c["labels"]))
+            continue
+        out.append(dict(c))
+    return [c for c in out if c["end"] - c["start"] >= 1][:60]
+
+
 class Episodes:
     def __init__(self, app):
         self.app, self.db = app, app.db
@@ -36,23 +141,31 @@ class Episodes:
     def gap(self) -> float:
         return float((self.app.cfg.server or {}).get("episode_gap", 45))
 
+    @property
+    def max_len(self) -> float:
+        return float((self.app.cfg.server or {}).get("episode_max", 1800))
+
+    def _groups(self, after: float, before: float) -> list[list[dict]]:
+        """Episodes with at least one event starting in [after, before), grouped from a quiet moment before `after`."""
+        now = time.time()
+        look = self.max_len + self.gap
+        evs = self.db.events(after=after - look - 3600, before=before + look, limit=20000)
+        evs.sort(key=lambda e: (e["start"], e["id"]))
+        # Start at the latest quiet moment before `after`: nothing being seen, and nothing starting within the gap.
+        begin, busy_until = 0, float("-inf")
+        for i, e in enumerate(evs):
+            if e["start"] >= after:
+                break
+            if e["start"] > busy_until + self.gap:
+                begin = i
+            busy_until = max(busy_until, e.get("end") or now)
+        groups = group_events(evs[begin:], self.gap, self.max_len, now)
+        return [g for g in groups if any(after <= e["start"] < before for e in g)]
+
     def list(self, after: float | None = None, before: float | None = None, camera: str | None = None, limit: int = 50) -> list[dict]:
         before = before or time.time() + 60
         after = after or before - 86400
-        evs = self.db.events(after=after - 600, before=before, limit=5000)
-        evs = sorted((e for e in evs if e["start"] >= after - self.gap), key=lambda e: e["start"])
-        groups: list[list[dict]] = []
-        end = -1.0
-        max_len = float((self.app.cfg.server or {}).get("episode_max", 900))
-        for e in evs:
-            e_end = e.get("end") or time.time()
-            if groups and e["start"] <= end + self.gap and e["start"] - groups[-1][0]["start"] < max_len:
-                groups[-1].append(e)
-                end = max(end, e_end)
-            else:
-                groups.append([e])
-                end = e_end
-        eps = [self._episode(g) for g in groups]
+        eps = [self._episode(g) for g in self._groups(after, before)]
         if camera:
             eps = [x for x in eps if camera in x["cameras"]]
         eps.sort(key=lambda x: x["start"], reverse=True)
@@ -62,9 +175,9 @@ class Episodes:
         ev = self.db.event(ep_id)
         if not ev:
             return None
-        for ep in self.list(after=ev["start"] - 3600, before=ev["start"] + 3600, limit=500):
-            if any(e["id"] == ep_id for e in ep["events"]):
-                return ep
+        for g in self._groups(ev["start"], ev["start"] + 0.001):
+            if any(e["id"] == ep_id for e in g):
+                return self._episode(g)
         return None
 
     def _key(self, g: list[dict]) -> str:
@@ -92,29 +205,8 @@ class Episodes:
         }
 
     def _cuts(self, g: list[dict]) -> list[dict]:
-        """The edit: one stretch of recording per camera, cut over to the next camera when it starts seeing something."""
         st = self.app.cfg.storage or {}
-        pre, post = float(st.get("pre_capture", 5)), float(st.get("post_capture", 5))
-        per: dict[str, list[list]] = {}
-        for e in sorted(g, key=lambda e: e["start"]):
-            a, b = e["start"] - pre, (e.get("end") or time.time()) + post
-            iv = per.setdefault(e["camera"], [])
-            if iv and a <= iv[-1][1]:
-                iv[-1][1] = max(iv[-1][1], b)
-                iv[-1][3].add(e["label"])
-            else:
-                iv.append([a, b, e["id"], {e["label"]}])
-        ivs = sorted(((c, *x) for c, xs in per.items() for x in xs), key=lambda x: x[1])
-        cuts = []
-        for i, (cam, a, b, eid, labels) in enumerate(ivs):
-            if cuts and a < cuts[-1]["end"]:  # starts during the previous cut: begin where that one ended
-                a = cuts[-1]["end"]
-            if i + 1 < len(ivs) and ivs[i + 1][0] != cam and ivs[i + 1][1] < b:
-                b = max(a + 3, ivs[i + 1][1] + 1)  # cut over to the next camera (keep at least 3 s)
-            if b - a < 2:
-                continue
-            cuts.append({"camera": cam, "start": a, "end": b, "event_id": eid, "labels": sorted(labels)})
-        return cuts[:60]
+        return make_cuts(g, float(st.get("pre_capture", 5)), float(st.get("post_capture", 5)), time.time())
 
     def _cam(self, cid: str) -> str:
         c = self.app.cfg.cameras.get(cid)

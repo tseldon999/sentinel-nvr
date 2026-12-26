@@ -2,6 +2,14 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.26.1 — 2026-12-25
+- **Episodes follow the story properly.**
+  - **Only related things are joined.** People, vehicles and packages can be one story (someone parks, walks up, leaves a parcel); animals only join animals. Several episodes can run at once, so a dog in the garden while a car passes the street are two episodes instead of one muddle. Before, anything on any camera within 45 seconds was glued onto the latest episode.
+  - **The video edit goes back to a camera.** It always shows the camera that most recently started seeing something, and returns to one that is still seeing something when that stops, so "walks up (Driveway) → rings (Front Door) → leaves (Driveway)" plays in that order. Before, once it cut away from a camera it never came back, and the end of the visit was missing.
+  - **Packages and parked cars count only for their arrival** (their first 15 seconds), so they no longer hold an episode open, glue later visits onto it, or end the edit with minutes of a still picture.
+  - **The same events always make the same episode**, whether you open the day list, an episode from a notification, or a visit that crosses midnight (grouping now starts from a quiet moment before the time asked about). Written summaries stay attached to their episode for the same reason.
+  - Episodes can now run up to 30 minutes of continuous activity (was 15) before a new one starts.
+
 ## 2.26.0 / app 1.17.0 — 2026-12-24
 - **Update the phone app from inside the app.** Settings › This phone › **App updates** shows the installed version, checks for a newer build, and downloads and installs it: the app hands the download to Android's installer, which asks you to confirm (the first time, Android may ask you to allow installs from Sentinel). You stay signed in. The app also checks on its own when it opens, every few hours (can be turned off), and shows an "App update ready" banner at the top of Settings when there is one.
 - **The app never shows or contacts where it's published.** It asks your Sentinel server (`GET /api/app/update`), and Sentinel fetches the newest build and hands it to the phone (`GET /api/app/apk`), keeping just the newest one under storage/app-updates so the next phone gets it straight away. Any signed-in user can update their own app. The app's notification setup warning now points to App updates, and Sentinel's Updates page inside the app no longer names the repository or shows the install command (the browser still does).
