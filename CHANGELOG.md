@@ -2,6 +2,14 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.0 — 2026-12-27
+- **Much less CPU.**
+  - **Detection runs on the Intel GPU.** When the LXC has the iGPU passed in (/dev/dri/renderD128), both the object model and the package model run on it through OpenVINO instead of on the CPU. Updating installs OpenVINO and Intel's GPU driver (intel-opencl-icd) by itself. If the GPU can't be used, detection falls back to the CPU on its own. The System page shows which one is in use, e.g. "GPU (OpenVINO, Intel(R) UHD Graphics 770)". Choose it under Settings → Detection → Run detection on (Automatic / Intel GPU / CPU).
+  - **Motion that turns out to be nothing is checked less often.** Wind in trees, shadows and rain used to be run through the detector on every frame (5 a second per camera). With nothing being tracked, it's now checked twice a second; as soon as something is found, every frame is checked again ("Check motion with nothing tracked every", 0 = old behaviour).
+  - **Package checks are smarter.** Instead of every 5 s all day (every 2 s during motion): every 30 s when quiet, every 5 s during motion, and once 3 s after the motion stops, which is when a parcel has just been left. Settings that were saved with their own numbers keep them.
+  - **Video for detection is decoded on the GPU** whenever a GPU is passed in and no decode arguments are set (Settings → Recording → Hardware decoding still overrides it). Falls back to the CPU on its own if decoding fails.
+  - On the CPU, detection uses at most half the LXC's cores (up to 4) and its threads no longer spin while waiting for the next frame.
+
 ## 2.26.3 — 2026-12-27
 - **Old footage and events are deleted again.** If a storage number in Settings → Storage was left empty (keep footage, keep events, free space, segment length, before/after capture), the empty value was saved as nothing. Housekeeping then failed with "unsupported operand type(s) for *: 'NoneType' and 'int'" when removing old recordings, removing old events and tidying folders, so nothing old was deleted. An empty or invalid value now means the default, and the boxes show that default when empty.
 - **Record as much as possible.** "Keep 24/7 footage" set to 0 (the new default) means no age limit: Sentinel records until free space drops to the buffer, then overwrites the oldest footage first. The default buffer is now 50 GB (was 20). A camera's own "Keep footage for" also accepts 0, and "Keep events" 0 keeps events forever. Timeline previews are removed along with the footage they belong to. The System page reads "Keeps: Until full".

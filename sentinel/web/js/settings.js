@@ -941,8 +941,11 @@ function DetectionPage(body) {
       { title: "Model", fields: [
         { k: "model", l: "Model file", t: "text" }] },
       { title: "Hardware", fields: [
+        { k: "device", l: "Run detection on", t: "select", o: [["auto", "Automatic (Intel GPU if available)"], ["gpu", "Intel GPU"], ["cpu", "CPU"]], h: "The GPU takes the heaviest work off the CPU. Takes effect after a restart; the System page shows which one is in use" },
         { k: "providers", l: "Execution providers", t: "list", h: `In order of preference. Available here: ${SETTINGS.providers.join(", ")}` },
         { k: "threads", l: "CPU threads", t: "number", h: "0 = automatic" }] },
+      { title: "Efficiency", fields: [
+        { k: "idle_motion_interval", l: "Check motion with nothing tracked every (s)", t: "number", step: "0.1", p: "0.5", h: "Wind in trees or shadows is checked this often instead of every frame. 0 = every frame" }] },
       { title: "Scores", fields: [
         { k: "min_score", l: "Minimum detection score", t: "number", step: "0.01" },
         { k: "threshold", l: "Score to create an event", t: "number", step: "0.01", h: "Median score over the object's first detections" },
@@ -966,6 +969,7 @@ function DetectionPage(body) {
       secBlock("Timing",
         formField({ k: "interval", l: "Check every (s)", t: "number", h: "When nothing is moving" }, pk),
         formField({ k: "motion_interval", l: "Check every (s) during motion", t: "number", h: "Catches a delivery as it happens" }, pk),
+        formField({ k: "after_motion", l: "Also check once motion stops, after (s)", t: "number", h: "When a parcel has just been left. 0 = off" }, pk),
         formField({ k: "gone_after", l: "Picked up after unseen for (s)", t: "number" }, pk)),
       secBlock("Scores & events",
         formField({ k: "min_score", l: "Minimum score", t: "number", step: "0.01" }, pk),

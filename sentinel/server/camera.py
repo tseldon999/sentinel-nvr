@@ -45,12 +45,26 @@ def _is_rtsp(url: str) -> bool:
     return url.lower().startswith(("rtsp://", "rtsps://"))
 
 
+VAAPI = ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128"]
+
+
+def hw_args(cam: CameraConfig, ffcfg: dict) -> list[str]:
+    """Decode arguments: the camera's own, else the global ones, else the Intel GPU when one is passed in."""
+    if cam.hwaccel_args is not None:
+        return list(cam.hwaccel_args)
+    if ffcfg.get("hwaccel_args"):
+        return list(ffcfg["hwaccel_args"])
+    if str(ffcfg.get("hw_decode", "auto")).lower() == "auto" and os.path.exists(VAAPI[3]):
+        return list(VAAPI)
+    return []
+
+
 def _input_args(cam: CameraConfig, ffcfg: dict, url: str, hw: bool) -> list[str]:
     args = list(cam.input_args)
     if _is_rtsp(url) and not cam.input_args:
         args += ["-rtsp_transport", ffcfg.get("rtsp_transport", "tcp"), "-timeout", "10000000"]
     if hw:
-        args += list(cam.hwaccel_args if cam.hwaccel_args is not None else ffcfg.get("hwaccel_args", []))
+        args += hw_args(cam, ffcfg)
     return args + ["-i", url]
 
 
@@ -61,7 +75,7 @@ def source_args(app, cam: CameraConfig, which: str, hw: bool) -> list[str]:
     if g and g.healthy and app.cfg.go2rtc.get("restream", True):
         args = ["-rtsp_transport", "tcp", "-timeout", "10000000"]
         if hw:
-            args += list(cam.hwaccel_args if cam.hwaccel_args is not None else app.cfg.ffmpeg.get("hwaccel_args", []))
+            args += hw_args(cam, app.cfg.ffmpeg)
         return args + ["-i", g.rtsp(cam.id if which == "main" else f"{cam.id}_sub")]
     return _input_args(cam, app.cfg.ffmpeg, direct, hw)
 
@@ -365,7 +379,7 @@ class Camera:
             self.stats["reconnects"] += 1
             why = next((e for e in reversed(errs) if e), "")
             self.stats["detect_error"] = why[:200]
-            uses_hw = not self.no_hw and bool(self.cfg.hwaccel_args if self.cfg.hwaccel_args is not None else self.app.cfg.ffmpeg.get("hwaccel_args"))
+            uses_hw = not self.no_hw and bool(hw_args(self.cfg, self.app.cfg.ffmpeg))
             network = _re.search(r"refused|timed out|timeout|no route|unreachable|not found|401|403|404|end of file|broken pipe|reset by peer", why, _re.I)
             if uses_hw and not network and (frames_this_run < 25 or _re.search(r"vaapi|hwaccel|hw_frames|device|va_|libva|hardware", why, _re.I)):
                 hw_fails += 1
@@ -417,8 +431,11 @@ class Camera:
 
             active = any(not t.stationary for t in self.tracker.tracks.values())
             detections = []
+            # Every frame while something is being followed; while there's only motion (wind in trees, shadows,
+            # rain) a couple of times a second, which still catches anyone walking in; otherwise every 5 s.
+            idle_gap = float(det_cfg.get("idle_motion_interval", 0.5) or 0)
             run = self.detect_enabled and self.app.detector and (
-                moving or active or now - last_full > 5)
+                active or (moving and now - last_full >= idle_gap) or now - last_full > 5)
             if run:
                 n_det += 1
                 last_full = now
@@ -436,8 +453,12 @@ class Camera:
             pkd = getattr(self.app, "package_detector", None)
             if pkd and self.detect_enabled and "package" in wanted:
                 pk = self.app.cfg.packages
-                every = pk.get("motion_interval", 2) if motion_on else pk.get("interval", 5)
-                if now - self.last_pkg >= every:
+                every = float(pk.get("motion_interval", 5) if motion_on else pk.get("interval", 30))
+                # A parcel is left while there's motion and is plainly visible once it stops, so also look once,
+                # a few seconds after the motion ends, instead of checking every few seconds all day.
+                settle = float(pk.get("after_motion", 3) or 0)
+                just_settled = bool(settle) and self.last_motion > self.last_pkg and now - self.last_motion >= settle
+                if now - self.last_pkg >= every or just_settled:
                     run_pkg, self.last_pkg = True, now
                     try:
                         for label, score, box in pkd.detect(frame, float(pk.get("min_score", 0.15))):

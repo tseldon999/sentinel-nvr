@@ -1,12 +1,14 @@
-"""Object detection with YOLO (v8 / 11) ONNX models via onnxruntime.
+"""Object detection with YOLO (v8 / 11) ONNX models.
 
-One shared session serves every camera; onnxruntime's run() is thread-safe.
+Runs on an Intel GPU through OpenVINO when one is available (an iGPU passed into the LXC), which takes the
+heaviest work off the CPU; otherwise on the CPU through onnxruntime. One shared model serves every camera.
 Any Ultralytics-exported model works, including custom ones with a 'package' class.
 """
 from __future__ import annotations
 
 import ast
 import logging
+import os
 import threading
 import time
 
@@ -26,14 +28,58 @@ COCO = ["person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "t
         "scissors", "teddy bear", "hair drier", "toothbrush"]
 
 
+GPU_NODE = "/dev/dri/renderD128"
+OV_CACHE = "/var/cache/sentinel/openvino"  # compiled GPU kernels, so a restart doesn't recompile for ~20 s
+
+
+def _cpu_threads(threads: int) -> int:
+    if threads:
+        return threads
+    try:
+        n = len(os.sched_getaffinity(0))  # the LXC's cores, not the host's
+    except (AttributeError, OSError):
+        n = os.cpu_count() or 2
+    return max(1, min(4, n // 2 or 1))  # leave the rest for ffmpeg and the web server
+
+
+class _OpenVINO:
+    """Inference on an Intel GPU. Each camera thread gets its own infer request (they aren't thread-safe)."""
+
+    def __init__(self, model_path: str):
+        import openvino as ov  # optional dependency, installed when the LXC has a GPU
+
+        core = ov.Core()
+        if "GPU" not in core.available_devices:
+            raise RuntimeError(f"no Intel GPU visible to OpenVINO (devices: {core.available_devices})")
+        try:
+            os.makedirs(OV_CACHE, exist_ok=True)
+            core.set_property({"CACHE_DIR": OV_CACHE})
+        except Exception:  # noqa: BLE001 - the cache is only a speed-up
+            pass
+        self.model = core.compile_model(model_path, "GPU", {"PERFORMANCE_HINT": "LATENCY"})
+        self.out = self.model.output(0)
+        self.shape = list(self.model.input(0).shape)
+        self.name = "GPU (OpenVINO, " + str(core.get_property("GPU", "FULL_DEVICE_NAME")).replace("(iGPU)", "").strip() + ")"
+        self.local = threading.local()
+
+    def run(self, blob: np.ndarray) -> np.ndarray:
+        req = getattr(self.local, "req", None)
+        if req is None:
+            req = self.local.req = self.model.create_infer_request()
+        return req.infer({0: blob})[self.out]
+
+
 class YoloDetector:
     def __init__(self, model_path: str, input_size: int = 640, providers=None, threads: int = 0,
-                 labels: list[str] | None = None, nms: float = 0.45, label_map: dict[str, str] | None = None):
+                 labels: list[str] | None = None, nms: float = 0.45, label_map: dict[str, str] | None = None,
+                 device: str = "auto"):
         import onnxruntime as ort
 
         so = ort.SessionOptions()
-        if threads:
-            so.intra_op_num_threads = threads
+        so.intra_op_num_threads = _cpu_threads(threads)
+        # Don't let idle worker threads spin waiting for the next frame: between frames they'd burn CPU for nothing.
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        so.add_session_config_entry("session.inter_op.allow_spinning", "0")
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         available = ort.get_available_providers()
         providers = [p for p in (providers or ["CPUExecutionProvider"]) if p in available] or ["CPUExecutionProvider"]
@@ -43,14 +89,32 @@ class YoloDetector:
         self.size = int(shape[2]) if isinstance(shape[2], int) else input_size
         self.nms = nms
         self.labels = labels or self._labels_from_metadata() or COCO
+        self.gpu: _OpenVINO | None = None
+        device = str(device or "auto").lower()
+        if device in ("auto", "gpu") and (device == "gpu" or os.path.exists(GPU_NODE)):
+            try:
+                self.gpu = _OpenVINO(model_path)
+                if isinstance(self.gpu.shape[2], int):
+                    self.size = int(self.gpu.shape[2])
+                self.run(np.zeros((1, 3, self.size, self.size), np.float32))  # compile/warm up now, not on the first visitor
+                self.session = None  # the CPU copy isn't needed any more
+            except Exception as e:  # noqa: BLE001
+                self.gpu = None
+                (log.warning if device == "gpu" else log.info)("%s: GPU not used, detecting on the CPU (%s)",
+                                                               os.path.basename(model_path), e)
         if label_map:  # e.g. YOLO-World prompts "cardboard box", "parcel" ... all reported as "package"
             self.labels = [label_map.get(lbl, lbl) for lbl in self.labels]
         self._label_idx = np.array([sorted(set(self.labels)).index(lbl) for lbl in self.labels])
         self._label_names = sorted(set(self.labels))
         self.lock = threading.Lock()
-        self.stats = {"inference_ms": 0.0, "count": 0, "providers": self.session.get_providers()}
-        log.info("Loaded %s (%dpx, %d classes) on %s", model_path, self.size, len(self.labels),
-                 self.session.get_providers())
+        where = [self.gpu.name] if self.gpu else [f"CPU ({so.intra_op_num_threads} threads)"]
+        self.stats = {"inference_ms": 0.0, "count": 0, "providers": where, "device": "gpu" if self.gpu else "cpu"}
+        log.info("Loaded %s (%dpx, %d classes) on %s", model_path, self.size, len(self.labels), where[0])
+
+    def run(self, blob: np.ndarray) -> np.ndarray:
+        if self.gpu:
+            return self.gpu.run(blob)
+        return self.session.run(None, {self.input_name: blob})[0]
 
     def _labels_from_metadata(self) -> list[str] | None:
         try:
@@ -75,7 +139,7 @@ class YoloDetector:
         blob = cv2.dnn.blobFromImage(canvas, 1 / 255.0, swapRB=True)
 
         t0 = time.perf_counter()
-        out = self.session.run(None, {self.input_name: blob})[0]
+        out = self.run(blob)
         dt = (time.perf_counter() - t0) * 1000
         st = self.stats
         st["inference_ms"] = dt if st["count"] == 0 else st["inference_ms"] * 0.95 + dt * 0.05

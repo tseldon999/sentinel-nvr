@@ -64,15 +64,20 @@ DEFAULTS = {
                 # Swap event pictures for a full-resolution frame from the main stream. Off by default: on a
                 # Reolink NVR every grab opens a channel's 4K stream, and frequent grabs can overwhelm it.
                 "hires_snapshots": False},
-    "ffmpeg": {"hwaccel_args": [], "rtsp_transport": "tcp", "path": "ffmpeg"},
+    # hw_decode auto: with no hwaccel_args set, decode the detection stream on the Intel GPU when one is passed in
+    "ffmpeg": {"hwaccel_args": [], "hw_decode": "auto", "rtsp_transport": "tcp", "path": "ffmpeg"},
     "detector": {"model": "/opt/sentinel/models/yolo11n.onnx", "input_size": 640,
                  "providers": ["CPUExecutionProvider"], "threads": 0, "min_score": 0.45,
+                 # auto = the Intel GPU through OpenVINO when one is passed in, else the CPU; or "gpu" / "cpu"
+                 "device": "auto",
+                 # while there is motion but nothing is being tracked (trees, shadows, rain), check at most this often
+                 "idle_motion_interval": 0.5,
                  "threshold": 0.62, "nms": 0.45, "labels": None},
     "tracking": {"stationary_after": 15, "lost_after": 3, "stationary_lost_after": 60,
                  "max_event_seconds": 600, "min_hits": 2},
     "packages": {"enabled": True, "model": "/opt/sentinel/models/packages-world.onnx",
                  "prompts": ["package", "cardboard box", "parcel", "mailer bag", "shipping envelope"],
-                 "interval": 5, "motion_interval": 2, "min_score": 0.15, "threshold": 0.25,
+                 "interval": 30, "motion_interval": 5, "after_motion": 3, "min_score": 0.15, "threshold": 0.25,
                  "gone_after": 45, "notify_removed": True},
     "faces": {"enabled": False,
               "detector_model": "/opt/sentinel/models/face_detection_yunet_2023mar.onnx",

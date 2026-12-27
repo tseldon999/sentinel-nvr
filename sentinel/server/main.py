@@ -55,7 +55,7 @@ class App:
             from .detector import YoloDetector
             d = cfg.detector
             self.detector = YoloDetector(d["model"], d["input_size"], d["providers"], d["threads"],
-                                         d.get("labels"), d["nms"])
+                                         d.get("labels"), d["nms"], device=d.get("device", "auto"))
         except Exception as e:  # noqa: BLE001
             log.error("Object detector unavailable (%s). Recording continues without detection.", e)
             self.detector_error = str(e)
@@ -69,7 +69,8 @@ class App:
                     from .detector import YoloDetector
                     self.package_detector = YoloDetector(
                         pk["model"], cfg.detector["input_size"], cfg.detector["providers"], cfg.detector["threads"],
-                        label_map={p: "package" for p in pk.get("prompts") or []} | {"package": "package"})
+                        label_map={p: "package" for p in pk.get("prompts") or []} | {"package": "package"},
+                        device=cfg.detector.get("device", "auto"))
                     # anything the open-vocabulary model reports is a package, whatever prompt matched
                     self.package_detector.labels = ["package"] * len(self.package_detector.labels)
                     self.package_detector._label_idx = np.zeros(len(self.package_detector.labels), dtype=int)

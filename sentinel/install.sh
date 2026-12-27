@@ -28,6 +28,16 @@ echo "==> Python environment"
 "$APP/venv/bin/pip" install -q --upgrade pip
 "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"
 
+# Intel GPU passed into the LXC: run object detection on it (OpenVINO) and decode video on it (VA-API), which takes
+# most of the load off the CPU. Sentinel falls back to the CPU by itself if any of this doesn't work.
+if [ -e /dev/dri/renderD128 ]; then
+  echo "==> Intel GPU found: installing GPU drivers and OpenVINO"
+  apt-get install -y -qq intel-opencl-icd >/dev/null 2>&1 || echo "    (no intel-opencl-icd package: detection stays on the CPU)"
+  apt-get install -y -qq intel-media-va-driver vainfo >/dev/null 2>&1 || apt-get install -y -qq mesa-va-drivers vainfo >/dev/null 2>&1 || true
+  "$APP/venv/bin/pip" install -q "openvino>=2025.0" || echo "    (OpenVINO didn't install: detection stays on the CPU)"
+  mkdir -p /var/cache/sentinel/openvino
+fi
+
 if [ ! -f "$ETC/config.yml" ]; then
   cp "$SRC/config.example.yml" "$ETC/config.yml"
   echo "    wrote $ETC/config.yml (edit your cameras in here)"
