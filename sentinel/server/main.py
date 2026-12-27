@@ -503,7 +503,9 @@ class App:
 
         def by_age():
             for cid, cam in self.cfg.cameras.items():
-                days = cam.retain_days if cam.retain_days is not None else st.get("retain_days", 14)
+                days = cam.retain_days if cam.retain_days is not None else st["retain_days"]
+                if not days:  # 0 = no age limit; only free space decides
+                    continue
                 rows = self.db.query("SELECT id,path FROM recordings WHERE camera=? AND end<?", (cid, now - days * 86400))
                 if rows:
                     self._delete_recordings(rows)
@@ -512,7 +514,7 @@ class App:
         def disk_pressure():  # drop the oldest hour across all cameras until there is room again
             for _ in range(48):
                 free_gb = shutil.disk_usage(self.storage).free / 1e9
-                if free_gb >= st.get("min_free_gb", 20):
+                if free_gb >= st["min_free_gb"]:
                     break
                 oldest = self.db.query("SELECT MIN(start) AS s FROM recordings")[0]["s"]
                 if oldest is None:
@@ -522,14 +524,18 @@ class App:
                 self._delete_recordings(rows)
 
         def old_events():
-            cutoff = now - st.get("event_retain_days", 30) * 86400
+            if not st["event_retain_days"]:  # 0 = keep events forever
+                return
+            cutoff = now - st["event_retain_days"] * 86400
             old = self.db.query("SELECT id,camera FROM events WHERE start<? AND favorite=0", (cutoff,))
             for ev in old:
                 self.delete_event_files(ev["camera"], ev["id"])
             self.db.execute("DELETE FROM events WHERE start<? AND favorite=0", (cutoff,))
 
         def tidy_folders():  # empty folders, and previews older than recordings are kept; skips anything that isn't a folder
-            keep_from = datetime.fromtimestamp(now - st.get("retain_days", 14) * 86400, timezone.utc).strftime("%Y-%m-%d")
+            days = st["retain_days"]
+            keep_from = datetime.fromtimestamp(now - days * 86400, timezone.utc).strftime("%Y-%m-%d") if days else ""
+            today = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
             for kind in ("recordings", "previews"):
                 base = os.path.join(self.storage, kind)
                 if not os.path.isdir(base):
@@ -543,7 +549,9 @@ class App:
                         if not os.path.isdir(ddir):
                             continue
                         try:
-                            if kind == "previews" and day < keep_from:
+                            # previews go with their footage: past the age limit, or once that day's recordings are gone
+                            if kind == "previews" and (day < keep_from or (day < today and not os.path.isdir(
+                                    os.path.join(self.storage, "recordings", cam, day)))):
                                 shutil.rmtree(ddir, ignore_errors=True)
                                 continue
                             for hour in os.listdir(ddir):

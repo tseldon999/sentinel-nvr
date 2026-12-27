@@ -2,6 +2,10 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.26.3 — 2026-12-27
+- **Old footage and events are deleted again.** If a storage number in Settings → Storage was left empty (keep footage, keep events, free space, segment length, before/after capture), the empty value was saved as nothing. Housekeeping then failed with "unsupported operand type(s) for *: 'NoneType' and 'int'" when removing old recordings, removing old events and tidying folders, so nothing old was deleted. An empty or invalid value now means the default, and the boxes show that default when empty.
+- **Record as much as possible.** "Keep 24/7 footage" set to 0 (the new default) means no age limit: Sentinel records until free space drops to the buffer, then overwrites the oldest footage first. The default buffer is now 50 GB (was 20). A camera's own "Keep footage for" also accepts 0, and "Keep events" 0 keeps events forever. Timeline previews are removed along with the footage they belong to. The System page reads "Keeps: Until full".
+
 ## 2.26.2 — 2026-12-25 (app 1.17.1)
 - **Episode rows line up.** Each episode shows one picture of a fixed size, with a faint stack edge behind it and a clip count when it holds several clips, in the app's Episodes tab and in the Episodes page list. The overlapping thumbnails no longer run into the text.
 - **Shorter automatic summaries.** Instead of a run of "dog on Backyard at 10:00:57 AM; …", an episode without an AI summary reads e.g. "5 sightings: dog (4), person (1)", plus "Front Door → Garage" when it crosses cameras; a single sighting reads "Dog seen on Backyard at 8:46:06 AM."

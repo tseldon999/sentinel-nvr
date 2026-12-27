@@ -7,6 +7,7 @@ comments in) the hand-written config.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 import shutil
@@ -15,6 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+
+log = logging.getLogger("sentinel.config")
 
 CONFIG_PATH = os.environ.get("SENTINEL_CONFIG", "/etc/sentinel/config.yml")
 
@@ -55,8 +58,9 @@ DEFAULTS = {
                # Reverse proxies / tunnels whose X-Forwarded-For / CF-Connecting-IP is believed (for sign-in throttling).
                "trusted_proxies": ["127.0.0.1/32", "::1/128"]},
     "auth": {"username": None, "password": None},
-    "storage": {"path": "/var/lib/sentinel", "retain_days": 14, "event_retain_days": 30,
-                "min_free_gb": 20, "segment_seconds": 10, "pre_capture": 5, "post_capture": 5,
+    "storage": {"path": "/var/lib/sentinel", "retain_days": 0, "event_retain_days": 30,
+                # retain_days 0 = no age limit: record until the disk is down to min_free_gb, then the oldest goes first.
+                "min_free_gb": 50, "segment_seconds": 10, "pre_capture": 5, "post_capture": 5,
                 # Swap event pictures for a full-resolution frame from the main stream. Off by default: on a
                 # Reolink NVR every grab opens a channel's 4K stream, and frequent grabs can overwhelm it.
                 "hires_snapshots": False},
@@ -166,6 +170,19 @@ class Config:
         cfg = _merge(DEFAULTS, {k: v for k, v in raw.items() if k != "cameras"})
         self.server = cfg["server"]
         self.auth = cfg["auth"]
+        # A cleared number box in Settings is saved as null. For storage numbers that means "use the default", not
+        # "nothing": housekeeping multiplies them (retain days, free space), and a null stopped it deleting anything.
+        for k, dflt in DEFAULTS["storage"].items():
+            if isinstance(dflt, (int, float)) and not isinstance(dflt, bool):
+                v = cfg["storage"].get(k)
+                try:
+                    ok = v is not None and float(v) >= 0
+                except (TypeError, ValueError):
+                    ok = False
+                if not ok:
+                    if v is not None:
+                        log.warning("storage.%s = %r isn't a number; using %s", k, v, dflt)
+                    cfg["storage"][k] = dflt
         self.storage = cfg["storage"]
         self.ffmpeg = cfg["ffmpeg"]
         self.detector = cfg["detector"]

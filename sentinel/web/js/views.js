@@ -1638,7 +1638,7 @@ function SystemView(root) {
     group("bad", off, (c) => `${c.name} is offline`, (n) => `${n} cameras are offline`, () => "No video from the camera", (c) => `#/camera/${c.id}`);
     group("warn", camList.filter((c) => c.status === "online" && c.record_error), (c) => `${c.name} isn't recording`, (n) => `${n} cameras aren't recording`, (c) => c.record_error, (c) => `#/camera/${c.id}`);
     group("warn", camList.filter((c) => c.status === "online" && c.detect_error), (c) => `${c.name}: detection problem`, (n) => `Detection problem on ${n} cameras`, (c) => c.detect_error, (c) => `#/camera/${c.id}`);
-    if (st.total && st.free < (ov.min_free_gb || 20) * 1.5 * 2 ** 30) issues.push(["warn", "Storage is nearly full", `${fmtBytes(st.free)} free — oldest recordings are being removed`, "#/settings/recording"]);
+    if (st.total && st.free < (ov.min_free_gb || 50) * 1.5 * 2 ** 30) issues.push(["warn", "Storage is nearly full", `${fmtBytes(st.free)} free — oldest recordings are being removed`, "#/settings/recording"]);
     if (det.error) issues.push(["bad", "Object detector isn't running", det.error, "#/settings/detection"]);
     if (s.go2rtc && !s.go2rtc.healthy) issues.push(["warn", "Live server isn't running", s.go2rtc.available ? "go2rtc is starting or restarting" : "go2rtc isn't installed", null]);
     if (s.mqtt?.enabled && !s.mqtt.connected) issues.push(["warn", "MQTT broker not connected", "Home Assistant won't see Sentinel's entities", "#/settings/mqtt"]);
@@ -1699,11 +1699,11 @@ function SystemView(root) {
       h("div", { class: "sys-kv" },
         h("div", {}, h("span", {}, "Recordings"), h("b", {}, fmtBytes(recTotal))),
         h("div", {}, h("span", {}, "Free"), h("b", {}, fmtBytes(st.free || 0))),
-        h("div", {}, h("span", {}, "Keeps"), h("b", {}, ov.retain_days ? `${ov.retain_days} days` : "—")),
+        h("div", {}, h("span", {}, "Keeps"), h("b", {}, ov.retain_days ? `${ov.retain_days} days` : "Until full")),
         h("div", {}, h("span", {}, "Oldest"), h("b", {}, isFinite(oldest) ? fmtDate(oldest) : "—"))),
       h("div", { class: "sys-legend" }, ...per.sort((a, b) => b.b - a.b).map((x) => h("div", {}, h("i", { style: { background: x.col } }), h("span", {}, x.c.name),
         h("b", {}, x.b ? fmtBytes(x.b) : "—"), h("em", {}, recTotal ? `${Math.round(100 * x.b / recTotal)}%` : "")))),
-      h("div", { class: "sys-foot" }, `Recordings older than ${ov.retain_days || "—"} days are removed, and the oldest go first if free space drops below ${ov.min_free_gb || "—"} GB.`));
+      h("div", { class: "sys-foot" }, (ov.retain_days ? `Recordings older than ${ov.retain_days} days are removed, and the oldest go first if free space drops below ${ov.min_free_gb} GB.` : `Recording continues until free space drops below ${ov.min_free_gb} GB, then the oldest footage is overwritten.`)));
 
     // ---- cameras
     const maxB = Math.max(1, ...per.map((x) => x.b));

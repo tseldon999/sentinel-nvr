@@ -720,7 +720,7 @@ function CameraEditor(body, id) {
           secBlock("Recording",
             formField({ k: "record.enabled", l: "Record 24/7", t: "bool" }, d),
             formField({ k: "record.audio", l: "Record audio", t: "bool" }, d),
-            formField({ k: "record.retain_days", l: "Keep footage for (days)", t: "number", h: "Leave empty to use the global setting" }, d)))),
+            formField({ k: "record.retain_days", l: "Keep footage for (days)", t: "number", h: "Leave empty to use the global setting; 0 = as long as space allows" }, d)))),
       pane("detection",
         sGroup("Objects", "What Sentinel looks for on this camera.",
           secBlock("Detection",
@@ -979,14 +979,14 @@ function RecordingPage(body) {
     { group: "Storage", desc: "Where footage goes and how long it's kept. Each camera can override how long its footage is kept.", subs: [
       { title: "Disk", fields: [
         { k: "path", l: "Storage folder", t: "text" },
-        { k: "min_free_gb", l: "Always keep free (GB)", t: "number", h: "Oldest footage is deleted early to stay above this" }] },
+        { k: "min_free_gb", l: "Always keep free (GB)", t: "number", p: "50", h: "When free space drops below this, the oldest footage is overwritten" }] },
       { title: "Retention", fields: [
-        { k: "retain_days", l: "Keep 24/7 footage (days)", t: "number" },
-        { k: "event_retain_days", l: "Keep events (days)", t: "number", h: "Favourites are kept forever" }] }] },
+        { k: "retain_days", l: "Keep 24/7 footage (days)", t: "number", p: "0", h: "0 = as long as possible: record until the disk is full, then overwrite the oldest" },
+        { k: "event_retain_days", l: "Keep events (days)", t: "number", p: "30", h: "0 = forever. Favourites are always kept" }] }] },
     { group: "Clips", desc: "How recordings are cut, and how much is kept around each event.", subs: [
-      { title: "Segments", fields: [{ k: "segment_seconds", l: "Segment length (s)", t: "number" }] },
+      { title: "Segments", fields: [{ k: "segment_seconds", l: "Segment length (s)", t: "number", p: "10" }] },
       { title: "Event clips", fields: [
-        { k: "pre_capture", l: "Before the event (s)", t: "number" }, { k: "post_capture", l: "After the event (s)", t: "number" }] },
+        { k: "pre_capture", l: "Before the event (s)", t: "number", p: "5" }, { k: "post_capture", l: "After the event (s)", t: "number", p: "5" }] },
       { title: "Event pictures", fields: [
         { k: "hires_snapshots", l: "Full-resolution pictures", t: "bool", h: "Grabs a frame from each camera's main stream for event pictures. Leave off with a Reolink NVR: every grab opens a 4K stream on it, and frequent grabs can make it stop responding." }] }] },
   ], { extra: (b) => {
