@@ -32,7 +32,41 @@ echo "==> Python environment"
 # most of the load off the CPU. Sentinel falls back to the CPU by itself if any of this doesn't work.
 if [ -e /dev/dri/renderD128 ]; then
   echo "==> Intel GPU found: installing GPU drivers and OpenVINO"
-  apt-get install -y -qq intel-opencl-icd >/dev/null 2>&1 || echo "    (no intel-opencl-icd package: detection stays on the CPU)"
+  # OpenVINO needs Intel's GPU compute driver. Debian 13 doesn't package it, so fall back to Intel's own build
+  # (the release made for Ubuntu 24.04, which works on Debian 13), checked against Intel's published checksums.
+  if ! dpkg -s intel-opencl-icd >/dev/null 2>&1 && ! apt-get install -y -qq intel-opencl-icd >/dev/null 2>&1; then
+    echo "    fetching Intel's GPU compute driver from github.com/intel/compute-runtime"
+    NEO=$(mktemp -d)
+    CR=https://github.com/intel/compute-runtime/releases/download/25.18.33578.6
+    IGC=https://github.com/intel/intel-graphics-compiler/releases/download/v2.11.7
+    # sha256 pinned from Intel's ww18.sum (compute-runtime) and the v2.11.7 release files (IGC)
+    cat > "$NEO/SHA256SUMS" <<'SUMS'
+f9a593d38ddcca83325725b12289fb3972a737fb821ddb8d7e4adbe616140f1a  intel-igc-core-2_2.11.7+19146_amd64.deb
+632b9665712f85c906a51ad8d43f5913ef0a026e8f74d78c3cf36857f702b1b8  intel-igc-opencl-2_2.11.7+19146_amd64.deb
+f522954a3cd85bafcfb16c303f808b6fc41af54b96637ecebe2d88f7c8a9655a  intel-opencl-icd_25.18.33578.6-0_amd64.deb
+8c61b62e91e96e481f64bc74c011601bdcf8fb3c13b990037a0f87e9eb736e15  libze-intel-gpu1_25.18.33578.6-0_amd64.deb
+3360af2bc0efaf05ad77c7f04a72320bf02ee6ae4989415d7256a656ee1ed37e  libigdgmm12_22.7.0_amd64.deb
+SUMS
+    GMM=1  # Debian's own libigdgmm12 (pulled in by the VA-API driver) is kept when it's new enough
+    v=$(dpkg-query -W -f='${Version}' libigdgmm12 2>/dev/null || true)
+    [ -n "$v" ] && dpkg --compare-versions "$v" ge 22.7.0 && GMM=0
+    if apt-get install -y -qq ocl-icd-libopencl1 >/dev/null 2>&1 && ( cd "$NEO" \
+         && curl -fsSLO "$IGC/intel-igc-core-2_2.11.7+19146_amd64.deb" \
+         && curl -fsSLO "$IGC/intel-igc-opencl-2_2.11.7+19146_amd64.deb" \
+         && curl -fsSLO "$CR/intel-opencl-icd_25.18.33578.6-0_amd64.deb" \
+         && curl -fsSLO "$CR/libze-intel-gpu1_25.18.33578.6-0_amd64.deb" \
+         && { [ "$GMM" = 0 ] || curl -fsSLO "$CR/libigdgmm12_22.7.0_amd64.deb"; } \
+         && sha256sum -c --ignore-missing --quiet SHA256SUMS \
+         && [ "$(ls ./*.deb | wc -l)" -eq $((4 + GMM)) ] \
+         && dpkg -i ./*.deb >/dev/null ) \
+       && dpkg -s intel-opencl-icd >/dev/null 2>&1; then
+      echo "    installed Intel's GPU compute driver"
+    else
+      apt-get install -y -qq -f >/dev/null 2>&1 || true  # leave apt in a clean state if dpkg stopped half-way
+      echo "    (Intel's GPU compute driver didn't install: detection stays on the CPU)"
+    fi
+    rm -rf "$NEO"
+  fi
   apt-get install -y -qq intel-media-va-driver vainfo >/dev/null 2>&1 || apt-get install -y -qq mesa-va-drivers vainfo >/dev/null 2>&1 || true
   "$APP/venv/bin/pip" install -q "openvino>=2025.0" || echo "    (OpenVINO didn't install: detection stays on the CPU)"
   mkdir -p /var/cache/sentinel/openvino

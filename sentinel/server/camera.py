@@ -380,17 +380,23 @@ class Camera:
             why = next((e for e in reversed(errs) if e), "")
             self.stats["detect_error"] = why[:200]
             uses_hw = not self.no_hw and bool(hw_args(self.cfg, self.app.cfg.ffmpeg))
-            network = _re.search(r"refused|timed out|timeout|no route|unreachable|not found|401|403|404|end of file|broken pipe|reset by peer", why, _re.I)
-            if uses_hw and not network and (frames_this_run < 25 or _re.search(r"vaapi|hwaccel|hw_frames|device|va_|libva|hardware", why, _re.I)):
+            # Only blame the GPU when ffmpeg says so. Streams from the NVR drop all the time ("Invalid data found
+            # when processing input", or no message at all) and that used to switch every camera to CPU decoding.
+            hw_error = _re.search(r"vaapi|hwaccel|hw_frames|hwupload|hwdownload|va_|libva|vaInitialize|hardware|"
+                                  r"Failed setup for format|Impossible to convert between", why, _re.I)
+            if uses_hw and hw_error:
                 hw_fails += 1
                 if hw_fails >= 2:
                     # Hardware decoding keeps failing on this stream: decode it on the CPU instead (the sub stream is
                     # small, so the cost is low) rather than losing detection.
                     self.no_hw = True
-                    log.warning("[%s] hardware decoding keeps failing (%s); decoding the detection stream on the CPU",
+                    self.no_hw_until = time.time() + 3600  # try the GPU again in an hour
+                    log.warning("[%s] hardware decoding keeps failing (%s); decoding the detection stream on the CPU for an hour",
                                 self.id, why or "no error text")
-            else:
+            elif frames_this_run >= 25:
                 hw_fails = 0
+            if self.no_hw and time.time() > getattr(self, "no_hw_until", 0):
+                self.no_hw, hw_fails = False, 0
             backoff = 2 if time.time() - started > 60 else min(backoff * 2, 30)
             log.warning("[%s] detect stream lost, retrying in %ss%s", self.id, backoff, f" ({why[:160]})" if why else "")
             time.sleep(backoff)

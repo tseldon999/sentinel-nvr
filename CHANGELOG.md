@@ -2,6 +2,10 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.1 — 2026-12-27
+- **Detection on the Intel GPU now installs on Debian 13.** Debian 13 doesn't package Intel's GPU compute driver (intel-opencl-icd), so 2.27.0 couldn't use the GPU and stayed on the CPU. The update now installs Intel's own build (compute-runtime 25.18 with graphics compiler 2.11.7, made for Ubuntu 24.04 and compatible with Debian 13) from Intel's GitHub releases, checked against pinned SHA-256 sums. Debian's own libigdgmm12 is kept when it is new enough, so VA-API isn't disturbed.
+- **GPU video decoding no longer switches itself off.** Ordinary stream drops from the NVR ("Invalid data found when processing input", or no message at all) were mistaken for GPU failures and moved every camera to CPU decoding for good. Now only errors that actually mention the GPU count, and a camera that did fall back tries the GPU again after an hour.
+
 ## 2.27.0 — 2026-12-27
 - **Much less CPU.**
   - **Detection runs on the Intel GPU.** When the LXC has the iGPU passed in (/dev/dri/renderD128), both the object model and the package model run on it through OpenVINO instead of on the CPU. Updating installs OpenVINO and Intel's GPU driver (intel-opencl-icd) by itself. If the GPU can't be used, detection falls back to the CPU on its own. The System page shows which one is in use, e.g. "GPU (OpenVINO, Intel(R) UHD Graphics 770)". Choose it under Settings → Detection → Run detection on (Automatic / Intel GPU / CPU).
