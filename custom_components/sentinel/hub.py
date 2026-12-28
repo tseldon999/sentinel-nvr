@@ -145,6 +145,8 @@ class SentinelHub:
                     "label": ev.get("label"), "sub_label": ev.get("sub_label"), "score": ev.get("score"),
                     "zones": ev.get("zones") or [], "start": ev.get("start")})
                 async_dispatcher_send(self.hass, self.signal("detection", cam), ev)
+            else:  # a better picture, new zones or the end: snapshots of this event refresh
+                async_dispatcher_send(self.hass, self.signal("event_changed", cam), ev)
             async_dispatcher_send(self.hass, self.signal("active"))
         elif t == "reolink_event" and msg.get("kind") == "visitor" and msg.get("state"):
             async_dispatcher_send(self.hass, self.signal("doorbell", msg.get("camera")), msg)

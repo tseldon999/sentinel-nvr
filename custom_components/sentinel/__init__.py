@@ -20,7 +20,7 @@ from .const import CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN
 from .hub import SentinelHub
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR, Platform.SWITCH, Platform.EVENT, Platform.SELECT,
+PLATFORMS = [Platform.CAMERA, Platform.IMAGE, Platform.BINARY_SENSOR, Platform.SENSOR, Platform.SWITCH, Platform.EVENT, Platform.SELECT,
              Platform.NUMBER, Platform.BUTTON, Platform.LIGHT, Platform.SIREN]
 
 type SentinelConfigEntry = ConfigEntry[SentinelHub]
