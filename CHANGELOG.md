@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## Home Assistant integration 1.3.0 — 2026-12-27
+- **Live Snapshot entity per camera** (e.g. `image.front_door_snapshot`): the camera's current frame as an image, for picture cards and notifications. It refreshes every 10 s while there's motion or a detection, straight away when something is detected, and once a minute when nothing is happening, so it stays current without filling Home Assistant's history. It's unavailable while the camera is offline. The picture comes from the detection stream (low resolution), the same as the camera entity's still.
+
 ## Home Assistant integration 1.2.0 — 2026-12-27
 - **Snapshot entities per camera.** Each camera now has a **Last event** image (the picture of its latest detection) and one per object type it tracks: **Last person**, **Last car**, **Last dog**, **Last package** and so on, e.g. `image.front_door_last_person`. They update as soon as something is detected, refresh while the event goes on (Sentinel keeps picking a better frame), and carry the event's label, name, score, zones, start time and whether it's still going on as attributes. Use them in picture cards, or attach them to notifications from automations.
 
