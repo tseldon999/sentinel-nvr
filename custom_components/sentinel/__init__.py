@@ -54,7 +54,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SentinelConfigEntry) -> 
     entry.runtime_data = hub
     from homeassistant.helpers import device_registry as dr
     from .entity import server_device
-    dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, **server_device(hub))
+    reg = dr.async_get(hass)
+    server = reg.async_get_or_create(config_entry_id=entry.entry_id, **server_device(hub))
+    # Camera devices hang under the Sentinel device. Linked by device id, which every Home Assistant version takes,
+    # rather than DeviceInfo's via_device, which recent versions reject.
+    from .entity import camera_device
+    for cid in hub.cameras:
+        dev = reg.async_get_or_create(config_entry_id=entry.entry_id, **camera_device(hub, cid))
+        if dev.via_device_id != server.id:
+            reg.async_update_device(dev.id, via_device_id=server.id)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = hub
     if not hass.data[DOMAIN].get("_view"):
         hass.http.register_view(SentinelProxyView(hass))

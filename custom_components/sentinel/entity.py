@@ -16,8 +16,10 @@ def server_device(hub: SentinelHub) -> DeviceInfo:
 def camera_device(hub: SentinelHub, cam: str) -> DeviceInfo:
     c = hub.cameras.get(cam, {})
     return DeviceInfo(identifiers={(DOMAIN, f"{hub.entry_id}_{cam}")}, name=c.get("name", cam), manufacturer="Sentinel NVR",
-                      model="Reolink camera" if c.get("reolink") else "Camera", via_device=(DOMAIN, hub.entry_id),
+                      model="Reolink camera" if c.get("reolink") else "Camera",
                       configuration_url=f"{hub.api.url}/#/camera/{cam}")
+    # No via_device here: recent Home Assistant refuses it while adding entities ("deprecated `via_device`
+    # parameter; use `via_device_id`"). __init__ links each camera to the Sentinel device by id instead.
 
 
 class SentinelEntity(Entity):

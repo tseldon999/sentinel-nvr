@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## Home Assistant integration 1.3.1 — 2026-12-27
+- **Fix: cameras, sensors and images unavailable after a reload on recent Home Assistant.** Each camera device was registered as "connected via" the Sentinel device with DeviceInfo's `via_device`, which recent Home Assistant rejects while adding entities ("deprecated `via_device` parameter; use `via_device_id`"), so most of a camera's entities weren't added. Camera devices are now linked to the Sentinel device by device id when the integration starts, which works on every version.
+
 ## Home Assistant integration 1.3.0 — 2026-12-27
 - **Live Snapshot entity per camera** (e.g. `image.front_door_snapshot`): the camera's current frame as an image, for picture cards and notifications. It refreshes every 10 s while there's motion or a detection, straight away when something is detected, and once a minute when nothing is happening, so it stays current without filling Home Assistant's history. It's unavailable while the camera is offline. The picture comes from the detection stream (low resolution), the same as the camera entity's still.
 
