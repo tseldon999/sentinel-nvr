@@ -89,6 +89,9 @@ class YoloDetector:
         self.size = int(shape[2]) if isinstance(shape[2], int) else input_size
         self.nms = nms
         self.labels = labels or self._labels_from_metadata() or COCO
+        self._path, self._so, self._providers = model_path, so, providers
+        self._gpu_fails = 0
+        self._gpu_lock = threading.Lock()
         self.gpu: _OpenVINO | None = None
         device = str(device or "auto").lower()
         if device in ("auto", "gpu") and (device == "gpu" or os.path.exists(GPU_NODE)):
@@ -112,9 +115,40 @@ class YoloDetector:
         log.info("Loaded %s (%dpx, %d classes) on %s", model_path, self.size, len(self.labels), where[0])
 
     def run(self, blob: np.ndarray) -> np.ndarray:
-        if self.gpu:
-            return self.gpu.run(blob)
+        gpu = self.gpu
+        if gpu:
+            try:
+                out = gpu.run(blob)
+                self._gpu_fails = 0
+                return out
+            except Exception as e:  # noqa: BLE001
+                self._gpu_trouble(gpu, e)
+                raise
         return self.session.run(None, {self.input_name: blob})[0]
+
+    def _gpu_trouble(self, gpu: "_OpenVINO", err: Exception) -> None:
+        """The GPU stopped running the model (e.g. CL_OUT_OF_RESOURCES after a GPU reset, which OpenVINO never
+        recovers from by itself): compile it again, and if that doesn't help, carry on on the CPU."""
+        with self._gpu_lock:
+            if self.gpu is not gpu:  # another camera thread already dealt with it
+                return
+            self._gpu_fails += 1
+            name = os.path.basename(self._path)
+            if self._gpu_fails == 3:
+                try:
+                    self.gpu = _OpenVINO(self._path)
+                    log.warning("%s: the GPU stopped running the model (%s); compiled it again", name, str(err).splitlines()[-1][:160])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("%s: couldn't compile the model on the GPU again (%s)", name, e)
+                    self._gpu_fails = 6
+            if self._gpu_fails >= 6:
+                import onnxruntime as ort
+                self.session = ort.InferenceSession(self._path, sess_options=self._so, providers=self._providers)
+                self.gpu = None
+                self.stats["providers"] = [f"CPU ({self._so.intra_op_num_threads} threads) — GPU failed, restart Sentinel to retry it"]
+                self.stats["device"] = "cpu"
+                log.error("%s: the GPU keeps failing (%s); detecting on the CPU until Sentinel restarts", name,
+                          str(err).splitlines()[-1][:160])
 
     def _labels_from_metadata(self) -> list[str] | None:
         try:

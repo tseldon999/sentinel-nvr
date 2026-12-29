@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.2 — 2026-12-28
+- **Detection survives a GPU failure.** If the GPU stops running the model (OpenVINO's "CL_OUT_OF_RESOURCES", e.g. after a GPU reset), Sentinel compiles the model again, and if that doesn't help, carries on on the CPU instead of failing on every frame until a restart. The System page says when that happened.
+- **Hung Reolink cameras are rebooted automatically.** A Reolink camera that sends no video for 5 minutes is rebooted over Reolink's own protocol, which still answers when the camera's web server and streams have hung (its web page returns 502 Bad Gateway). At most once an hour per camera; an NVR is never rebooted (it would take every camera down). Settings → Plugins → Reolink → Recovery turns it off or changes the 5 minutes.
+- **Quieter log when detection fails:** one traceback, then a line a minute with a count, instead of a traceback for every frame of every camera.
+
 ## Home Assistant integration 1.3.1 — 2026-12-27
 - **Fix: cameras, sensors and images unavailable after a reload on recent Home Assistant.** Each camera device was registered as "connected via" the Sentinel device with DeviceInfo's `via_device`, which recent Home Assistant rejects while adding entities ("deprecated `via_device` parameter; use `via_device_id`"), so most of a camera's entities weren't added. Camera devices are now linked to the Sentinel device by device id when the integration starts, which works on every version.
 

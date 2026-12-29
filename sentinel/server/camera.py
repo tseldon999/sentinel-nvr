@@ -399,7 +399,45 @@ class Camera:
                 self.no_hw, hw_fails = False, 0
             backoff = 2 if time.time() - started > 60 else min(backoff * 2, 30)
             log.warning("[%s] detect stream lost, retrying in %ss%s", self.id, backoff, f" ({why[:160]})" if why else "")
+            self._watchdog(why)
             time.sleep(backoff)
+
+    def _watchdog(self, why: str) -> None:
+        """A Reolink camera that has sent no video for a while gets rebooted over Reolink's own protocol, which still
+        answers when the camera's web server and streams have hung (its web API returns 502). At most once an hour,
+        and never a whole NVR: baichuan.reboot refuses a device with several channels."""
+        try:
+            pc = (self.app.cfg.effective_section("plugins") or {}).get("reolink") or {}
+        except Exception:  # noqa: BLE001
+            pc = {}
+        ra = pc.get("reboot_after")
+        after = float(5 if ra in (None, "") else ra) * 60  # empty box = default; 0 = never
+        if not pc.get("auto_reboot", True) or after <= 0:
+            return
+        now = time.time()
+        if not hasattr(self, "_watch_from"):
+            self._watch_from, self._last_reboot = now, float("-inf")
+        if now - max(self.frame_time, self._watch_from, self._last_reboot) < after or now - self._last_reboot < 3600:
+            return
+        try:
+            from .reolink import target_for
+            t = target_for(self.cfg)
+        except Exception:  # noqa: BLE001
+            t = None
+        if not t or not t.get("username"):
+            return
+        self._last_reboot = now
+        mins = int((now - max(self.frame_time, self._watch_from)) // 60)
+
+        def go():
+            from . import baichuan
+            try:
+                baichuan.reboot(t)
+                log.warning("[%s] no video for %d min (%s): rebooted the camera; it should be back in a minute or two",
+                            self.id, mins, (why or "no error text")[:120])
+            except Exception as e:  # noqa: BLE001
+                log.warning("[%s] no video for %d min, but couldn't reboot the camera: %s", self.id, mins, e)
+        threading.Thread(target=go, name=f"reboot-{self.id}", daemon=True).start()
 
     def latest(self) -> tuple[np.ndarray | None, float]:
         with self.lock:
@@ -448,7 +486,16 @@ class Camera:
                 try:
                     raw = self.app.detector.detect(frame, det_cfg["min_score"], wanted)
                 except Exception as e:  # noqa: BLE001
-                    log.exception("[%s] detection failed: %s", self.id, e)
+                    # Once with the traceback, then a line a minute: a broken detector used to write a traceback
+                    # for every frame of every camera (12,000 an hour).
+                    self._det_errs = getattr(self, "_det_errs", 0) + 1
+                    if now - getattr(self, "_det_err_logged", 0) >= 60:
+                        msg = str(e).strip().splitlines()[-1][:200] if str(e).strip() else type(e).__name__
+                        if not getattr(self, "_det_err_logged", 0):
+                            log.exception("[%s] detection failed: %s", self.id, msg)
+                        else:
+                            log.warning("[%s] detection failed %d times in the last minute: %s", self.id, self._det_errs, msg)
+                        self._det_err_logged, self._det_errs = now, 0
                     raw = []
                 for label, score, box in raw:
                     area = (box[2] - box[0]) * (box[3] - box[1])

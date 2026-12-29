@@ -99,7 +99,9 @@ DEFAULTS = {
     "push": {"enabled": True, "public_url": "", "cooldown": 30, "expo_access_token": ""},
     # Plugins. reolink.backend: "direct" (Sentinel talks to the NVR/cameras) or "home_assistant" (through HA's
     # Reolink integration). map: {camera_id: {role: entity_id}} pins entities the automatic matching gets wrong.
-    "plugins": {"reolink": {"enabled": True, "backend": "direct", "ha_url": "", "ha_token": "", "map": {}}},
+    "plugins": {"reolink": {"enabled": True, "backend": "direct", "ha_url": "", "ha_token": "", "map": {},
+                            # reboot a Reolink camera (not an NVR) that has sent no video for this many minutes; 0 = never
+                            "auto_reboot": True, "reboot_after": 5}},
     "mqtt": {"enabled": False, "host": "localhost", "port": 1883, "username": None, "password": None,
              "topic_prefix": "sentinel", "discovery_prefix": "homeassistant", "client_id": "sentinel",
              # Mirror each Reolink camera's controls into HA over MQTT. Off by default: it polls every camera's

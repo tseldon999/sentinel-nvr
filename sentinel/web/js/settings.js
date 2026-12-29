@@ -1190,6 +1190,12 @@ function ReolinkPluginPage(body) {
     sGroup("Plugin", null, secBlock("Status", h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Reolink controls"), h("div", { class: "help" }, "Turned off, Sentinel doesn't show or use any Reolink controls")), h("label", { class: "switch" }, en, h("span"))))),
     sGroup("Control", "How Sentinel turns lights, sirens and presets on and off.", secBlock("Talk to Reolink", backendBox)),
     paneHA, paneDirect,
+    sGroup("Recovery", "Reolink cameras sometimes hang: no video, and their web page answers with an error. Sentinel can reboot them over Reolink's own protocol, which still works then. Never an NVR, at most once an hour per camera.",
+      secBlock("Hung cameras",
+        h("div", { class: "field inline" }, h("div", {}, h("label", {}, "Reboot a camera that stops sending video"), h("div", { class: "help" }, "Cameras behind an NVR are left alone")),
+          h("label", { class: "switch" }, h("input", { type: "checkbox", checked: d.auto_reboot !== false, onchange: (e) => { d.auto_reboot = e.target.checked; } }), h("span"))),
+        h("div", { class: "field" }, h("label", {}, "After (minutes without video)"),
+          h("input", { type: "number", min: "1", step: "1", placeholder: "5", value: d.reboot_after ?? "", oninput: (e) => { d.reboot_after = e.target.value === "" ? null : Number(e.target.value); } })))),
     h("div", { class: "actions", style: { padding: "8px 0 28px" } }, h("button", { class: "pill primary", onclick: () => saveSection("plugins", all) }, "Save plugin settings")));
   draw(); drawMap(); loadConns();
   if (d.backend === "home_assistant" && d.ha_url) check();

@@ -397,6 +397,20 @@ def err_text(e: BaseException) -> str:
     return re.sub(r"^Baichuan host [^:]+: ", "", s)
 
 
+async def _reboot(ep, user, pw):
+    h = await _host(ep, user, pw, full=True)
+    if getattr(h, "is_nvr", False) or len(getattr(h, "channels", []) or []) > 1:
+        raise RuntimeError(f"{h.nvr_name or ep[0]} is an NVR; not rebooting it (that would take every camera on it down)")
+    await h.baichuan.reboot()
+    await _drop(_key(ep, user))  # the device is going away: open a fresh connection when it's back
+
+
+def reboot(t: dict) -> None:
+    """Reboot a single Reolink camera over Baichuan (works when its web server is hung). Raises for an NVR."""
+    ep = endpoints(t)["control"]
+    run(_reboot(ep, *creds(t, ep)), timeout=60)
+
+
 def set_feature(t: dict, feature: str, value) -> None:
     """Change a control over reolink_aio (HTTP or Baichuan, whichever the device accepts). Raises on failure."""
     ep = endpoints(t)["control"]
