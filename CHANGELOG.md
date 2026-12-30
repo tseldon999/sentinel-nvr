@@ -2,6 +2,14 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.5 — 2026-12-29
+- **Fix: adding or changing a camera could take every camera offline.** go2rtc refuses to update a running camera's main stream the usual way (it won't delete it, then won't add it again because it's still there), and Sentinel answered by restarting go2rtc. Twice the restarted go2rtc never worked again (every camera offline until Sentinel restarted: 43 minutes once), and the camera watchdog then rebooted cameras that were fine.
+  - Streams are now updated with go2rtc's other method (PATCH) when the first is refused. If go2rtc still won't take a camera's streams, only that camera connects directly until go2rtc next restarts; go2rtc is never restarted for it.
+  - go2rtc's own log (it writes to stdout, which was thrown away) now goes into Sentinel's log, so the reason it fails shows up.
+  - Before go2rtc starts, any leftover instance holding its ports is stopped: a go2rtc that starts while its port is taken keeps running without its API, unusable.
+  - If go2rtc stops answering for a minute, Sentinel restarts it; its run loop can no longer die on an error.
+- **The camera watchdog doesn't reboot a camera when most other cameras have no video either** (the problem is on Sentinel's side then).
+
 ## 2.27.4 — 2026-12-29
 - **Fix: Settings → Cameras → Scan network did nothing.** In 2.27.3 a new helper ended up under the scan's route, so the scan address called the helper instead of the scan. Every route is checked again against the previous release.
 

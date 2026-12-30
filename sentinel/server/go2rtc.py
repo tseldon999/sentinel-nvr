@@ -34,6 +34,8 @@ class Go2RTC:
         self.running = False
         self.healthy = False
         self.restarts = 0
+        self.refused: set[str] = set()  # cameras whose streams go2rtc wouldn't take: they use their camera directly
+        self._bad_since = 0.0
         self.available = os.path.exists(self.path) and os.access(self.path, os.X_OK)
 
     @property
@@ -135,6 +137,7 @@ class Go2RTC:
             with open(self.conf_path, "w") as f:  # so a later restart starts from the same streams
                 yaml.safe_dump(conf, f, sort_keys=False)
             os.chmod(self.conf_path, 0o600)
+            failed = []
             with httpx.Client(base_url=self.api, timeout=5) as h:
                 have = h.get("/api/streams").json() or {}
                 for name in have:
@@ -145,13 +148,26 @@ class Go2RTC:
                         h.delete("/api/streams", params={"src": name})
                     if name in want:
                         params = [("name", name)] + [("src", s) for s in want[name] if s]
-                        h.put("/api/streams", params=params).raise_for_status()
-            log.info("updated streams for %s without restarting the others", cid)
+                        r = h.put("/api/streams", params=params)
+                        if r.status_code >= 400:  # go2rtc's other way of adding a stream
+                            r = h.patch("/api/streams", params=params)
+                        if r.status_code >= 400:
+                            failed.append(f"{name}: HTTP {r.status_code} {r.text.strip()[:200] or '(no reason given)'}")
+            if failed:
+                # Never restart go2rtc for this: a restart drops every camera's streams, and twice a restarted go2rtc
+                # didn't come back (every camera offline until Sentinel restarted). This camera uses its streams
+                # directly until go2rtc next restarts; the others carry on.
+                self.refused.add(cid)
+                log.warning("go2rtc wouldn't take %s's streams (%s); it connects to the camera directly until go2rtc "
+                            "restarts, the other cameras are unaffected", cid, "; ".join(failed))
+            else:
+                self.refused.discard(cid)
+                log.info("updated streams for %s without restarting the others", cid)
             return True
-        except Exception as e:  # noqa: BLE001
-            log.warning("couldn't update %s's streams in place (%s); restarting go2rtc", cid, e)
-            self.reload()
-            return False
+        except Exception as e:  # noqa: BLE001 - go2rtc's API didn't answer: the health check restarts it if it stays down
+            self.refused.add(cid)
+            log.warning("couldn't reach go2rtc to update %s's streams (%s); it connects to the camera directly for now", cid, e)
+            return True
 
     def stop(self):
         self.running = False
@@ -164,21 +180,47 @@ class Go2RTC:
 
     def _run(self):
         while self.running:
-            with open(self.conf_path, "w") as f:
-                yaml.safe_dump(self.build_config(), f, sort_keys=False)
-            os.chmod(self.conf_path, 0o600)
-            self.proc = subprocess.Popen([self.path, "-config", self.conf_path], stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.PIPE, preexec_fn=die_with_parent)
-            threading.Thread(target=self._log, args=(self.proc,), daemon=True).start()
-            threading.Thread(target=self._health, args=(self.proc,), daemon=True).start()
-            self.proc.wait()
-            self.healthy = False
+            try:
+                with open(self.conf_path, "w") as f:
+                    yaml.safe_dump(self.build_config(), f, sort_keys=False)
+                os.chmod(self.conf_path, 0o600)
+                self._clear_port()
+                # go2rtc writes its log to stdout: keep both, so the reason it fails shows in Sentinel's log
+                self.proc = subprocess.Popen([self.path, "-config", self.conf_path], stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE, preexec_fn=die_with_parent)
+                self.refused.clear()  # a fresh go2rtc has every camera's streams from its config
+                started = time.time()
+                for pipe in (self.proc.stdout, self.proc.stderr):
+                    threading.Thread(target=self._log, args=(pipe,), daemon=True).start()
+                threading.Thread(target=self._health, args=(self.proc,), daemon=True).start()
+                code = self.proc.wait()
+                self.healthy = False
+                if self.running and time.time() - started < 15:
+                    log.warning("go2rtc stopped %.0f s after starting (exit code %s); starting it again", time.time() - started, code)
+            except Exception:  # noqa: BLE001 - this loop must never die, or live view and every restream stay down
+                self.healthy = False
+                log.exception("couldn't start go2rtc; trying again")
             if self.running:
                 self.restarts += 1
                 time.sleep(2)
 
-    def _log(self, proc):
-        for line in proc.stderr:
+    def _clear_port(self):
+        """An old go2rtc still holding the ports makes the new one start without its API (it doesn't exit, it just
+        can't be used): stop any leftover instance of ours and wait for the API port to be free."""
+        import socket
+        subprocess.run(["pkill", "-f", self.conf_path], capture_output=True)
+        for _ in range(50):
+            with socket.socket() as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s.bind(("127.0.0.1", int(self.g["api_port"])))
+                    return
+                except OSError:
+                    time.sleep(0.1)
+        log.warning("go2rtc's port %s is still in use; starting it anyway", self.g["api_port"])
+
+    def _log(self, pipe):
+        for line in pipe:
             msg = line.decode(errors="replace").strip()
             if not msg:
                 continue
@@ -194,7 +236,17 @@ class Go2RTC:
                 self.healthy = httpx.get(self.api + "/api", timeout=2).status_code == 200
             except httpx.HTTPError:
                 self.healthy = False
-            time.sleep(5 if self.healthy else 0.2)
+            if self.healthy:
+                self._bad_since = 0.0
+            else:
+                self._bad_since = self._bad_since or time.time()
+                if time.time() - self._bad_since > 60:
+                    # running but not answering for a minute: restart it rather than leave every camera without it
+                    log.warning("go2rtc hasn't answered for a minute; restarting it")
+                    self._bad_since = 0.0
+                    proc.terminate()
+                    return
+            time.sleep(5 if self.healthy else 0.5)
 
 
 def _sub_variant(url: str) -> str:

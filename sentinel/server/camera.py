@@ -72,7 +72,7 @@ def source_args(app, cam: CameraConfig, which: str, hw: bool) -> list[str]:
     """Input args for a camera stream, via the go2rtc restream when it is up (one camera connection per stream)."""
     g = getattr(app, "go2rtc", None)
     direct = cam.record_url if which == "main" else cam.detect_url
-    if g and g.healthy and app.cfg.go2rtc.get("restream", True):
+    if g and g.healthy and app.cfg.go2rtc.get("restream", True) and cam.id not in getattr(g, "refused", ()):
         args = ["-rtsp_transport", "tcp", "-timeout", "10000000"]
         if hw:
             args += hw_args(cam, app.cfg.ffmpeg)
@@ -428,6 +428,16 @@ class Camera:
         except Exception:  # noqa: BLE001
             t = None
         if not t or not t.get("username"):
+            return
+        # Several cameras without video at once is Sentinel's problem (e.g. its restream down), not this camera's:
+        # rebooting cameras then only adds to the outage.
+        others = [c for c in self.app.cameras.values() if c is not self and not getattr(c.cfg, "parent", None)]
+        dark = sum(1 for c in others if now - max(c.frame_time, getattr(c, "_watch_from", 0)) >= after)
+        if len(others) >= 2 and dark >= max(2, len(others) // 2):
+            if now - getattr(self, "_systemic_logged", 0) > 3600:
+                self._systemic_logged = now
+                log.warning("[%s] no video, but %d other cameras have none either: not rebooting it (the problem is on "
+                            "Sentinel's side)", self.id, dark)
             return
         self._last_reboot = now
         mins = int((now - max(self.frame_time, self._watch_from)) // 60)
