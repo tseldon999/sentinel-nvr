@@ -187,6 +187,16 @@ input[type=range] { accent-color: var(--accent); }
 .cam-tile .bl .tag { background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); }
 .cam-tile .off { position: absolute; inset: 0; display: grid; place-items: center; color: #aaa; font-size: 14px; background: #111; }
 .cam-tile.motion { box-shadow: 0 0 0 2px var(--accent); }
+/* Dual-lens camera (TrackMix): wide over zoom in one tile */
+.th-lens { position: absolute; left: 6px; bottom: 5px; font-size: 11px; font-weight: 600; color: #fff; background: rgb(0 0 0 / .6); border-radius: 5px; padding: 1px 6px; pointer-events: none; }
+.stage .lens-tag { left: 10px; right: auto; bottom: 8px; }
+.zstage { margin-top: 2px; }
+.cam-tile.stacked { aspect-ratio: 16 / 18; }
+.cam-tile .half { position: absolute; left: 0; right: 0; height: calc(50% - 1px); overflow: hidden; background: #000; }
+.cam-tile .half.t { top: 0; } .cam-tile .half.b { bottom: 0; }
+.cam-tile .half img, .cam-tile .half video { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; }
+.lens-tag { position: absolute; right: 10px; bottom: 8px; z-index: 2; font-size: 12px; font-weight: 600; color: #fff; background: rgb(0 0 0 / .55); border-radius: 6px; padding: 3px 7px; pointer-events: none; }
+.cam-tile.stacked .half.t .lens-tag { bottom: 8px; }
 [data-tiles="square"] .cam-tile { border-radius: 4px; }
 [data-names="hide"] .cam-tile .ov .nm, [data-names="hide"] .cam-tile .ov .grp { display: none; }
 
@@ -1762,4 +1772,15 @@ html.prefs .nt-master { margin: 8px 16px 8px; }
   .ep-axis { margin-left: 68px; }
   .ep-list { max-height: none; overflow: visible; padding: 6px; }
   .ep-card { padding: 9px 8px; }
+}
+
+/* Dual-lens camera (TrackMix): the camera page splits the picture's height between the wide view and the zoom lens */
+@media (min-width: 761px) {
+  .cv.dual-lens.drawer-hidden .stage { height: calc((100vh - 170px) / 2); }
+  .cv.dual-lens:not(.drawer-hidden) .stage { max-height: calc((100vh - 170px - 260px) / 2); }
+}
+/* ...and on a phone turned sideways, where the picture fills the screen, they sit side by side */
+@media (orientation: landscape) and (max-height: 520px) {
+  .app.embed .cv.dual-lens .stage { width: 50vw !important; right: auto; }
+  .app.embed .cv.dual-lens .zstage { left: 50vw !important; right: 0; }
 }

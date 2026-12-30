@@ -157,6 +157,11 @@ class CameraConfig:
     ptz: dict = field(default_factory=dict)  # {type: reolink|onvif, host, port, username, password, channel}
     reolink: dict = field(default_factory=dict)  # optional {host, port, https, channel, username, password, enabled}
     stream_type: str = "auto"  # Reolink: auto (= RTSP) | flv
+    # Dual-lens cameras (TrackMix): the second lens runs as its own camera "<id>_zoom" (recording, detection, events,
+    # Home Assistant) but the UI shows it under its parent, stacked below the main view, like the Reolink app.
+    parent: str | None = None            # set on the zoom lens: the camera it belongs to
+    lens: str = ""                       # "wide" on a dual-lens parent, "tele" on its zoom lens
+    lenses: list[str] = field(default_factory=list)  # on the parent: its zoom lens's camera id
 
 
 class Config:
@@ -260,6 +265,34 @@ class Config:
                 stream_type=str(c.get("stream_type") or "auto"),
                 ptz=dict(c.get("ptz") or {}),
             )
+            l2 = c.get("lens2") or {}
+            if isinstance(l2, dict) and (l2.get("record_url") or l2.get("detect_url")):
+                self._add_lens(cam_id, l2, zone_overrides)
+
+    def _add_lens(self, cam_id: str, l2: dict, zone_overrides: dict) -> None:
+        """The zoom lens of a dual-lens camera, as a linked camera that copies the parent's settings."""
+        import dataclasses
+        p = self.cameras[cam_id]
+        zid = f"{cam_id}_zoom"
+        det = l2.get("detect") or {}
+        zones_raw = zone_overrides.get(zid) or {}
+        zones = {slugify(n): ZoneConfig(name=slugify(n), points=[[float(x), float(y)] for x, y in z.get("points", [])],
+                                        objects=list(z.get("objects", []) or []), loiter_seconds=float(z.get("loiter_seconds", 0) or 0))
+                 for n, z in zones_raw.items()}
+        self.cameras[zid] = dataclasses.replace(
+            p, id=zid, name=str(l2.get("name") or f"{p.name} Zoom"),
+            record_url=l2.get("record_url") or l2.get("detect_url"),
+            detect_url=l2.get("detect_url") or l2.get("record_url"),
+            detect_enabled=bool(l2.get("detect", {}).get("enabled", p.detect_enabled)) if isinstance(l2.get("detect"), dict) else p.detect_enabled,
+            detect_width=int(det.get("width", 640)), detect_height=int(det.get("height", 360)),
+            zones=zones, required_zones=[], motion_mask=[], live_url=None, snapshot_url=None,
+            talk="off", talk_url=None, talk_exec=None,
+            # Its streams are named by RTSP path (Preview_01_autotrack); "FLV" mode builds addresses from the channel
+            # alone and would show the wide lens instead.
+            stream_type="auto",
+            objects=list(p.objects), thresholds=dict(p.thresholds), notify=dict(p.notify), ptz=dict(p.ptz),
+            reolink=dict(p.reolink), input_args=list(p.input_args), parent=cam_id, lens="tele", lenses=[])
+        p.lens, p.lenses = "wide", [zid]
 
     # ------------------------------------------------------------------ editing from the UI
     def effective_section(self, section: str) -> dict:

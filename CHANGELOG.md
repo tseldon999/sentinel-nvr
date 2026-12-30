@@ -2,6 +2,17 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.3 / app 1.17.2 — 2026-12-29
+- **Dual-lens Reolink cameras (TrackMix) work like in the Reolink app: one camera, wide view on top, zoom lens below.**
+  - **Adding:** a scan lists the TrackMix once, labelled "2 lenses", and adding it adds both lenses. A TrackMix that's already here with only its wide lens is offered as "Add zoom lens", which adds it to that same camera (its name, settings and history stay).
+  - **Live:** one tile with both views stacked. Object chips count what either lens sees, without counting the same car twice.
+  - **Camera page:** the wide view on top and the zoom lens right below, half the height each (side by side on a phone turned sideways). In playback both follow one timeline: seek, play, pause, skip and speed move them together, and the zoom view re-syncs if it drifts. Live view, detection boxes and picture fit apply to both.
+  - **Events:** the timeline and detections list show both lenses' events, each marked with the lens that saw it ("Zoom lens").
+  - **Under the hood** the zoom lens is recorded and watched on its own (`<id>_zoom`), with the parent's detection and notification settings, so Home Assistant also gets a camera for it. Its small stream for detection needs RTMP on in the camera (else its main stream is used). Its streams are always RTSP, since FLV addresses can't name the zoom lens.
+  - **Settings → Cameras → (camera) → Video** shows the zoom lens's two streams, with Test buttons and a way to remove it.
+- Passwords in Reolink FLV and snapshot addresses are hidden in the log, like RTSP ones.
+- The hung-camera watchdog leaves a zoom lens to its parent (same device).
+
 ## 2.27.2 — 2026-12-28
 - **Detection survives a GPU failure.** If the GPU stops running the model (OpenVINO's "CL_OUT_OF_RESOURCES", e.g. after a GPU reset), Sentinel compiles the model again, and if that doesn't help, carries on on the CPU instead of failing on every frame until a restart. The System page says when that happened.
 - **Hung Reolink cameras are rebooted automatically.** A Reolink camera that sends no video for 5 minutes is rebooted over Reolink's own protocol, which still answers when the camera's web server and streams have hung (its web page returns 502 Bad Gateway). At most once an hour per camera; an NVR is never rebooted (it would take every camera down). Settings → Plugins → Reolink → Recovery turns it off or changes the 5 minutes.

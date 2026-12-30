@@ -6,7 +6,7 @@ import { C } from "./theme";
 
 /** One row from /api/discover/quick (a camera, or one channel of a Reolink NVR). */
 export type Found = {
-  ip: string; brand?: string; model?: string; name?: string; channel?: number; firmware?: string;
+  ip: string; brand?: string; model?: string; name?: string; channel?: number; firmware?: string; dual_lens?: boolean; adds_lens?: boolean; note?: string;
   nvr?: boolean; nvr_name?: string; online?: boolean; error?: string; auth_failed?: boolean; warning?: string;
   ptz?: boolean; doorbell?: boolean; speaker?: boolean;
   streams?: { main?: { width?: number; height?: number; codec?: string }; sub?: { width?: number; height?: number } };
@@ -28,6 +28,8 @@ export const rowSub = (c: Found) =>
 export function rowChips(c: Found): string[] {
   const m = c.streams?.main;
   const out: string[] = [];
+  if (c.adds_lens) out.push("Adds zoom lens");
+  else if (c.dual_lens) out.push("2 lenses");
   if (m?.width && m?.height) {
     const mp = (m.width * m.height) / 1e6;
     out.push(mp >= 8 ? "4K" : mp >= 1.9 && mp < 2.2 ? "1080p" : `${Math.round(mp)}MP`);

@@ -60,7 +60,8 @@ export default function AddCameras() {
       for (let i = 0; i < picked.length; i++) {
         const s = picked[i].suggested!;
         setProgress(`Adding ${i + 1} of ${picked.length}…`);
-        const c: CameraCfg = { ...s, id: uniqueId(s.id, taken) };
+        // Adding a TrackMix's zoom lens to a camera that's already here: same camera, so keep its id
+        const c: CameraCfg = { ...s, id: picked[i].adds_lens ? s.id : uniqueId(s.id, taken) };
         try { c.id = await saveCamera(c); done.push({ cfg: c, name: c.name, group: c.group }); }
         catch (e: any) { failed.push(`${s.name}: ${e?.message ?? "failed"}`); }
       }

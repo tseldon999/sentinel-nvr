@@ -81,6 +81,7 @@ def source_args(app, cam: CameraConfig, which: str, hw: bool) -> list[str]:
 
 
 def _redact(url: str) -> str:
+    url = _re.sub(r"(?i)([?&]password=)[^&]*", r"\1***", url)  # Reolink FLV / snapshot URLs carry it in the query
     try:
         p = urlsplit(url)
         if p.password:
@@ -406,6 +407,8 @@ class Camera:
         """A Reolink camera that has sent no video for a while gets rebooted over Reolink's own protocol, which still
         answers when the camera's web server and streams have hung (its web API returns 502). At most once an hour,
         and never a whole NVR: baichuan.reboot refuses a device with several channels."""
+        if getattr(self.cfg, "parent", None):
+            return  # the zoom lens of a TrackMix: the same device, already watched (and rebooted) by its parent
         try:
             pc = (self.app.cfg.effective_section("plugins") or {}).get("reolink") or {}
         except Exception:  # noqa: BLE001
@@ -767,7 +770,8 @@ class Camera:
                 "recording": self.recorder.enabled, "detect": self.detect_enabled,
                 "record_error": self.recorder.last_error if self.recorder.status != "recording" else "",
                 "restarts": self.recorder.restarts, "motion": self.motion_active,
-                "width": self.w, "height": self.h, "objects": self.objects, **self.stats}
+                "width": self.w, "height": self.h, "objects": self.objects,
+                "parent": getattr(self.cfg, "parent", None), "lens": getattr(self.cfg, "lens", ""), **self.stats}
 
 
 def kind_of(label: str) -> str:

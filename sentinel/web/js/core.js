@@ -214,8 +214,25 @@ const colorOf = (l) => cssVar(`--${kindOf(l)}`) || "#aaa";
 const labelTag = (l) => h("span", { class: `tag l-${kindOf(l)}` }, title(l));
 
 // ============================================================================ state
-const S = { config: null, status: null, ui: {}, notifs: [], unseen: 0, listeners: new Set(), user: null };
-const cam = (id) => S.config.cameras.find((c) => c.id === id);
+const S = { status: null, ui: {}, notifs: [], unseen: 0, listeners: new Set(), user: null };
+// A dual-lens camera's zoom lens (TrackMix) comes from the server as a camera of its own with "parent" set. The UI
+// shows it under its parent, stacked below the main view, like the Reolink app: so S.config.cameras lists only real
+// cameras, S.config.allCameras everything, and zoomOf(id) gives a camera's zoom lens.
+let _config = null;
+Object.defineProperty(S, "config", {
+  enumerable: true,
+  get: () => _config,
+  set: (v) => {
+    if (v && Array.isArray(v.cameras) && !v.allCameras) {
+      const all = v.cameras;
+      v = { ...v, allCameras: all, cameras: all.filter((c) => !c.parent) };
+    }
+    _config = v;
+  },
+});
+const cam = (id) => (S.config.allCameras || S.config.cameras).find((c) => c.id === id);
+const zoomOf = (id) => { const c = cam(id); return c && c.lenses?.length ? cam(c.lenses[0]) : null; };
+const parentOf = (id) => { const c = cam(id); return c?.parent ? cam(c.parent) : null; };
 const camName = (id) => cam(id)?.name || title(id);
 const on = (fn) => { S.listeners.add(fn); return () => S.listeners.delete(fn); };
 const emit = (msg) => S.listeners.forEach((fn) => { try { fn(msg); } catch (e) { console.error(e); } });

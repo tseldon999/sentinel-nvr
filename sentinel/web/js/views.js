@@ -11,18 +11,33 @@ function camTile(c, { live = false, sub = true, onclick, editing, onRemove, show
     h("div", { class: "act" }, h("button", { title: "Camera settings", html: icon("sliders", "ic sm"), onclick: (e) => { e.stopPropagation(); go(`#/settings/cameras/${c.id}`); } })),
     editing && onRemove && h("button", { class: "rm", html: icon("minus", "ic sm"), onclick: (e) => { e.stopPropagation(); onRemove(); } }));
   let stop;
-  if (live && S.config.go2rtc) {
-    const lp = new LivePlayer(el, c.id, { sub, onState: (s) => (off.hidden = s !== "offline") });
-    el.prepend(lp.video, lp.img); stop = () => lp.destroy();
-  } else {
-    const img = h("img", { alt: "" }); el.prepend(img);
-    stop = poller(img, () => `api/cameras/${c.id}/latest.jpg?h=360`, () => 1.5, (ok) => (off.hidden = ok));
-  }
+  const z = zoomOf(c.id);
+  // A dual-lens camera (TrackMix): wide view on top, zoom lens below, in one tile, like the Reolink app
+  const halves = z ? [h("div", { class: "half t" }, h("span", { class: "lens-tag" }, "Wide")), h("div", { class: "half b" }, h("span", { class: "lens-tag" }, "Zoom"))] : null;
+  if (z) { el.classList.add("stacked"); el.prepend(...halves); }
+  const feeds = z ? [[c.id, halves[0]], [z.id, halves[1]]] : [[c.id, el]];
+  const stops = feeds.map(([id, box], i) => {
+    const offline = (bad) => { if (i === 0) off.hidden = !bad; };
+    if (live && S.config.go2rtc) {
+      const lp = new LivePlayer(box, id, { sub, onState: (s) => offline(s === "offline") });
+      box.prepend(lp.video, lp.img); return () => lp.destroy();
+    }
+    const img = h("img", { alt: "" }); box.prepend(img);
+    return poller(img, () => `api/cameras/${id}/latest.jpg?h=360`, () => 1.5, (ok) => offline(!ok));
+  });
+  stop = () => stops.forEach((f) => f());
   el._update = (s) => {
     if (!showObjects || !s) return;
-    el.classList.toggle("motion", s.objects.some((o) => !o.stationary));
+    const zs = z && S.status?.cameras?.find((x) => x.id === z.id);
+    const lists = [s.objects || [], zs?.objects || []];  // both lenses of a dual-lens camera
+    el.classList.toggle("motion", lists.some((l) => l.some((o) => !o.stationary)));
+    // The two lenses often see the same car: per kind, the higher count of the two, not the sum
     const counts = {};
-    s.objects.forEach((o) => { const k = o.sub_label || o.label; (counts[k] ||= { n: 0, l: o.label }).n++; });
+    lists.forEach((l) => {
+      const c1 = {};
+      l.forEach((o) => { const k = o.sub_label || o.label; (c1[k] ||= { n: 0, l: o.label }).n++; });
+      Object.entries(c1).forEach(([k, v]) => { if (!counts[k] || counts[k].n < v.n) counts[k] = v; });
+    });
     fill(chips, ...Object.entries(counts).map(([k, v]) => h("span", { class: `tag l-${kindOf(v.l)}` }, `${title(k)}${v.n > 1 ? " ×" + v.n : ""}`)));
   };
   el._update(st);
@@ -732,7 +747,8 @@ class VTimeline {
         lastThumbY = ty; seen.add(ev.id);
         c.strokeStyle = line; c.lineWidth = 1.5; c.beginPath(); c.moveTo(colX + 10, ty); c.lineTo(thumbX - 6, ty); c.stroke();
         let th = this.thumbs.get(ev.id);
-        if (!th) { th = h("div", { class: "th", onclick: () => this.onEvent(ev) }, h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" })); this.thumbs.set(ev.id, th); }
+        if (!th) { th = h("div", { class: "th", onclick: () => this.onEvent(ev) }, h("img", { src: `api/events/${ev.id}/thumb.jpg${ev.end ? "" : "?t=" + Date.now()}`, loading: "lazy" }),
+          ev.lens === "tele" && h("span", { class: "th-lens" }, "Zoom")); this.thumbs.set(ev.id, th); }
         th.style.left = `${thumbX}px`; th.style.top = `${ty}px`; th.style.width = `${thumbW}px`;
         if (th.parentNode !== this.layer) this.layer.append(th);
         let ic = this.icons.get(ev.id);
@@ -948,7 +964,8 @@ function openPresets(camId, anchor, onChange) {
 function CameraView(root, parts, q) {
   const cams = S.config.cameras;
   if (!cams.length) { root.append(h("div", { class: "page" }, h("div", { class: "empty" }, "No cameras yet. ", h("a", { href: "#/settings/cameras", style: { color: "var(--accent)" } }, "Add one →")))); return; }
-  const camId = parts[1] && cam(parts[1]) ? parts[1] : (cam(S.ui.lastCam) ? S.ui.lastCam : cams[0].id);
+  const camId0 = parts[1] && cam(parts[1]) ? parts[1] : (cam(S.ui.lastCam) ? S.ui.lastCam : cams[0].id);
+  const camId = cam(camId0)?.parent || camId0;  // a zoom lens opens on its camera, where it's shown below the wide view
   if (S.ui.lastCam !== camId) { S.ui.lastCam = camId; saveUI(); }
   const C = cam(camId), pre = S.config.pre_capture;
   // Per-camera view settings (saved with the rest of the UI state, so they follow you between browsers).
@@ -970,7 +987,7 @@ function CameraView(root, parts, q) {
   stage.append(blurBg, scrubImg, msg, badge);
   let live = null;
   const player = new SegmentPlayer(stage, camId, {
-    onTime: (t) => { if (mode !== "playback") return; vt.setTime(t); highlight(t); },
+    onTime: (t) => { if (mode !== "playback") return; vt.setTime(t); highlight(t); syncZoom(t); },
     onState: (s, t, next) => {
       const gap = s === "nodata" || s === "gap";
       msg.hidden = !gap; blurBg.hidden = !gap;
@@ -978,6 +995,25 @@ function CameraView(root, parts, q) {
     } });
   const boxes = new BoxOverlay(stage, camId);
   boxes.zones = view.zones;
+  // ---- the zoom lens of a dual-lens camera (TrackMix): its own picture right below, following the main one
+  const Z = zoomOf(camId);
+  let zlive = null, zplayer = null, zboxes = null, zstage = null, zmsg = null, zSynced = 0;
+  if (Z) {
+    const half = `calc(${layout("stageH", "64vh")} / 2)`;
+    stage.style.setProperty("--stage-h", half);
+    stage.append(h("span", { class: "lens-tag" }, "Wide"));
+    zmsg = h("div", { class: "msg", hidden: true }, iconEl("noVideo"), h("b", {}, "No recording"), h("span", {}, "The zoom lens recorded nothing at this time"));
+    zstage = h("div", { class: "stage zstage", "data-fit": view.fit, style: { "--stage-h": half } }, zmsg, h("span", { class: "lens-tag" }, "Zoom"));
+    zplayer = new SegmentPlayer(zstage, Z.id, { onState: (st) => { zmsg.hidden = !(st === "nodata" || st === "gap"); } });
+    zboxes = new BoxOverlay(zstage, Z.id);
+    onCleanup(() => { zplayer.destroy(); zlive?.destroy(); zboxes.destroy(); });
+  }
+  // Keep the zoom picture on the main one's time (each lens has its own recordings), checking every few seconds
+  function syncZoom(t) {
+    if (!zplayer || !player.playing || Date.now() - zSynced < 4000) return;
+    const zt = zplayer.time();
+    if (zt == null || Math.abs(zt - t) > 1.5) { zSynced = Date.now(); zplayer.seek(t, true).catch(() => {}); }
+  }
   onCleanup(() => { player.destroy(); live?.destroy(); boxes.destroy(); vt.destroy(); });
   // Stream resolution, top right of the picture: read from the video (or snapshot) itself, so it follows main/sub switches.
   // Shown as a simple label (4K, 2K, 1080p, 720p, 480p…); tap it to pick the stream (Auto / High / Low).
@@ -1015,7 +1051,7 @@ function CameraView(root, parts, q) {
   const backBtn = h("button", { class: "icon-btn", hidden: true, title: "Back 10 seconds (←)", html: icon("back10"), onclick: () => skip(-10) });
   const fwdBtn = h("button", { class: "icon-btn", hidden: true, title: "Forward 10 seconds (→)", html: icon("fwd10"), onclick: () => skip(10) });
   const rateBtn = h("button", { class: "icon-btn mono", hidden: true, style: { fontWeight: 700, fontSize: "14px" }, onclick: () => {
-    rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
+    rate = [1, 2, 4, 8, 16][([1, 2, 4, 8, 16].indexOf(rate) + 1) % 5]; player.setRate(rate); zplayer?.setRate(rate); rateBtn.textContent = `${rate}×`; setBadge(); } }, "1×");
   const muteBtn = h("button", { class: "icon-btn", title: "Sound", html: icon("mute"), onclick: () => { muted = !muted; live?.setMuted(muted); player.setMuted(muted); muteBtn.innerHTML = icon(muted ? "mute" : "speaker"); } });
   // Inside the phone app over plain HTTP the app shows its own hold-to-talk button instead.
   // Inside the phone app, talk and PTZ move into the Controls tab (the app records the voice natively).
@@ -1042,11 +1078,11 @@ function CameraView(root, parts, q) {
       return h("label", { class: "vs-sw" }, h("span", {}, label), h("span", { class: "switch sm" }, i, h("span", {}))); };
     const body = h("div", { class: "vs" },
       h("div", { class: "vs-h" }, h("b", {}, `View for ${C.name}`), h("span", {}, "Saved per camera")),
-      h("div", { class: "vs-l" }, "Picture"), seg("fit", [["contain", "Fit"], ["cover", "Fill"], ["fill", "Stretch"]], () => { stage.dataset.fit = view.fit; boxes.draw(); }),
+      h("div", { class: "vs-l" }, "Picture"), seg("fit", [["contain", "Fit"], ["cover", "Fill"], ["fill", "Stretch"]], () => { stage.dataset.fit = view.fit; if (zstage) zstage.dataset.fit = view.fit; boxes.draw(); }),
       h("div", { class: "vs-l" }, "Stream"), seg("stream", [["auto", "Auto"], ["main", "High"], ["sub", "Low"]], () => mode === "live" && startLive()),
       h("div", { class: "vs-l" }, "Rotate"), seg("rotate", [[0, "0°"], [90, "90°"], [180, "180°"], [270, "270°"]], () => { stage.dataset.rot = String(view.rotate); }),
       h("div", { class: "vs-l" }, "Show on the picture"),
-      sw("boxes", "Detection boxes", () => { overlays = view.boxes; boxes.set(overlays && mode === "live"); }),
+      sw("boxes", "Detection boxes", () => { overlays = view.boxes; boxes.set(overlays && mode === "live"); zboxes?.set(overlays && mode === "live"); }),
       sw("zones", "Zones", () => { boxes.zones = view.zones; boxes.set(overlays && mode === "live"); boxes.draw(); }),
       sw("badge", "Name, live label and resolution", () => { stage.dataset.badge = view.badge ? "1" : "0"; }),
       talkBtn && sw("talk", "Talk button", () => { talkBtn.hidden = !view.talk; }),
@@ -1268,24 +1304,28 @@ function CameraView(root, parts, q) {
   function startLive() { live?.destroy(); live = new LivePlayer(stage, camId, { sub: useSub(), muted, onState: (s) => {
     statusDot.className = "dot " + (s === "offline" ? "bad" : "live"); msg.hidden = s !== "offline";
     if (s === "offline") { msg.children[1].textContent = "Camera offline"; msg.lastChild.textContent = "Trying to reconnect…"; } } });
-    stage.prepend(blurBg); }
+    stage.prepend(blurBg);
+    if (Z) { zlive?.destroy(); zlive = new LivePlayer(zstage, Z.id, { sub: useSub(), muted: true }); } }
   function enterLive() {
     mode = "live"; follow = true; player.hide(); scrubImg.hidden = blurBg.hidden = msg.hidden = true;
-    startLive(); boxes.set(overlays); playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = true; setBadge();
+    zplayer?.hide(); if (zmsg) zmsg.hidden = true;
+    startLive(); boxes.set(overlays); zboxes?.set(overlays); playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = true; setBadge();
     vt.setTime(now(), true); history.replaceState(null, "", `#/camera/${camId}`);
   }
   async function enterPlayback(t) {
     t = Math.min(t, now() - 3);
-    if (mode === "live") { live?.destroy(); live = null; boxes.set(false); if (talkBtn) talkBtn.classList.remove("on"); }
+    if (mode === "live") { live?.destroy(); live = null; boxes.set(false); if (talkBtn) talkBtn.classList.remove("on"); zlive?.destroy(); zlive = null; zboxes?.set(false); }
     mode = "playback"; playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = false; setBadge();
     vt.setTime(t);
-    await player.seek(t, true);
+    zSynced = Date.now();
+    await Promise.all([player.seek(t, true), zplayer ? zplayer.seek(t, true).catch(() => {}) : null]);
     scrubImg.hidden = true; playBtn.innerHTML = icon("pause");
     history.replaceState(null, "", `#/camera/${camId}?t=${Math.floor(t)}`);
   }
   function togglePlay() {
     if (mode === "live") return enterPlayback(now() - 30);
     player.playing ? player.pause() : player.play(); playBtn.innerHTML = icon(player.playing ? "pause" : "play");
+    if (zplayer) player.playing ? zplayer.play() : zplayer.pause();
     ov?.show(1500);
   }
 
@@ -1442,7 +1482,7 @@ function CameraView(root, parts, q) {
     const evs = await api(`api/events?camera=${camId}&after=${d / 1000}&before=${d / 1000 + 86400}&limit=300`).catch(() => []);
     rowEls = evs.map((ev) => { const r = h("div", { class: "det-row", onclick: () => enterPlayback(ev.start - pre) }, h("img", { src: `api/events/${ev.id}/thumb.jpg`, loading: "lazy" }),
       h("div", { style: { minWidth: 0 } }, h("div", { class: "t" }, fmtTime(ev.start, true)), h("div", { class: "d" }, ev.end ? fmtDur(ev.end - ev.start) : "In progress"),
-        h("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } }, labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)), ev.loitering && h("span", { class: "tag bad" }, "Loitering"), ...ev.zones.map((z) => h("span", { class: "tag" }, title(z)))),
+        h("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } }, labelTag(ev.label), ev.sub_label && h("span", { class: "tag who" }, title(ev.sub_label)), ev.lens === "tele" && h("span", { class: "tag" }, "Zoom lens"), ev.loitering && h("span", { class: "tag bad" }, "Loitering"), ...ev.zones.map((z) => h("span", { class: "tag" }, title(z)))),
         ev.description && h("div", { class: "desc" }, ev.description))); r._ev = ev; return r; });
     fill(detList, ...(rowEls.length ? rowEls : [h("div", { class: "empty" }, `No detections on ${fmtDay(vt.t, true)}`)]));
   }
@@ -1464,7 +1504,7 @@ function CameraView(root, parts, q) {
   });
 
   // Timeline width: drag the grip between the player and the timeline; the arrow hides it.
-  const cvEl = h("div", { class: "cv", style: { "--tl-w": `${Math.max(280, Math.min(900, +layout("tlW", 380) || 380))}px` } });
+  const cvEl = h("div", { class: "cv" + (Z ? " dual-lens" : ""), style: { "--tl-w": `${Math.max(280, Math.min(900, +layout("tlW", 380) || 380))}px` } });
   const setCollapsed = (on) => { cvEl.classList.toggle("tl-hidden", on); setLayout("tlHidden", on ? "1" : ""); if (!on) requestAnimationFrame(() => vt.draw()); };
   const vgrip = h("div", { class: "tl-grip", title: "Drag to resize the timeline", role: "separator", "aria-orientation": "vertical" });
   vgrip.addEventListener("pointerdown", (e) => {
@@ -1475,7 +1515,7 @@ function CameraView(root, parts, q) {
     vgrip.addEventListener("pointermove", mv); vgrip.addEventListener("pointerup", up);
   });
   vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); setLayout("tlW", 380); vt.draw(); });
-  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, bar || ""), handle,
+  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, zstage || "", bar || ""), handle,
       ptzPanel), vgrip, right);
   if (layout("tlHidden", "")) cvEl.classList.add("tl-hidden");
   setPtzPanel(false);

@@ -708,6 +708,12 @@ function CameraEditor(body, id) {
           secBlock("Camera streams",
             urlField("record_url", "Main stream", "Recorded", "rtsp://user:pass@ip:554/Preview_01_main"),
             urlField("detect_url", "Sub stream", "Used for detection", "rtsp://user:pass@ip:554/Preview_01_sub")),
+          d.lens2 && secBlock("Zoom lens",
+            h("p", {}, "This camera has a second, zooming lens (TrackMix). It's recorded and watched on its own and shown below the main view, like in the Reolink app."),
+            urlField("lens2.record_url", "Zoom lens main stream", "Recorded", "rtsp://user:pass@ip:554/Preview_01_autotrack"),
+            urlField("lens2.detect_url", "Zoom lens sub stream", "Used for detection. Its small stream needs RTMP on in the camera; otherwise use the main one here too"),
+            h("div", { class: "actions", style: { padding: "4px 0" } }, h("button", { class: "pill sm", type: "button", icon: "trash",
+              onclick: () => { delete d.lens2; rerender(); note("Zoom lens removed", "Save to keep the change"); } }, "Remove the zoom lens"))),
           secBlock("Optional streams",
             urlField("live_url", "Live view stream", "Defaults to the main stream"),
             urlField("snapshot_url", "Hi-res snapshot URL", "Used for faces and licence plates")),
@@ -899,11 +905,12 @@ function scanRow(c, close) {
     c.doorbell && h("span", { class: "tag l-person" }, "Doorbell"),
     c.online === false && h("span", { class: "tag", style: { color: "var(--bad)" } }, "Offline"),
     c.via && h("span", { class: "tag" }, c.via),
+    c.dual_lens && h("span", { class: "tag l-vehicle", title: "Shown as one camera: the wide view on top, the zoom lens below" }, "2 lenses"),
     c.already_added && h("span", { class: "tag", style: { color: "var(--good)" } }, "Already added"),
   ].filter(Boolean);
   const name = h("input", { class: "in", value: c.suggested?.name || c.model || c.ip, style: { minHeight: "38px", maxWidth: "260px" } });
   const group = h("input", { class: "in", value: c.suggested?.group || "Default", placeholder: "Group", style: { minHeight: "38px", maxWidth: "130px" } });
-  const addBtn = h("button", { class: "pill primary sm", icon: "plus" }, "Add");
+  const addBtn = h("button", { class: "pill primary sm", icon: "plus" }, c.adds_lens ? "Add zoom lens" : "Add");
   const add = async () => {
     const cfg = { ...c.suggested, name: name.value.trim() || c.suggested.name, group: group.value.trim() || "Default" };
     addBtn.disabled = true; addBtn.lastChild.textContent = "Adding…";
@@ -928,6 +935,7 @@ function scanRow(c, close) {
       h("div", { class: "row", style: { flexWrap: "wrap", gap: "6px", margin: "8px 0" } }, ...tags),
       c.error ? h("div", { style: { color: "var(--bad)", fontSize: "13.5px" } }, c.error) : !c.suggested && c.online === false ? null : !c.suggested ? h("div", { class: "muted", style: { fontSize: "13.5px" } }, "Found, but its streams couldn't be read. Add it by hand with Add camera.") : null,
       c.warning && h("div", { class: "muted", style: { fontSize: "12.5px" } }, c.warning),
+      c.note && h("div", { class: "muted", style: { fontSize: "12.5px" } }, c.note),
       c.suggested && !c.already_added && h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", marginTop: "6px" } }, name, group, addBtn,
         h("button", { class: "pill sm", onclick: () => { sessionStorage.setItem("prefillCamera", JSON.stringify({ ...c.suggested, name: name.value, group: group.value })); close(); go("#/settings/cameras/new"); } }, "Customize…"))));
 }

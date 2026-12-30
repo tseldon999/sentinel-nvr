@@ -168,7 +168,14 @@ class App:
 
     # ------------------------------------------------------------------ live reconfiguration
     def apply_camera(self, cam_id: str):
-        """Restart one camera's workers after its config changed (others keep running)."""
+        """Restart one camera's workers after its config changed (others keep running), and its zoom lens."""
+        kids = {k for k, c in self.cfg.cameras.items() if c.parent == cam_id}
+        kids |= {k for k, cam in self.cameras.items() if getattr(cam.cfg, "parent", None) == cam_id}
+        for k in sorted(kids - {cam_id}):
+            self._apply_one(k)
+        self._apply_one(cam_id)
+
+    def _apply_one(self, cam_id: str):
         old = self.cameras.pop(cam_id, None)
         if old:
             old.stop()
@@ -655,7 +662,9 @@ def allowed_cams(request) -> set | None:
     u = user_of(request)
     if not u or u.get("owner") or u.get("role") == "admin":
         return None
-    return u["cameras"]
+    ok = set(u["cameras"] or [])
+    # A camera's zoom lens comes with it
+    return ok | {k for k, c in A().cfg.cameras.items() if c.parent in ok}
 
 
 @api.middleware("http")
@@ -752,6 +761,7 @@ def get_config(request: Request):
             continue
         labels.update(c.objects)
         cams.append({"id": cid, "name": c.name, "group": c.group, "objects": c.objects,
+                     "parent": c.parent, "lens": c.lens, "lenses": c.lenses,
                      "ptz": bool(c.ptz and c.ptz.get("type", "none") != "none"), "talk": c.talk != "off", "talk_mode": c.talk, "width": c.detect_width,
                      "reolink": _is_reolink(c) or _ha_device(c),
                      "height": c.detect_height, "enabled": c.enabled,
@@ -1068,13 +1078,32 @@ def timeline(cam_id: str, start: float, end: float):
             ranges[-1][1] = max(ranges[-1][1], s["end"])
         else:
             ranges.append([s["start"], s["end"]])
-    events = db.query("SELECT id,label,sub_label,start,end,score,zones,loitering FROM events "
-                      "WHERE camera=? AND start<? AND COALESCE(end, ?)>? ORDER BY start",
-                      (cam_id, end, time.time(), start))
-    for e in events:
-        e["zones"] = json.loads(e["zones"])
-        e["loitering"] = bool(e["loitering"])
+    events = []
+    for cid in _with_lenses(cam_id):  # a dual-lens camera's timeline holds both lenses' events
+        evs = db.query("SELECT id,camera,label,sub_label,start,end,score,zones,loitering FROM events "
+                       "WHERE camera=? AND start<? AND COALESCE(end, ?)>? ORDER BY start",
+                       (cid, end, time.time(), start))
+        for e in evs:
+            e["zones"] = json.loads(e["zones"])
+            e["loitering"] = bool(e["loitering"])
+            _lens_of(e)
+        events += evs
+    events.sort(key=lambda e: e["start"])
     return {"ranges": ranges, "events": events}
+
+
+def _with_lenses(cam_id: str) -> list[str]:
+    """A camera and its zoom lens (TrackMix), whose events are shown as the camera's."""
+    c = A().cfg.cameras.get(cam_id)
+    return [cam_id] + list(getattr(c, "lenses", []) or []) if c else [cam_id]
+
+
+def _lens_of(e: dict) -> dict:
+    """Marks an event of a dual-lens camera with the lens that saw it ("wide" / "tele")."""
+    c = A().cfg.cameras.get(e.get("camera") or "")
+    if c and c.lens:
+        e["lens"] = c.lens
+    return e
 
 
 # ------------------------------------------------------------------ Home Assistant integration
@@ -1270,11 +1299,18 @@ def list_events(request: Request, camera: str | None = None, label: str | None =
     ok = allowed_cams(request)
     if ok is not None and camera and camera not in ok:
         return []
-    evs = A().db.events(camera, label, zone, sub_label, after, before, favorite, min(limit, 500) * (1 if ok is None or camera else 4))
+    n = min(limit, 500)
+    if camera and len(_with_lenses(camera)) > 1:
+        # one list for the camera, both lenses, newest first
+        evs = sorted((e for cid in _with_lenses(camera) for e in A().db.events(cid, label, zone, sub_label, after, before, favorite, n)),
+                     key=lambda e: e["start"], reverse=True)[:n]
+    else:
+        evs = A().db.events(camera, label, zone, sub_label, after, before, favorite, n * (1 if ok is None or camera else 4))
     if ok is not None:
         evs = [e for e in evs if e["camera"] in ok][:min(limit, 500)]
     for e in evs:
         e["active"] = e["id"] in A().active_events
+        _lens_of(e)
     return evs
 
 
@@ -2706,14 +2742,38 @@ def _known_camera_hosts() -> set[str]:
 
 
 @api.post("/api/discover")
+def _offer_lens(res: dict) -> dict:
+    """A dual-lens camera (TrackMix) added before Sentinel knew about its zoom lens: offer to add the zoom lens to
+    that same camera, so it shows stacked under it, instead of showing the row as already added."""
+    from urllib.parse import urlsplit
+    raw = (A().cfg.raw_unexpanded or {}).get("cameras") or {}
+    for r in res.get("cameras") or []:
+        l2 = (r.get("suggested") or {}).get("lens2")
+        if not (r.get("missing_lens") and l2):
+            continue
+        n = int(r.get("channel") or 0) + 1
+        for cid, c in raw.items():
+            url = str(c.get("record_url") or c.get("url") or "")
+            try:
+                host = urlsplit(_expand_env(url)).hostname
+            except ValueError:
+                continue
+            if host == r.get("ip") and (not r.get("nvr") or f"Preview_{n:02d}_" in url or f"Preview_{n:02d}" in url):
+                r["suggested"] = {**_mask(c), "id": cid, "lens2": l2}
+                r["already_added"], r["adds_lens"] = False, True
+                r["note"] = f"Adds the zoom lens to {c.get('name') or cid}, stacked below its wide view."
+                break
+    return res
+
+
 async def discover_cameras(request: Request):
     """Scan the LAN for cameras: {"username", "password", "subnets": ["192.168.1.0/24"], "sweep": true}"""
     from .discovery import discover
     b = await request.json()
     subnets = [s.strip() for s in (b.get("subnets") or []) if s.strip()] or None
     try:
-        return await asyncio.to_thread(discover, str(b.get("username") or "admin"), str(b.get("password") or ""),
-                                       subnets, bool(b.get("sweep", True)), _known_camera_hosts(), b.get("ports"))
+        return _offer_lens(await asyncio.to_thread(discover, str(b.get("username") or "admin"), str(b.get("password") or ""),
+                                                   subnets, bool(b.get("sweep", True)), _known_camera_hosts(), b.get("ports")))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -2724,9 +2784,9 @@ async def discover_nvr(request: Request):
     from .discovery import import_nvr
     b = await request.json()
     try:
-        return await asyncio.to_thread(import_nvr, str(b.get("host") or ""), str(b.get("username") or "admin"),
-                                       str(b.get("password") or ""), int(b["port"]) if b.get("port") else None,
-                                       b.get("https"), _known_camera_hosts())
+        return _offer_lens(await asyncio.to_thread(import_nvr, str(b.get("host") or ""), str(b.get("username") or "admin"),
+                                                   str(b.get("password") or ""), int(b["port"]) if b.get("port") else None,
+                                                   b.get("https"), _known_camera_hosts()))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -2791,6 +2851,7 @@ async def discover_quick(request: Request):
         return rows, None
 
     rows, err = await asyncio.to_thread(run)
+    rows = _offer_lens({"cameras": rows})["cameras"]
     refused = bool(rows) and all(r.get("auth_failed") for r in rows)
     if err and not rows:
         raise HTTPException(400, err)

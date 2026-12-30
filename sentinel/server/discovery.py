@@ -195,6 +195,8 @@ def _reolink_caps(model: str, ab: dict, chn: dict, enc: dict, nvr: bool) -> dict
         "speaker": (not nvr and _ver(ab, "talk") > 0) or _ver(chn, "supportAudioTalk") > 0 or doorbell,
         "microphone": _ver(chn, "audio") > 0 or (not nvr and _ver(ab, "audio") > 0) or doorbell,
         "doorbell": doorbell,
+        # Dual-lens (TrackMix): a second, zooming telephoto lens with its own streams ("autotrack").
+        "dual_lens": _ver(chn, "supportAutoTrackStream") > 0 or "trackmix" in (model or "").lower(),
     }
 
 
@@ -215,7 +217,9 @@ def probe_reolink(ip: str, user: str, pw: str, port: int = 80, https: bool = Fal
         rtsp_port = int(net.get("rtspPort") or 554)
         rtsp_off = net.get("rtspEnable") == 0
         out = {"brand": "Reolink", "model": model, "name": dev.get("name") or model, "firmware": dev.get("firmVer"),
-               "serial": dev.get("serial"), "http_port": port, "https": https, "rtsp_port": rtsp_port}
+               "serial": dev.get("serial"), "http_port": port, "https": https, "rtsp_port": rtsp_port,
+               # RTMP/FLV carries a TrackMix zoom lens's small stream (it has no RTSP sub stream)
+               "rtmp": net.get("rtmpEnable") == 1, "rtmp_port": int(net.get("rtmpPort") or 1935)}
         if rtsp_off:
             out["warning"] = ("RTSP is turned off on this device. Turn it on in the Reolink app or web page: "
                               "Settings → Network → Advanced → Server settings (Port settings) → RTSP.")
@@ -371,6 +375,14 @@ def suggest(cam: dict, user: str, pw: str) -> dict | None:
         scheme = "https" if cam.get("https") else "http"
         hostport = ip if (port == 80 and scheme == "http") or (port == 443 and scheme == "https") else f"{ip}:{port}"
         snap = f"{scheme}://{hostport}/cgi-bin/api.cgi?cmd=Snap&channel={ch}&rs=sentinel&user={user}&password={pw}"
+        lens2 = None
+        if cam.get("dual_lens"):
+            # The zoom lens (TrackMix): its main stream over RTSP; its small stream only over FLV (needs RTMP on),
+            # else the main one for detection too. Shown under this camera, stacked below the wide view.
+            zrec = f"rtsp://{u}:{p}@{ip}:{rp}/Preview_{ch + 1:02d}_autotrack"
+            zdet = (f"{scheme}://{hostport}/flv?port={int(cam.get('rtmp_port') or 1935)}&app=bcs"
+                    f"&stream=channel{ch}_autotrack_sub.bcs&user={u}&password={p}") if cam.get("rtmp") else zrec
+            lens2 = {"record_url": zrec, "detect_url": zdet}
         ptz = {"type": "reolink", "host": ip, "port": port, "channel": ch} if cam.get("ptz") else {"type": "none"}
         if cam.get("ptz") and cam.get("https"):
             ptz["https"] = True
@@ -397,6 +409,8 @@ def suggest(cam: dict, user: str, pw: str) -> dict | None:
         cfg["reolink"] = {"port": cam.get("http_port", 80), "https": bool(cam.get("https"))}  # for siren/lights/etc.
     if cam.get("nvr") and cam.get("nvr_name"):
         cfg["group"] = cam["nvr_name"]
+    if "reolink" in brand and lens2:
+        cfg["lens2"] = lens2
     fallback = f"cam_{ip.replace('.', '_')}" + (f"_ch{cam['channel'] + 1}" if cam.get("nvr") else "")
     return {"id": slugify(name) or fallback, **cfg}
 
@@ -434,6 +448,10 @@ def finish(results: list[dict], username: str, password: str, known_hosts: set[s
     _check_talk(expanded, username, password)
     for r in expanded:
         r["already_added"] = _is_added(r, known_hosts or set())
+        if r["already_added"] and r.get("dual_lens"):
+            n = int(r.get("channel") or 0) + 1
+            # Added before Sentinel knew about the second lens: offer to add it to that camera
+            r["missing_lens"] = f"{r['ip']}/Preview_{n:02d}_autotrack" not in (known_hosts or set())
         r["suggested"] = suggest(r, username or "", password or "")  # keep {PLACEHOLDERS} in saved URLs
         cams.append(r)
     cams.sort(key=lambda c: (tuple(int(x) for x in c["ip"].split(".")), c.get("channel") or 0))
