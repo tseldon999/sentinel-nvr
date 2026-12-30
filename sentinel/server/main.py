@@ -2741,7 +2741,6 @@ def _known_camera_hosts() -> set[str]:
     return known
 
 
-@api.post("/api/discover")
 def _offer_lens(res: dict) -> dict:
     """A dual-lens camera (TrackMix) added before Sentinel knew about its zoom lens: offer to add the zoom lens to
     that same camera, so it shows stacked under it, instead of showing the row as already added."""
@@ -2766,6 +2765,7 @@ def _offer_lens(res: dict) -> dict:
     return res
 
 
+@api.post("/api/discover")
 async def discover_cameras(request: Request):
     """Scan the LAN for cameras: {"username", "password", "subnets": ["192.168.1.0/24"], "sweep": true}"""
     from .discovery import discover

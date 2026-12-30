@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.4 — 2026-12-29
+- **Fix: Settings → Cameras → Scan network did nothing.** In 2.27.3 a new helper ended up under the scan's route, so the scan address called the helper instead of the scan. Every route is checked again against the previous release.
+
 ## 2.27.3 / app 1.17.2 — 2026-12-29
 - **Dual-lens Reolink cameras (TrackMix) work like in the Reolink app: one camera, wide view on top, zoom lens below.**
   - **Adding:** a scan lists the TrackMix once, labelled "2 lenses", and adding it adds both lenses. A TrackMix that's already here with only its wide lens is offered as "Add zoom lens", which adds it to that same camera (its name, settings and history stay).
