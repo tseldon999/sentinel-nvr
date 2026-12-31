@@ -1008,9 +1008,81 @@ function CameraView(root, parts, q) {
     zboxes = new BoxOverlay(zstage, Z.id);
     onCleanup(() => { zplayer.destroy(); zlive?.destroy(); zboxes.destroy(); });
   }
+  // ---- collapsing and resizing the zoom view: a divider between the two pictures. Tap it to hide the zoom view
+  // (a slim strip with a thumbnail stays, tap it to show it again); drag it to size the zoom view, all the way down
+  // to collapse. Remembered per camera. While collapsed the zoom view's live stream stops, to save data; the zoom
+  // lens keeps recording and detecting on the server.
+  const zKey = `zoomSplit:${camId}`;
+  let zs = { collapsed: false, frac: 1 };
+  try { zs = { ...zs, ...JSON.parse(localStorage.getItem(zKey) || "{}") }; } catch {}
+  const saveZs = () => { try { localStorage.setItem(zKey, JSON.stringify({ collapsed: zs.collapsed, frac: zs.frac })); } catch {} };
+  let zgrip = null, zstrip = null, zThumbStop = null;
+  const zOpen = () => !!Z && !zs.collapsed;
+  function sizeZoom() {
+    if (!zstage) return;
+    if (zs.frac >= 0.99) { zstage.style.height = ""; zstage.classList.remove("sized"); return; }
+    const wideH = stage.getBoundingClientRect().height || (stage.clientWidth * 9) / 16;
+    zstage.style.height = `${Math.round(wideH * zs.frac)}px`; zstage.classList.add("sized");
+  }
+  function setZoomCollapsed(c) {
+    zs.collapsed = c; saveZs();
+    zstage.hidden = c; zstrip.hidden = !c;
+    zgrip.querySelector(".zg-l").textContent = c ? "Show zoom" : "Hide zoom";
+    zgrip.querySelector(".zg-ic").replaceWith(iconEl(c ? "up" : "down", "zg-ic"));
+    zgrip.hidden = c;
+    if (c) {
+      zlive?.destroy(); zlive = null; zplayer.pause?.(); zboxes.set(false);
+      const img = zstrip.querySelector("img");
+      zThumbStop = poller(img, () => `api/cameras/${Z.id}/latest.jpg?h=120`, () => 0.2, () => {})  // one picture every 5 s;
+    } else {
+      zThumbStop?.(); zThumbStop = null; sizeZoom();
+      if (mode === "live") { zlive = new LivePlayer(zstage, Z.id, { sub: true, muted: true }); zboxes.set(overlays); }
+      else { zSynced = Date.now(); zplayer.seek(vt.t, player.playing).catch(() => {}); }
+    }
+  }
+  if (Z) {
+    zgrip = h("button", { class: "zgrip", type: "button", "aria-label": "Drag to resize the zoom view, tap to hide it" },
+      h("span", { class: "zg-bar" }), iconEl("down", "zg-ic"), h("span", { class: "zg-l" }, "Hide zoom"));
+    zstrip = h("button", { class: "zstrip", type: "button", hidden: true, "aria-label": "Show the zoom view", onclick: () => setZoomCollapsed(false) },
+      h("img", { alt: "", class: "zs-th" }), h("span", { class: "zs-t" }, h("b", {}, "Zoom lens"), h("span", {}, "Tap to show")),
+      h("span", { class: "zs-show" }, "Show", iconEl("up")));
+    // drag to resize; a tap (no real movement) hides it
+    let drag = null;
+    zgrip.addEventListener("pointerdown", (e) => {
+      drag = { y: e.clientY, h0: zstage.getBoundingClientRect().height, wide: stage.getBoundingClientRect().height, moved: false };
+      zgrip.setPointerCapture(e.pointerId); zgrip.classList.add("drag");
+    });
+    zgrip.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dy = e.clientY - drag.y;
+      if (Math.abs(dy) > 6) drag.moved = true;
+      if (!drag.moved) return;
+      const hNew = Math.max(0, Math.min(drag.wide, drag.h0 - dy));
+      zs.frac = Math.max(0.15, hNew / drag.wide);
+      zstage.style.height = `${Math.round(Math.max(hNew, 24))}px`; zstage.classList.add("sized");
+      zgrip.querySelector(".zg-l").textContent = hNew < drag.wide * 0.15 ? "Release to hide" : `Zoom · ${Math.round((hNew / drag.wide) * 100)}%`;
+    });
+    const end = (e) => {
+      if (!drag) return;
+      const d = drag; drag = null; zgrip.classList.remove("drag");
+      if (!d.moved) { setZoomCollapsed(true); return; }
+      const hNow = zstage.getBoundingClientRect().height;
+      if (hNow < d.wide * 0.15) { zs.frac = Math.max(zs.frac, 0.5); setZoomCollapsed(true); return; }
+      if (zs.frac > 0.95) zs.frac = 1;
+      sizeZoom(); saveZs(); zgrip.querySelector(".zg-l").textContent = "Hide zoom";
+    };
+    zgrip.addEventListener("pointerup", end); zgrip.addEventListener("pointercancel", end);
+    zgrip.addEventListener("keydown", (e) => {  // keyboard: arrows resize, Enter/Space hide
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault(); zs.frac = Math.max(0.15, Math.min(1, zs.frac + (e.key === "ArrowUp" ? 0.1 : -0.1))); sizeZoom(); saveZs();
+      }
+    });
+    const ro = new ResizeObserver(() => sizeZoom()); ro.observe(stage);
+    onCleanup(() => { ro.disconnect(); zThumbStop?.(); });
+  }
   // Keep the zoom picture on the main one's time (each lens has its own recordings), checking every few seconds
   function syncZoom(t) {
-    if (!zplayer || !player.playing || Date.now() - zSynced < 4000) return;
+    if (!zOpen() || !player.playing || Date.now() - zSynced < 4000) return;
     const zt = zplayer.time();
     if (zt == null || Math.abs(zt - t) > 1.5) { zSynced = Date.now(); zplayer.seek(t, true).catch(() => {}); }
   }
@@ -1305,11 +1377,11 @@ function CameraView(root, parts, q) {
     statusDot.className = "dot " + (s === "offline" ? "bad" : "live"); msg.hidden = s !== "offline";
     if (s === "offline") { msg.children[1].textContent = "Camera offline"; msg.lastChild.textContent = "Trying to reconnect…"; } } });
     stage.prepend(blurBg);
-    if (Z) { zlive?.destroy(); zlive = new LivePlayer(zstage, Z.id, { sub: useSub(), muted: true }); } }
+    if (zOpen()) { zlive?.destroy(); zlive = new LivePlayer(zstage, Z.id, { sub: useSub(), muted: true }); } }
   function enterLive() {
     mode = "live"; follow = true; player.hide(); scrubImg.hidden = blurBg.hidden = msg.hidden = true;
     zplayer?.hide(); if (zmsg) zmsg.hidden = true;
-    startLive(); boxes.set(overlays); zboxes?.set(overlays); playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = true; setBadge();
+    startLive(); boxes.set(overlays); if (zOpen()) zboxes.set(overlays); playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = true; setBadge();
     vt.setTime(now(), true); history.replaceState(null, "", `#/camera/${camId}`);
   }
   async function enterPlayback(t) {
@@ -1318,14 +1390,14 @@ function CameraView(root, parts, q) {
     mode = "playback"; playBtn.hidden = rateBtn.hidden = backBtn.hidden = fwdBtn.hidden = false; setBadge();
     vt.setTime(t);
     zSynced = Date.now();
-    await Promise.all([player.seek(t, true), zplayer ? zplayer.seek(t, true).catch(() => {}) : null]);
+    await Promise.all([player.seek(t, true), zOpen() ? zplayer.seek(t, true).catch(() => {}) : null]);
     scrubImg.hidden = true; playBtn.innerHTML = icon("pause");
     history.replaceState(null, "", `#/camera/${camId}?t=${Math.floor(t)}`);
   }
   function togglePlay() {
     if (mode === "live") return enterPlayback(now() - 30);
     player.playing ? player.pause() : player.play(); playBtn.innerHTML = icon(player.playing ? "pause" : "play");
-    if (zplayer) player.playing ? zplayer.play() : zplayer.pause();
+    if (zOpen()) player.playing ? zplayer.play() : zplayer.pause();
     ov?.show(1500);
   }
 
@@ -1515,7 +1587,8 @@ function CameraView(root, parts, q) {
     vgrip.addEventListener("pointermove", mv); vgrip.addEventListener("pointerup", up);
   });
   vgrip.addEventListener("dblclick", () => { cvEl.style.setProperty("--tl-w", "380px"); setLayout("tlW", 380); vt.draw(); });
-  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, zstage || "", bar || ""), handle,
+  if (Z && zs.collapsed) requestAnimationFrame(() => setZoomCollapsed(true)); else if (Z) requestAnimationFrame(sizeZoom);
+  cvEl.append(h("div", { class: "cv-left" }, h("div", { class: "cv-player" }, stage, zgrip || "", zstage || "", zstrip || "", bar || ""), handle,
       ptzPanel), vgrip, right);
   if (layout("tlHidden", "")) cvEl.classList.add("tl-hidden");
   setPtzPanel(false);

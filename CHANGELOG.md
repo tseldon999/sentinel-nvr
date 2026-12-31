@@ -2,6 +2,9 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.27.6 — 2026-12-30
+- **TrackMix camera page: collapse or resize the zoom view.** A divider sits between the wide and zoom views. Tap it to hide the zoom view (a slim strip with a small picture, refreshed every 5 s, stays; tap it to show the zoom view again); drag it to size the zoom view, or all the way down to hide it. Arrow keys resize it from the keyboard. Remembered per camera on each device. While hidden, the zoom view's live stream stops to save data; the zoom lens keeps recording and detecting.
+
 ## 2.27.5 — 2026-12-29
 - **Fix: adding or changing a camera could take every camera offline.** go2rtc refuses to update a running camera's main stream the usual way (it won't delete it, then won't add it again because it's still there), and Sentinel answered by restarting go2rtc. Twice the restarted go2rtc never worked again (every camera offline until Sentinel restarted: 43 minutes once), and the camera watchdog then rebooted cameras that were fine.
   - Streams are now updated with go2rtc's other method (PATCH) when the first is refused. If go2rtc still won't take a camera's streams, only that camera connects directly until go2rtc next restarts; go2rtc is never restarted for it.
