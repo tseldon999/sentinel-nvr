@@ -78,11 +78,25 @@ Point `mqtt` at HA's broker. Each camera becomes a device with:
 
 Create an API token under **Settings → Account** for REST access (`Authorization: Bearer …`).
 
+## Claude and other AI apps (MCP)
+
+Sentinel is also an MCP server, at `/mcp` on its own address. Create an API token under **Settings → Account** first. The
+token can do what its user can do; for look-only access, sign in as a Viewer user and make the token there.
+
+- **Claude Desktop, on the same network:** build the extension with `npx @anthropic-ai/mcpb pack mcp-extension sentinel-nvr.mcpb`,
+  open the file, and enter Sentinel's address (`http://<ip>:5080`) and the token.
+- **Claude Code:** `claude mcp add --transport http sentinel http://<ip>:5080/mcp --header "Authorization: Bearer <token>"`
+- **Other apps:** streamable HTTP, `Authorization: Bearer <token>`. `?token=` in the address works too, but addresses end up in
+  proxy logs, so prefer the header.
+
+Turn it off with `mcp: {enabled: false}` in config.yml. `mcp.timezone` (e.g. `America/Chicago`) sets how times without an
+offset are read, if the LXC's own time zone isn't yours. Tools are in `server/mcp.py`.
+
 ## Layout
 
 ```
 server/  main.py (API)  camera.py (recorder, pipeline)  detector.py  tracker.py  go2rtc.py  ptz.py
-         ai.py (providers, descriptions, search)  push.py  auth.py  recognition.py  mqtt.py  db.py  config.py
+         ai.py (providers, descriptions, search)  push.py  auth.py  recognition.py  mqtt.py  db.py  config.py  mcp.py
 web/     index.html  app.css  js/core.js  js/players.js  js/views.js  js/settings.js   (no build step)
 tools/   get_models.sh
 ```

@@ -111,6 +111,9 @@ DEFAULTS = {
              # Where Home Assistant's web page is, for the dock's Home Assistant button. Optional: the Reolink
              # plugin's Home Assistant address is used when this is empty.
              "ha_url": ""},
+    # MCP server for Claude and other AI apps, at /mcp (see mcp.py). timezone: how times without an offset are read,
+    # e.g. "America/Chicago"; empty = this machine's.
+    "mcp": {"enabled": True, "timezone": ""},
 }
 
 
@@ -206,6 +209,7 @@ class Config:
         self.go2rtc = cfg["go2rtc"]
         self.ai = cfg["ai"]
         self.push = cfg["push"]
+        self.mcp = cfg["mcp"]
 
         zone_overrides = {}
         if os.path.exists(self.zones_path):

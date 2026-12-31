@@ -2,6 +2,13 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.28.0 — 2026-12-31
+- **MCP server: use Sentinel from Claude and other AI apps.** At `/mcp` on Sentinel's own address, with nothing extra to install or run. 20 tools: look at a camera now or at a past moment, what happened (episodes, detections, search), video links, recording gaps, notifications, system health and the log; and Reolink controls, PTZ, detection and recording on/off, muting phone alerts, favourites.
+  - **Signs in with an API token** (Settings → Account). A token can do what its user can do, on the cameras that user may see; tools the user isn't allowed to use aren't offered. For a look-only Claude, make a Viewer user and use a token from that account.
+  - **Not possible through it:** deleting footage or detections, changing settings or users, restarting or updating Sentinel. Every change made through it is logged with the user's name.
+  - Browser sign-ins and requests from other websites are refused. `mcp: {enabled: false}` in config.yml turns it off.
+  - `mcp-extension/` holds a Claude Desktop extension that connects to Sentinel over the local network. Setup: see `sentinel/README.md`.
+
 ## 2.27.6 — 2026-12-30
 - **TrackMix camera page: collapse or resize the zoom view.** A divider sits between the wide and zoom views. Tap it to hide the zoom view (a slim strip with a small picture, refreshed every 5 s, stays; tap it to show the zoom view again); drag it to size the zoom view, or all the way down to hide it. Arrow keys resize it from the keyboard. Remembered per camera on each device. While hidden, the zoom view's live stream stops to save data; the zoom lens keeps recording and detecting.
 

@@ -3045,6 +3045,11 @@ async def restore(file: UploadFile):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ MCP server (Claude and other AI apps)
+from . import mcp as _mcp  # noqa: E402
+_mcp.install(api, A, ip_of, sentinel_version)
+
+
 # ------------------------------------------------------------------ static web UI
 @api.get("/")
 def index():

@@ -1,0 +1,24 @@
+{
+  "manifest_version": "0.3",
+  "name": "sentinel-nvr",
+  "display_name": "Sentinel NVR",
+  "version": "1.0.0",
+  "description": "Look at your cameras, search detections and use camera controls from Claude.",
+  "long_description": "Connects Claude to a Sentinel NVR (2.28 or newer) on your network. Make an API token in Sentinel under Settings → Account. What Claude may do is what that token's user may do.",
+  "author": { "name": "Tim" },
+  "server": {
+    "type": "node",
+    "entry_point": "index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/index.js"],
+      "env": { "SENTINEL_URL": "${user_config.url}", "SENTINEL_TOKEN": "${user_config.token}" }
+    }
+  },
+  "tools_generated": true,
+  "user_config": {
+    "url": { "type": "string", "title": "Sentinel address", "description": "For example http://192.168.1.50:5080", "required": true },
+    "token": { "type": "string", "title": "API token", "description": "From Sentinel: Settings → Account → API tokens", "sensitive": true, "required": true }
+  },
+  "compatibility": { "platforms": ["darwin", "win32", "linux"], "runtimes": { "node": ">=18.0.0" } }
+}

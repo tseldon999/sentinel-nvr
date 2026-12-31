@@ -52,6 +52,10 @@ ai:                         # describe events + natural-language search. Mix pro
     anthropic: {api_key: "{ANTHROPIC_API_KEY}"}
     gemini:    {api_key: "{GEMINI_API_KEY}"}
 
+mcp:                        # /mcp, for Claude and other AI apps. Signs in with an API token (Settings -> Account)
+  enabled: true
+  timezone: ""              # e.g. America/Chicago; empty = this machine's
+
 push:                       # companion app notifications (Expo -> APNs / FCM)
   enabled: true
   cooldown: 30              # seconds between notifications per camera + object
