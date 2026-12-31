@@ -8,6 +8,7 @@ import logging
 import secrets
 import threading
 import time
+from urllib.parse import parse_qsl, urlencode
 
 from .db import DB
 
@@ -259,20 +260,28 @@ class Auth:
                 self._sec = sec.encode()
         return self._sec
 
-    def sign(self, path: str, ttl: int = 86400) -> str:
-        """path → path?exp=…&sig=… valid for ttl seconds, for exactly that path."""
+    def _link_sig(self, path: str, params, exp) -> str:
+        """Covers the path and every parameter, so a link to part of a recording can't be edited to show another part."""
         import hmac
+        rest = urlencode(sorted((str(k), str(v)) for k, v in params if k not in ("exp", "sig")))
+        msg = f"{path}?{rest}|{exp}" if rest else f"{path}|{exp}"
+        return hmac.new(self._secret(), msg.encode(), hashlib.sha256).hexdigest()[:32]
+
+    def sign(self, path: str, ttl: int = 86400) -> str:
+        """path[?query] → the same with exp=…&sig=… added, valid for ttl seconds, for exactly that path and query.
+        Doesn't check who may see what it opens: that's up to the caller."""
+        path, _, q = path.partition("?")
+        params = [(k, v) for k, v in parse_qsl(q, keep_blank_values=True) if k not in ("exp", "sig")]
         exp = int(time.time() + ttl)
-        sig = hmac.new(self._secret(), f"{path}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
-        return f"{path}{'&' if '?' in path else '?'}exp={exp}&sig={sig}"
+        return f"{path}?{urlencode([*params, ('exp', exp), ('sig', self._link_sig(path, params, exp))])}"
 
     def signed_ok(self, path: str, query) -> bool:
         import hmac
         sig, exp = query.get("sig"), query.get("exp")
         if not sig or not exp or not str(exp).isdigit() or int(exp) < time.time():
             return False
-        want = hmac.new(self._secret(), f"{path}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
-        return hmac.compare_digest(want, str(sig))
+        params = query.multi_items() if hasattr(query, "multi_items") else query.items()  # repeated ones count too
+        return hmac.compare_digest(self._link_sig(path, params, exp).encode(), str(sig).encode())
 
     def identify(self, headers, cookies, query, ip: str = "unknown") -> dict | None:
         """Who's asking: a user dict, or None if not signed in. ip is used to throttle wrong basic-auth passwords."""

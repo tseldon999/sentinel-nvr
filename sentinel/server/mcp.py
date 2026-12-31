@@ -470,7 +470,7 @@ async def get_video_link(c: Ctx, a: dict):
     ttl = a.get("valid_hours", 1) * 3600
     if a.get("event_id"):
         ev = await c.get(f"/api/events/{quote(a['event_id'], safe='')}")
-        cid, path, q = ev["camera"], f"/api/events/{ev['id']}/clip.mp4", ""
+        cid, path = ev["camera"], f"/api/events/{ev['id']}/clip.mp4"
         what = c.event(ev)
     elif a.get("camera") and a.get("since"):
         cid = c.cam(a["camera"])
@@ -479,13 +479,13 @@ async def get_video_link(c: Ctx, a: dict):
             raise ToolError("At most 4 hours per link")
         if not await c.get(f"/api/cameras/{cid}/recordings", start=start, end=end):
             raise ToolError(f"{c.name(cid)} has no recording between {c.iso(start)} and {c.iso(end)}")
-        path, q = f"/api/cameras/{cid}/export.mp4", f"&start={start:.2f}&end={end:.2f}"
+        path = f"/api/cameras/{cid}/export.mp4?start={start:.2f}&end={end:.2f}"
         what = {"camera": cid, "start": c.iso(start), "end": c.iso(end)}
     else:
         raise ToolError("Give event_id, or camera with since (and until)")
     if not can(c.user, "export", cid):  # signing itself doesn't check what the link opens
         raise ToolError("Your account isn't allowed to download clips from this camera")
-    return {"url": c.base_url + c.app.auth.sign(path, int(ttl)) + q, "expires": c.iso(time.time() + ttl), "video": what}
+    return {"url": c.base_url + c.app.auth.sign(path, int(ttl)), "expires": c.iso(time.time() + ttl), "video": what}
 
 
 @tool("Notifications", "What Sentinel has notified about: detections, doorbell presses, cameras going offline, storage and "

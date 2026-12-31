@@ -2,6 +2,11 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
+## 2.28.1 — 2026-12-31
+- **Security: video links only open what they were made for.** A link to part of a recording could be edited to show any other time on the same camera until it expired. The times are now part of the link's signature, so a changed link is refused.
+- **Security: users can only make links to what they may open themselves.** Any signed-in user could ask for a link to any camera's clips, pictures or recordings, including cameras they aren't allowed to see. Links now follow the user's permissions and cameras, and last at most 7 days.
+- Recording links made before this update stop working. Pictures in phone notifications and Home Assistant's media aren't affected.
+
 ## 2.28.0 — 2026-12-31
 - **MCP server: use Sentinel from Claude and other AI apps.** At `/mcp` on Sentinel's own address, with nothing extra to install or run. 20 tools: look at a camera now or at a past moment, what happened (episodes, detections, search), video links, recording gaps, notifications, system health and the log; and Reolink controls, PTZ, detection and recording on/off, muting phone alerts, favourites.
   - **Signs in with an API token** (Settings → Account). A token can do what its user can do, on the cameras that user may see; tools the user isn't allowed to use aren't offered. For a look-only Claude, make a Viewer user and use a token from that account.

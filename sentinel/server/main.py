@@ -1132,18 +1132,35 @@ def integration_info(request: Request):
             "faces": a.faces is not None, "plates": a.plates is not None, "ai": bool(a.cfg.ai.get("enabled"))}
 
 
+_SIGNABLE = _re.compile(r"/api/(?:events/(?P<ev>[^/%]+)/(?:clip\.mp4|(?P<pic>thumb\.jpg|snap\.jpg))|cameras/(?P<cam>[^/%]+)/export\.mp4)")
+
+
 @api.post("/api/integration/sign")
 async def integration_sign(request: Request):
-    """Short-lived links for media Home Assistant plays in the browser (clips, exports, snapshots)."""
+    """Short-lived links for media Home Assistant plays in the browser (clips, exports, snapshots). A link opens without
+    signing in, so it's only made for what the caller may open themselves."""
+    from .auth import can
     b = await request.json()
+    try:
+        ttl = max(1, min(int(b.get("ttl") or 3600), 7 * 86400))
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, "ttl must be a number of seconds")
+    user = user_of(request)
     out = []
     for path in (b.get("paths") or [])[:200]:
         path = str(path)
-        if not (path.startswith("/api/events/") or (path.startswith("/api/cameras/") and "/export.mp4" in path)):
+        m = _SIGNABLE.fullmatch(path.partition("?")[0])
+        if not m:
             raise HTTPException(400, "can't sign that")
-        base, _, q = path.partition("?")
-        signed = A().auth.sign(base, int(b.get("ttl") or 3600))
-        out.append(signed + (f"&{q}" if q else ""))
+        cam = m["cam"]
+        if m["ev"]:
+            ev = A().db.event(m["ev"])
+            if not ev:
+                raise HTTPException(404, "detection not found")
+            cam = ev["camera"]
+        if not can(user, "recordings" if m["pic"] else "export", cam):
+            raise HTTPException(403, "Your account isn't allowed to open that")
+        out.append(A().auth.sign(path, ttl))
     return {"urls": out}
 
 
