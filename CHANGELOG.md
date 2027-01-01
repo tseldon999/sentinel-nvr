@@ -2,7 +2,7 @@
 
 Each Sentinel release, newest first. The version lives in `sentinel/VERSION`.
 
-## 2.27.7 — 2027-01-01
+## 2.28.2 — 2027-01-01
 - **Fix: Sentinel restarting every 30 seconds when the Intel GPU hangs.** A GPU hang makes Intel's OpenCL driver crash the whole process, and systemd restarted Sentinel straight back onto the same hung GPU, about 110 times an hour. Sentinel now remembers that: if the last run died on the GPU, or the GPU kept failing, detection runs on the CPU for 30 minutes (doubling on each repeat, at most a day) before the GPU is tried again. The compiled GPU kernel cache is also cleared, in case a bad cached kernel is what hangs it. A run that stays healthy for 15 minutes clears the record.
 - When the GPU fails, every model (objects, packages, plates) moves off it, not just the one that hit the error.
 - Settings → AI shows when detection is on the CPU because of the GPU, and until when.
