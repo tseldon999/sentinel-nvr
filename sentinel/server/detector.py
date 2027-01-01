@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+import weakref
 
 import cv2
 import numpy as np
@@ -30,6 +31,111 @@ COCO = ["person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "t
 
 GPU_NODE = "/dev/dri/renderD128"
 OV_CACHE = "/var/cache/sentinel/openvino"  # compiled GPU kernels, so a restart doesn't recompile for ~20 s
+GPU_STATE = "/var/cache/sentinel/gpu-state.json"
+GPU_STABLE_AFTER = 15 * 60  # a GPU run that lasts this long without trouble counts as healthy
+
+
+class _GpuGuard:
+    """Remembers, across restarts, that the GPU brought Sentinel down.
+
+    A hung Intel GPU can crash the whole process inside Intel's OpenCL driver (a segfault Python can't catch), and
+    systemd then restarts Sentinel straight back onto the same broken GPU, every 30 s. So: while a GPU run is young
+    it's marked in a small file; if Sentinel starts and finds the mark, the last run died on the GPU, and detection
+    stays on the CPU for a while (30 min, doubling per repeat, at most a day) before the GPU is tried again. The
+    compiled-kernel cache is cleared too, in case a bad cached kernel is what keeps hanging it."""
+
+    lock = threading.Lock()
+    marked = False
+    checked = False
+    off_until = 0.0
+    reason = ""
+
+    @classmethod
+    def _load(cls) -> dict:
+        try:
+            import json
+            with open(GPU_STATE) as f:
+                return json.load(f) or {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    @classmethod
+    def _save(cls, st: dict) -> None:
+        try:
+            import json
+            os.makedirs(os.path.dirname(GPU_STATE), exist_ok=True)
+            tmp = GPU_STATE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(st, f)
+            os.replace(tmp, GPU_STATE)
+        except Exception as e:  # noqa: BLE001
+            log.debug("couldn't save the GPU state: %s", e)
+
+    @classmethod
+    def _strike(cls, st: dict, reason: str) -> None:
+        st.pop("started", None)
+        st["strikes"] = int(st.get("strikes") or 0) + 1
+        st["off_until"] = time.time() + min(30 * 60 * 2 ** (st["strikes"] - 1), 24 * 3600)
+        st["reason"] = reason
+        cls.off_until, cls.reason = st["off_until"], reason
+        cls._save(st)
+        import shutil
+        shutil.rmtree(OV_CACHE, ignore_errors=True)
+
+    @classmethod
+    def allowed(cls) -> bool:
+        with cls.lock:
+            if not cls.checked:
+                cls.checked = True
+                st = cls._load()
+                if st.get("started"):
+                    cls._strike(st, "the GPU crashed Sentinel")
+                    log.error("The last run crashed on the GPU; detecting on the CPU until %s, then trying the GPU again",
+                              time.strftime("%H:%M", time.localtime(cls.off_until)))
+                else:
+                    cls.off_until, cls.reason = float(st.get("off_until") or 0), st.get("reason") or ""
+            return time.time() >= cls.off_until
+
+    @classmethod
+    def mark(cls) -> None:
+        """A model is running on the GPU: mark the run as young until it has stayed healthy for a while."""
+        with cls.lock:
+            if cls.marked:
+                return
+            cls.marked = True
+            st = cls._load()
+            st["started"] = time.time()
+            cls._save(st)
+        import atexit
+        atexit.register(cls._clean_exit)
+        t = threading.Timer(GPU_STABLE_AFTER, cls._stable)
+        t.daemon = True
+        t.start()
+
+    @classmethod
+    def _stable(cls) -> None:
+        with cls.lock:
+            if cls.marked:
+                cls._save({})  # healthy: forget earlier strikes
+
+    @classmethod
+    def _clean_exit(cls) -> None:  # a normal stop or restart isn't a crash
+        with cls.lock:
+            if cls.marked:
+                st = cls._load()
+                st.pop("started", None)
+                cls._save(st)
+
+    @classmethod
+    def failed(cls, reason: str) -> None:
+        """The GPU failed while running: keep the next start on the CPU too (the driver often crashes us next)."""
+        with cls.lock:
+            cls.marked = False
+            cls._strike(cls._load(), reason)
+
+
+def gpu_status() -> dict:
+    return {"off_until": _GpuGuard.off_until if _GpuGuard.off_until > time.time() else 0, "reason": _GpuGuard.reason}
 
 
 def _cpu_threads(threads: int) -> int:
@@ -70,6 +176,7 @@ class _OpenVINO:
 
 
 class YoloDetector:
+    instances: "weakref.WeakSet[YoloDetector]"  # set below
     def __init__(self, model_path: str, input_size: int = 640, providers=None, threads: int = 0,
                  labels: list[str] | None = None, nms: float = 0.45, label_map: dict[str, str] | None = None,
                  device: str = "auto"):
@@ -94,13 +201,19 @@ class YoloDetector:
         self._gpu_lock = threading.Lock()
         self.gpu: _OpenVINO | None = None
         device = str(device or "auto").lower()
-        if device in ("auto", "gpu") and (device == "gpu" or os.path.exists(GPU_NODE)):
+        want_gpu = device in ("auto", "gpu") and (device == "gpu" or os.path.exists(GPU_NODE))
+        if want_gpu and not _GpuGuard.allowed():
+            want_gpu = False
+            log.warning("%s: GPU skipped (%s); detecting on the CPU until %s", os.path.basename(model_path),
+                        _GpuGuard.reason or "it failed recently", time.strftime("%H:%M", time.localtime(_GpuGuard.off_until)))
+        if want_gpu:
             try:
                 self.gpu = _OpenVINO(model_path)
                 if isinstance(self.gpu.shape[2], int):
                     self.size = int(self.gpu.shape[2])
                 self.run(np.zeros((1, 3, self.size, self.size), np.float32))  # compile/warm up now, not on the first visitor
                 self.session = None  # the CPU copy isn't needed any more
+                _GpuGuard.mark()
             except Exception as e:  # noqa: BLE001
                 self.gpu = None
                 (log.warning if device == "gpu" else log.info)("%s: GPU not used, detecting on the CPU (%s)",
@@ -110,9 +223,12 @@ class YoloDetector:
         self._label_idx = np.array([sorted(set(self.labels)).index(lbl) for lbl in self.labels])
         self._label_names = sorted(set(self.labels))
         self.lock = threading.Lock()
-        where = [self.gpu.name] if self.gpu else [f"CPU ({so.intra_op_num_threads} threads)"]
+        where = [self.gpu.name] if self.gpu else [f"CPU ({so.intra_op_num_threads} threads)" + (
+            f" — GPU off until {time.strftime('%H:%M', time.localtime(_GpuGuard.off_until))} ({_GpuGuard.reason})"
+            if want_gpu is False and _GpuGuard.off_until > time.time() else "")]
         self.stats = {"inference_ms": 0.0, "count": 0, "providers": where, "device": "gpu" if self.gpu else "cpu"}
         log.info("Loaded %s (%dpx, %d classes) on %s", model_path, self.size, len(self.labels), where[0])
+        YoloDetector.instances.add(self)
 
     def run(self, blob: np.ndarray) -> np.ndarray:
         gpu = self.gpu
@@ -142,13 +258,21 @@ class YoloDetector:
                     log.warning("%s: couldn't compile the model on the GPU again (%s)", name, e)
                     self._gpu_fails = 6
             if self._gpu_fails >= 6:
-                import onnxruntime as ort
-                self.session = ort.InferenceSession(self._path, sess_options=self._so, providers=self._providers)
-                self.gpu = None
-                self.stats["providers"] = [f"CPU ({self._so.intra_op_num_threads} threads) — GPU failed, restart Sentinel to retry it"]
-                self.stats["device"] = "cpu"
-                log.error("%s: the GPU keeps failing (%s); detecting on the CPU until Sentinel restarts", name,
-                          str(err).splitlines()[-1][:160])
+                _GpuGuard.failed("the GPU kept failing")
+                log.error("%s: the GPU keeps failing (%s); detecting on the CPU (the GPU is tried again after a while)",
+                          name, str(err).splitlines()[-1][:160])
+                for d in list(YoloDetector.instances):  # every model shares the broken GPU; move them all off it
+                    d._use_cpu()
+
+    def _use_cpu(self) -> None:
+        if not self.gpu:
+            return
+        import onnxruntime as ort
+        self.session = ort.InferenceSession(self._path, sess_options=self._so, providers=self._providers)
+        self.gpu = None
+        self.stats["providers"] = [f"CPU ({self._so.intra_op_num_threads} threads) — GPU failed; "
+                                   f"tried again after {time.strftime('%H:%M', time.localtime(_GpuGuard.off_until))}"]
+        self.stats["device"] = "cpu"
 
     def _labels_from_metadata(self) -> list[str] | None:
         try:
@@ -208,6 +332,9 @@ class YoloDetector:
                 label = self._label_names[c]
                 results.append((label, float(scores[i]), (float(bx1), float(by1), float(bx2), float(by2))))
         return results
+
+
+YoloDetector.instances = weakref.WeakSet()
 
 
 class MotionDetector:
